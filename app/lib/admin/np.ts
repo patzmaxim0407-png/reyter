@@ -46,6 +46,9 @@ export interface Parcel {
   createdAt: string;
   /** Ідентифікатор документа в кабінеті — за ним його й видаляють. */
   ref: string;
+  /** Є лише тоді, коли перевізник накладну вже забув і показуємо
+   *  збережене: коли ми це записали. */
+  remembered?: string;
 }
 
 /* ---------- Що означають коди ----------
@@ -186,6 +189,132 @@ export function statusFromTracker(parcel: Parcel): 'shipped' | 'done' | null {
   if (s === 'received') return 'done';
   if (s === 'moving' || s === 'waiting') return 'shipped';
   return null;
+}
+
+/* ---------- Памʼять трекера ----------
+   Перевізник памʼятає накладну близько трьох місяців, а далі на
+   будь-який запит відповідає кодом 3 «Номер не знайдено» — навіть
+   про посилку, яку давно забрали. Перевірено 15.11.2026: серпнева
+   накладна, яка в серпні читалась повністю, разом із відділенням,
+   тепер «не знайдена». Того ж дня сім виконаних серпневих
+   замовлень разом упали в «Повернення й помилки».
+
+   Тому останнє, що перевізник сказав про посилку, лежить у самому
+   замовленні (np), а кожна зміна стану — у його історії (npLog).
+   Поки перевізник накладну знає, головне — його свіже слово;
+   коли забуде, картка покаже те, що він казав востаннє. */
+
+/** Останні слова перевізника про посилку, записані в замовлення. */
+export interface SavedParcel extends Parcel {
+  /** Коли ми це записали. */
+  savedAt: string;
+}
+
+/** Один крок історії: стан змінився — записали, на що й коли. */
+export interface ParcelStep {
+  code: string;
+  status: string;
+  /** Коли ми зміну помітили. */
+  at: string;
+  /** Час самого перевізника, якщо він його дає: коли створили
+   *  накладну, коли забрали. Помітити зміну ми могли й пізніше —
+   *  скажімо, коли адмінку відкрили наступного ранку. */
+  when: string;
+}
+
+/** Скільки кроків історії тримати. Звичайна дорога — п'ять-сім. */
+const LOG_MAX = 20;
+
+const digits = (ttn?: string | null) => String(ttn || '').replace(/\D/g, '');
+
+/** Чи сказав перевізник щось про саму посилку. Код 3 — не про
+ *  посилку, а про його памʼять: накладної він не знає. */
+function speaks(p?: Parcel | null): p is Parcel {
+  return !!p && !!p.code && p.code !== '3';
+}
+
+/** Що знаємо про посилку: свіже слово перевізника, а якщо він
+ *  накладну вже забув або цього разу не відповів — те, що він
+ *  казав востаннє. Збережене від іншої накладної не годиться:
+ *  номер могли замінити. */
+export function knownParcel(
+  ttn: string | null | undefined,
+  live: Parcel | null | undefined,
+  saved: SavedParcel | null | undefined
+): Parcel | null {
+  if (speaks(live)) return live;
+  if (saved && saved.code && saved.ttn === digits(ttn)) {
+    const { savedAt, ...p } = saved;
+    return { ...p, remembered: savedAt };
+  }
+  return live || null;
+}
+
+/** Чи вже все скінчилось: посилку забрали, і відтоді тиждень
+ *  нічого не мінялось. Такі накладні можна більше не питати —
+ *  місце в запиті потрібніше тим, що їдуть. Тиждень — бо після
+ *  «Отримано» з післяплатою ще приходить «гроші видано». */
+export function settled(
+  ttn: string | null | undefined,
+  saved: SavedParcel | null | undefined,
+  now: Date = new Date()
+): boolean {
+  if (!saved || saved.ttn !== digits(ttn) || parcelState(saved.code) !== 'received') return false;
+  const at = new Date(saved.savedAt).getTime();
+  return !Number.isNaN(at) && now.getTime() - at > 7 * 86_400_000;
+}
+
+/** Що дописати в замовлення після відповіді перевізника. null —
+ *  нового нічого, писати в базу не треба. Кількість днів у
+ *  відділенні росте щодня сама, тож за зміну її не вважаємо:
+ *  інакше кожна посилка, що лежить, писалась би раз на добу. */
+export function remember(
+  saved: SavedParcel | null | undefined,
+  log: ParcelStep[] | null | undefined,
+  live: Parcel | null | undefined,
+  now: Date = new Date()
+): { np: SavedParcel; npLog: ParcelStep[] } | null {
+  if (!speaks(live) || !live.ttn) return null;
+  const same = !!saved && saved.ttn === live.ttn;
+  const sig = (p: Parcel) =>
+    [p.code, p.status, p.gotAt, p.place, p.city, p.createdAt, p.scheduled, p.backMoney, p.ref].join('|');
+  if (same && sig(saved) === sig(live)) return null;
+
+  const at = now.toISOString();
+  /* Нова накладна — нова історія: стара була про іншу посилку. */
+  const prev = same ? log || [] : [];
+  const last = prev[prev.length - 1];
+  const state = parcelState(live.code);
+  const steps =
+    last && last.code === live.code
+      ? prev
+      : [
+          ...prev,
+          {
+            code: live.code,
+            status: live.status,
+            at,
+            when: state === 'received' ? live.gotAt : state === 'created' ? live.createdAt : ''
+          }
+        ].slice(-LOG_MAX);
+
+  /* Поле за полем, а не розгортанням: у базу не має потрапити
+     нічого зайвого, а undefined Firestore взагалі не приймає. */
+  const np: SavedParcel = {
+    ttn: live.ttn,
+    code: live.code,
+    status: live.status,
+    gotAt: live.gotAt,
+    waiting: live.waiting,
+    place: live.place,
+    backMoney: live.backMoney,
+    scheduled: live.scheduled,
+    city: live.city,
+    createdAt: live.createdAt,
+    ref: live.ref,
+    savedAt: at
+  };
+  return { np, npLog: steps };
 }
 
 /* ---------- Запит ---------- */

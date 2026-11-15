@@ -14,7 +14,7 @@ import {
   statusInfo,
   statusLock
 } from '@/lib/admin/orders';
-import { label, parcelState, alarm, whenText, type Parcel } from '@/lib/admin/np';
+import { label, parcelState, alarm, whenText, type Parcel, type ParcelStep, type SavedParcel } from '@/lib/admin/np';
 import { isPaid, payLabel, payTone, type PaySum, type PayStatus } from '@/lib/pay';
 import type { OrderItem } from '@/lib/types';
 
@@ -67,6 +67,11 @@ export interface AdminOrder {
   statusLog?: { status?: string; at?: string; by?: string }[];
   writeoff?: { title?: string; note?: string; by?: string };
   trackKey?: string;
+  /** Останнє, що перевізник казав про посилку, — на випадок, коли
+   *  він накладну вже забуде. */
+  np?: SavedParcel;
+  /** Як мінявся стан посилки. */
+  npLog?: ParcelStep[];
 }
 
 export default function OrderCard({
@@ -524,6 +529,14 @@ export default function OrderCard({
                   <span>{parcel.status}</span>
                 ) : null}
               </div>
+              {/* Перевізник накладну вже забув — кажемо це прямо,
+                  щоб «Отримано» не читалось як свіжа новина. */}
+              {parcel.remembered ? (
+                <p className="ao-way__memo">
+                  Нова Пошта вже не показує цю накладну — тут її останні дані, записані{' '}
+                  {isoText(parcel.remembered)}
+                </p>
+              ) : null}
               {/* Куди — один раз і зверху: це не подія дороги, а
                   її кінець, і питають про нього ще до дат. */}
               {parcel.city || parcel.place ? (
@@ -557,6 +570,26 @@ export default function OrderCard({
                   </li>
                 ))}
               </ol>
+
+              {/* Історія — кожна зміна стану, яку ми застали. Один
+                  крок нічого не додає до стрічки вище, тож з'являється
+                  вона від двох. Історія від іншої накладної — не про
+                  цю посилку: номер могли замінити. */}
+              {o.npLog &&
+              o.npLog.length > 1 &&
+              o.np?.ttn === String(o.ttn || '').replace(/\D/g, '') ? (
+                <details className="ao-way__log">
+                  <summary>Історія трекера · {o.npLog.length}</summary>
+                  <ol>
+                    {o.npLog.map((s, i) => (
+                      <li key={i}>
+                        <b>{s.status || 'код ' + s.code}</b>
+                        <span>{s.when ? whenText(s.when) : isoText(s.at)}</span>
+                      </li>
+                    ))}
+                  </ol>
+                </details>
+              ) : null}
 
               {parcel.backMoney ? (
                 <p className="ao-way__cod">
@@ -810,6 +843,17 @@ export default function OrderCard({
         ) : null}
       </div>
     </article>
+  );
+}
+
+/* Наш власний час (коли записали) — у тому ж вигляді, що й дати
+   перевізника поруч: «15.11.2026, 14:05». */
+function isoText(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const p = (n: number) => String(n).padStart(2, '0');
+  return (
+    p(d.getDate()) + '.' + p(d.getMonth() + 1) + '.' + d.getFullYear() + ', ' + p(d.getHours()) + ':' + p(d.getMinutes())
   );
 }
 

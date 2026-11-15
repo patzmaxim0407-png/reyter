@@ -49,6 +49,9 @@ import { printSheet } from './printSheet';
 import { trackDelete, trackUpdate } from '@/lib/track';
 import {
   trackAll,
+  knownParcel,
+  remember,
+  settled,
   deleteWaybill,
   shortLabel,
   statusFromTracker,
@@ -242,17 +245,21 @@ export default function OrdersAdmin() {
      нижче. Доти в ньому не було ані «Підтверджено», ані
      «Підготовки»: щойно вписаний номер не зрушував запит до
      перевізника, і замовлення сиділо без трекера аж до
-     наступного знімка бази з чужої причини. */
-  const inTransitKey = orders
-    .map((o) =>
-      o.status === 'confirmed' ||
+     наступного знімка бази з чужої причини.
+
+     Тому й правило одне — asks — і для ключа, і для добору.
+     Виконане, чию посилку давно забрали й записали в замовлення,
+     більше не питаємо: усе вже збережено, а місце в запиті
+     потрібніше тим, що їдуть. */
+  const asks = (o: AdminOrder) =>
+    (o.status === 'confirmed' ||
       o.status === 'packing' ||
       o.status === 'shipped' ||
-      o.status === 'done'
-        ? o._id + ':' + (o.ttn || '')
-        : ''
-    )
-    .filter(Boolean)
+      (o.status === 'done' && !settled(o.ttn, o.np))) &&
+    !!String(o.ttn || '').trim();
+  const inTransitKey = orders
+    .filter(asks)
+    .map((o) => o._id + ':' + (o.ttn || ''))
     .join('|');
 
   /* Чи дозволено перевізникові рухати статус самому. За
@@ -288,19 +295,12 @@ export default function OrdersAdmin() {
        місце там, де в черзі був стан посилки. */
     const rank = (st?: string) => (st === 'shipped' || st === 'packing' ? -1 : 1);
     const inTransit = orders
-      .filter(
-        (o) =>
-          /* Підтверджені з накладною питаємо теж. Доти трекер їх
-             не бачив — і рядок виглядав так, ніби накладної немає
-             зовсім: ані номера, ані значка. А саме на цьому кроці
-             її й створюють, і саме тоді корисно знати, що
-             перевізник посилку ще не прийняв. */
-          (o.status === 'confirmed' ||
-            o.status === 'packing' ||
-            o.status === 'shipped' ||
-            o.status === 'done') &&
-          String(o.ttn || '').trim()
-      )
+      /* Підтверджені з накладною питаємо теж. Доти трекер їх не
+         бачив — і рядок виглядав так, ніби накладної немає зовсім:
+         ані номера, ані значка. А саме на цьому кроці її й
+         створюють, і саме тоді корисно знати, що перевізник
+         посилку ще не прийняв. */
+      .filter(asks)
       /* Спершу ті, що їдуть: у жваві дні сотня найновіших — це
          переважно виконані, і саме ті посилки, заради яких усе
          це робиться, у запит не потрапляли. */
@@ -325,6 +325,9 @@ export default function OrdersAdmin() {
           for (const [k, v] of m) merged.set(k, v);
           return merged;
         });
+        /* Записуємо завжди, незалежно від вимикача автостатусів:
+           памʼять про посилку статусу замовлення не міняє. */
+        void saveRef.current(m);
         if (autoRef.current) void syncRef.current(m);
       });
     };
@@ -340,6 +343,26 @@ export default function OrdersAdmin() {
        на кожен рендер списку. */
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inTransitKey]);
+
+  /* Що знаємо про кожну посилку: свіже слово перевізника, а де він
+     накладну вже забув — збережене в замовленні. Черга, рядки й
+     картки беруть стан звідси, а не з голої відповіді.
+
+     Виконане, про яке перевізник уже не памʼятає, а ми не встигли
+     записати (так сталося з найпершими, серпневими), лишається
+     без значка: «Номера немає» червоним на давно забраній посилці
+     — неправда, а не тривога. */
+  const tracked = useMemo(() => {
+    const out = new Map(parcels);
+    for (const o of orders) {
+      const ttn = String(o.ttn || '').replace(/\D/g, '');
+      if (!ttn) continue;
+      const p = knownParcel(ttn, parcels.get(ttn), o.np);
+      if (p && !(o.status === 'done' && p.code === '3')) out.set(ttn, p);
+      else out.delete(ttn);
+    }
+    return out;
+  }, [orders, parcels]);
 
   /* ---------- Що з оплатою ----------
      Стан оплати в нас не зберігається ніде — щоразу питаємо
@@ -904,8 +927,8 @@ export default function OrdersAdmin() {
       now: new Date(),
       by: user.email ?? '',
       silent,
-      carrier: o ? parcels.get(String(o.ttn || '').trim()) || null : null,
-      carriers: parcels
+      carrier: o ? tracked.get(String(o.ttn || '').trim()) || null : null,
+      carriers: tracked
     };
   }
 
@@ -1007,7 +1030,7 @@ export default function OrdersAdmin() {
           now: new Date(),
           by: user.email ?? '',
           silent: true,
-          carrier: parcels.get(ttn) || null
+          carrier: tracked.get(ttn) || null
         });
         if (res.ok) {
           toast('№' + (o.num || '') + ': накладна є — «Підготовка до відправлення»', 'success');
@@ -1023,7 +1046,7 @@ export default function OrdersAdmin() {
     return () => {
       stop = true;
     };
-  }, [orders, c, dialogs, parcels, user.email, toast, sendTtnLetter]);
+  }, [orders, c, dialogs, tracked, user.email, toast, sendTtnLetter]);
 
   const copyOrder = useCallback(
     async (o: AdminOrder) => {
@@ -1102,16 +1125,16 @@ export default function OrdersAdmin() {
      лічильник перестають дивитися за тиждень. */
   const todo = useMemo(
     () =>
-      queue(orders as never, parcels as never, new Date())
+      queue(orders as never, tracked as never, new Date())
         .filter((s) => s.band.id !== 'transit' && s.band.id !== 'pickup')
         .reduce((n, s) => n + s.rows.length, 0),
-    [orders, parcels]
+    [orders, tracked]
   );
 
   /** Що каже перевізник — для рядка списку. */
   function parcelForRow(o: AdminOrder) {
     const ttn = String(o.ttn || '').trim();
-    const parcel = parcels.get(ttn);
+    const parcel = tracked.get(ttn);
     if (parcel) {
       return { text: shortLabel(parcel), tone: alarm(parcel), state: parcelState(parcel.code) };
     }
@@ -1197,6 +1220,45 @@ export default function OrdersAdmin() {
 
   const syncRef = useRef(syncStatuses);
   syncRef.current = syncStatuses;
+
+  /* ---------- Памʼять трекера ----------
+     Нову відповідь перевізника записуємо в замовлення: за кілька
+     місяців він накладну забуде, а картка має й далі показувати,
+     чим усе скінчилось. Пишемо лише зміни — і в транзакції:
+     адмінка буває відкрита у двох людей одразу, і без неї кожен
+     крок історії записувався б двічі. */
+  const saveParcels = useCallback(
+    async (m: Map<string, Parcel>) => {
+      const d = db();
+      if (!d) return;
+      for (const o of orders) {
+        const ttn = String(o.ttn || '').replace(/\D/g, '');
+        const live = ttn ? m.get(ttn) : undefined;
+        /* Спершу дешева перевірка на тому, що вже є в пам'яті
+           вкладки: здебільшого нового нічого, і базу не чіпаємо. */
+        if (!live || !remember(o.np, o.npLog, live)) continue;
+        try {
+          await runTransaction(d, async (tx) => {
+            const ref = doc(d, 'orders', o._id);
+            const snap = await tx.get(ref);
+            if (!snap.exists()) return;
+            const cur = snap.data() as AdminOrder;
+            /* Поки питали перевізника, номер могли замінити — тоді
+               ця відповідь уже не про це замовлення. */
+            if (String(cur.ttn || '').replace(/\D/g, '') !== ttn) return;
+            const patch = remember(cur.np, cur.npLog, live);
+            if (patch) tx.update(ref, patch);
+          });
+        } catch {
+          /* Не записалось — запишеться з наступною відповіддю: її
+             порівнюватимуть із тим самим старим станом. */
+        }
+      }
+    },
+    [orders]
+  );
+  const saveRef = useRef(saveParcels);
+  saveRef.current = saveParcels;
 
   /* Накладна вже в кабінеті перевізника, а форма редагування
      переписує імʼя, телефон і адресу — у накладній вони
@@ -1391,7 +1453,7 @@ export default function OrdersAdmin() {
             <OrdersQueue
               orders={orders as never}
               c={c}
-              parcels={parcels}
+              parcels={tracked}
               payOf={(o) => payOf(o as never)}
               onPayLink={(o) => void sendPayLink(o as never)}
               onPayBack={(o, paid) => void refund(o as never, paid)}
@@ -1516,7 +1578,7 @@ export default function OrdersAdmin() {
                       o={o as never}
                       c={c}
                       embedded
-                      parcel={parcels.get(String(o.ttn || '').trim())}
+                      parcel={tracked.get(String(o.ttn || '').trim())}
                       onStatus={(next) => void onStatus(o, next)}
                       onEdit={() => void editOrder(o)}
                       onField={(field, value) => void saveField(o, field, value)}

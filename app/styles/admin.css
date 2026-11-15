@@ -5144,6 +5144,52 @@ label.a-promo-product i {
   font-size: 12.5px;
 }
 
+/* Перевізник накладну забув, показуємо збережене — тихою
+   приміткою, а не тривогою: з посилкою все гаразд. */
+.ao-way__memo {
+  margin: -2px 0 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #6b7280;
+}
+
+/* Історія трекера згорнута: потрібна вона рідко — коли
+   розбираються, що й коли пішло не так. */
+.ao-way__log {
+  margin: 0 0 4px;
+  font-size: 12.5px;
+}
+
+.ao-way__log summary {
+  cursor: pointer;
+  color: #014aad;
+}
+
+.ao-way__log ol {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ao-way__log li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+  color: #333a47;
+}
+
+.ao-way__log li b {
+  font-weight: 500;
+}
+
+.ao-way__log li span {
+  font-size: 12px;
+  color: #6b7280;
+}
+
 /* Вимикач автостатусів стоїть у ряду вкладок, праворуч: це не
    налаштування «раз на рік», а рішення, яке міняють тоді, коли
    перевізник почав помилятися. */

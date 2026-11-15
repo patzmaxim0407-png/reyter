@@ -653,6 +653,77 @@ ok('дати показані словами, а не ISO', rinfo.includes('shor
 }
 
 
+/* ---------- Памʼять трекера ----------
+   Перевізник забуває накладну за кілька місяців і відповідає
+   кодом 3. Замовлення мусить памʼятати, чим усе скінчилось. */
+
+{
+  const { knownParcel, remember, settled } = await import('../lib/admin/np.ts');
+  const base = {
+    ttn: '20450000000001', status: '', gotAt: '', waiting: 0, place: 'Відділення №8',
+    backMoney: 0, scheduled: '', city: 'Рівне', createdAt: '09.08.2026 18:00:00', ref: 'r'
+  };
+  const t0 = new Date('2026-08-10T10:00:00Z');
+  const t1 = new Date('2026-08-12T10:00:00Z');
+  const t2 = new Date('2026-08-13T10:00:00Z');
+
+  const first = remember(null, null, { ...base, code: '5', status: 'Прямує до міста' }, t0);
+  ok('перша відповідь записується', !!first && first.npLog.length === 1 && first.np.code === '5', JSON.stringify(first));
+  ok(
+    'та сама відповідь вдруге — у базу не пишемо',
+    remember(first!.np, first!.npLog, { ...base, code: '5', status: 'Прямує до міста' }, t1) === null
+  );
+  ok(
+    'дні у відділенні ростуть самі — це не зміна',
+    remember(
+      remember(null, null, { ...base, code: '7', waiting: 1 }, t0)!.np,
+      null,
+      { ...base, code: '7', waiting: 2 },
+      t1
+    ) === null
+  );
+  const got = remember(first!.np, first!.npLog, { ...base, code: '9', status: 'Отримано', gotAt: '12.08.2026 15:20:00' }, t1);
+  ok(
+    'новий стан дописується в історію з часом перевізника',
+    !!got && got.npLog.length === 2 && got.npLog[1].code === '9' && got.npLog[1].when === '12.08.2026 15:20:00',
+    JSON.stringify(got?.npLog)
+  );
+  ok('«номер не знайдено» не затирає збереженого', remember(got!.np, got!.npLog, { ...base, code: '3' }, t2) === null);
+  ok(
+    'нова накладна — нова історія',
+    remember(got!.np, got!.npLog, { ...base, ttn: '20450000000002', code: '1' }, t2)?.npLog.length === 1
+  );
+  ok('у збереженому немає undefined — Firestore його не прийме', !JSON.stringify(got).includes('undefined') &&
+    Object.values(got!.np).every((v) => v !== undefined));
+
+  const forgotten = knownParcel(base.ttn, { ...base, code: '3', status: 'Номер не знайдено', place: '' }, got!.np);
+  ok(
+    'перевізник забув — показуємо збережене і кажемо, що воно збережене',
+    forgotten?.code === '9' && forgotten.place === 'Відділення №8' && forgotten.remembered === got!.np.savedAt,
+    JSON.stringify(forgotten)
+  );
+  ok('перевізник не відповів — теж збережене', knownParcel(base.ttn, null, got!.np)?.code === '9');
+  ok(
+    'поки перевізник памʼятає — головне його свіже слово',
+    knownParcel(base.ttn, { ...base, code: '7', waiting: 3 }, got!.np)?.code === '7'
+  );
+  ok(
+    'збережене від іншої накладної не підставляємо',
+    knownParcel('20450000000002', { ...base, ttn: '20450000000002', code: '3' }, got!.np)?.code === '3'
+  );
+  ok(
+    'видалену накладну (код 2) не ховаємо за збереженим',
+    knownParcel(base.ttn, { ...base, code: '2' }, got!.np)?.code === '2'
+  );
+
+  const later = new Date(t1.getTime() + 8 * 86_400_000);
+  ok('забрана тиждень тому — питати більше не треба', settled(base.ttn, got!.np, later));
+  ok('щойно забрана — ще питаємо: можуть прийти гроші за післяплату', !settled(base.ttn, got!.np, t2));
+  ok('та, що їде, — питаємо', !settled(base.ttn, first!.np, later));
+  ok('нічого не збережено — питаємо', !settled(base.ttn, null, later));
+}
+
+
 /* ---------- Черга справ ---------- */
 
 {
@@ -677,6 +748,14 @@ ok('дати показані словами, а не ISO', rinfo.includes('shor
     'виконане, яке ще у відділенні, повертається в чергу помилок',
     closedTooSoon?.band === 'back' && closedTooSoon.urgency === 2,
     JSON.stringify(closedTooSoon)
+  );
+  /* Нова Пошта з часом перестає знати старі накладні й відповідає
+     кодом 3. Для закритого замовлення це не новина про посилку,
+     а лише мовчання трекера — 15.11.2026 через це сім виконаних
+     серпневих замовлень разом упали в «Повернення й помилки». */
+  ok(
+    'виконане, чий номер трекер уже не знає, в чергу не потрапляє',
+    nextTask(mkOrder({ status: 'done', ttn: '1' }), { code: '3' }, now) === null
   );
   ok('скасоване теж', nextTask(mkOrder({ status: 'cancelled' }), null, now) === null);
   ok('нове — підтвердити', nextTask(mkOrder({ status: 'new' }), null, now)?.band === 'confirm');

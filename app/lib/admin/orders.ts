@@ -55,7 +55,7 @@ import {
   type PromoText
 } from '../promo';
 import { SITE_CONFIG } from '../site-config';
-import { carrierHasIt } from './np';
+import { carrierHasIt, type ParcelStep, type SavedParcel } from './np';
 import { phoneTail, trackCreate, trackDelete, trackKey, trackUpdate } from '../track';
 import { paidGoods, planCredit, planRefund, readMemberTx, writeMoveTx } from './loyalty-db';
 import type { OrderItem, OrderStatus } from '../types';
@@ -230,11 +230,17 @@ export function nextTask(
      каже, що посилка ще їде, лежить у відділенні або вертається,
      ховати таке замовлення небезпечно: саме так лишився
      непоміченим помилково закритий №R-260809-572. Самовиніс і
-     тимчасово недоступний трекер розбіжністю не вважаємо. */
+     тимчасово недоступний трекер розбіжністю не вважаємо.
+
+     Код 3 — теж не розбіжність. Через кілька місяців Нова Пошта
+     забуває накладну й відповідає «номер не знайдено»: про
+     посилку це не каже нічого, а закрите замовлення поверталось
+     у «Повернення й помилки» з підписом «закрито раніше за
+     посилку». 15.11.2026 так упали всі сім серпневих. */
   if (st === 'done') {
     if (o.pickup) return null;
     const code = String(parcel?.code || '');
-    if (!code || ['9', '10', '11'].includes(code)) return null;
+    if (!code || ['3', '9', '10', '11'].includes(code)) return null;
     const why =
       code === '7' || code === '8'
         ? 'замовлення закрито, але посилка ще у відділенні'
@@ -482,6 +488,11 @@ export interface AdminOrder {
   /** Останній відкат: товар повернули в залишки чи ні. */
   stockReturned?: boolean;
   writeoff?: WriteoffMark;
+  /** Останнє, що перевізник казав про посилку. Перевізник
+   *  забуває накладні за кілька місяців — а замовлення памʼятає. */
+  np?: SavedParcel;
+  /** Як мінявся стан посилки, від першого слова перевізника. */
+  npLog?: ParcelStep[];
 }
 
 /* Дата замовлення: date пише браузер покупця, created — сервер.
