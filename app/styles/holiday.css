@@ -1,0 +1,152 @@
+/* ============================================================
+   REYTER — holiday.css
+   Новорічне оформлення вітрини (components/Holiday.tsx).
+   Сезонне: прибирається разом із компонентом.
+   ============================================================ */
+
+/* ---------- Гірлянда під шапкою ----------
+   Висить від нижнього краю шапки й прокручується разом із нею.
+   Під меню, що випадає з шапки: мінусовий z-index лишає її над
+   фоном шапки, але під її вмістом. */
+.hol-garland {
+  --w: 140px;
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% - 2px);
+  height: 34px;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  /* Тонкий дріт, що провисає між точками кріплення */
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 140 34' preserveAspectRatio='none'%3E%3Cpath d='M0 2Q70 26 140 2' fill='none' stroke='%23233046' stroke-opacity='.55' stroke-width='1' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E")
+    0 0 / var(--w) 100% repeat-x;
+}
+
+.hol-bulb {
+  position: absolute;
+  left: calc(var(--p) * var(--w) - 3.5px);
+  top: 11px;
+  width: 7px;
+  height: 10.5px;
+  border-radius: 50% 50% 50% 50% / 42% 42% 58% 58%;
+  animation: hol-breathe var(--t) ease-in-out var(--d) infinite;
+  will-change: opacity;
+}
+
+/* Середній вогник сегмента — у найнижчій точці дроту */
+.hol-bulb--low {
+  top: 14px;
+}
+
+/* Цоколь */
+.hol-bulb::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: -2.5px;
+  width: 3px;
+  height: 3px;
+  border-radius: 1px 1px 0 0;
+  background: #8b939f;
+}
+
+.hol-bulb--warm {
+  background: radial-gradient(circle at 40% 35%, #fffaf0 0 28%, #ffe3a8 68%, #e8b864);
+  box-shadow: 0 0 6px 1px rgba(255, 206, 120, 0.7), 0 0 16px 4px rgba(255, 214, 140, 0.3);
+}
+
+.hol-bulb--blue {
+  background: radial-gradient(circle at 40% 35%, #eef5ff 0 22%, #7fb0ff 65%, #3f7be0);
+  box-shadow: 0 0 6px 1px rgba(110, 164, 255, 0.8), 0 0 16px 4px rgba(110, 164, 255, 0.3);
+}
+
+@keyframes hol-breathe {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.5; }
+}
+
+/* ---------- Кульки в героя головної ---------- */
+.hol-hangers {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.hol-hanger {
+  position: absolute;
+  left: var(--x);
+  top: calc(-1 * var(--lift));
+  width: var(--s);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform-origin: 50% 0;
+  animation: hol-sway 7s ease-in-out infinite;
+  animation-delay: calc(var(--i) * -2.3s);
+  filter: drop-shadow(0 6px 10px rgba(6, 27, 60, 0.22));
+}
+
+/* Атласна стрічка: від верху героя до петельки */
+.hol-ribbon {
+  display: block;
+  width: calc(var(--s) * 0.08);
+  min-width: 3px;
+  height: calc(var(--lift) + var(--y) + var(--s) * 0.06);
+  margin-bottom: calc(var(--s) * -0.1);
+  background: linear-gradient(90deg, #dcdcdc, #ffffff 40%, #f3f3f3 65%, #cfcfcf);
+  box-shadow: 0 0 0 0.5px rgba(23, 27, 38, 0.06);
+}
+
+.hol-bauble__svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  position: relative;
+}
+
+@keyframes hol-sway {
+  0%, 100% { transform: rotate(-0.9deg); }
+  50%      { transform: rotate(0.9deg); }
+}
+
+/* Один стовпчик: фото над текстом і вужче — дві кульки, дрібніші */
+@media (max-width: 980px) {
+  .hol-hanger--wide {
+    display: none;
+  }
+
+  .hol-hanger {
+    width: calc(var(--s) * 0.72);
+  }
+
+  .hol-ribbon {
+    height: calc(var(--lift) + var(--y) * 0.55 + var(--s) * 0.04);
+    width: calc(var(--s) * 0.06);
+    margin-bottom: calc(var(--s) * -0.07);
+  }
+}
+
+@media (max-width: 520px) {
+  .hol-garland {
+    --w: 96px;
+  }
+
+  .hol-bulb {
+    width: 6px;
+    height: 9px;
+    margin-left: 0.5px;
+  }
+
+  .hol-bulb::before {
+    left: 1.5px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hol-bulb,
+  .hol-hanger {
+    animation: none;
+  }
+}

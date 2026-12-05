@@ -6,6 +6,7 @@ import CartDrawer from '@/components/CartDrawer';
 import ShopChrome from '@/components/ShopChrome';
 import Analytics from '@/components/Analytics';
 import Attribution from '@/components/Attribution';
+import Holiday from '@/components/Holiday';
 import { loadCatalog, loadStock } from '@/lib/firestore';
 import { cartCatalogue } from '@/lib/catalog';
 
@@ -40,6 +41,8 @@ export default async function ShopLayout({
           {/* Звідки прийшла людина — памʼятає браузер, а в
               замовлення це кладе кошик. */}
           <Attribution />
+          {/* Новорічне оформлення, сезонне: див. components/Holiday.tsx */}
+          <Holiday />
         </CartProvider>
     </LangProvider>
   );
