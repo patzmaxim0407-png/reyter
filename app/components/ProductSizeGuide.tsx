@@ -9,7 +9,8 @@ import type { Lang } from '@/lib/types';
 export default function ProductSizeGuide({ lang }: { lang: Lang }) {
   const [open, setOpen] = useState(false);
   const [lightbox, setLightbox] = useState(false);
-  const image = '/assets/images/size_2.webp';
+  /* Та сама картинка, що й у розділі розмірів на головній */
+  const image = lang === 'en' ? '/assets/images/size-hips-en.webp' : '/assets/images/size-hips-uk.webp';
   return <>
     <button type="button" className={open ? 'is-open' : ''} aria-expanded={open} aria-controls="product-size-chart" onClick={() => setOpen((value) => !value)}>{t('p.sizeHelp', lang)}</button>
     {open ? <div className="pinfo__sizechart" id="product-size-chart">
