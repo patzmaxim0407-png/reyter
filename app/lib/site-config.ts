@@ -27,10 +27,11 @@ export const SITE_CONFIG = {
   /* Розмірна сітка — одне джерело для секції на сторінці
      і для підказки всередині картки товару */
   sizeChart: [
-    { size: 'XS', waist: '80–84', hips: '95–99' },
-    { size: 'S', waist: '84–88', hips: '99–103' },
-    { size: 'M', waist: '88–92', hips: '103–107' },
-    { size: 'L', waist: '92–96', hips: '107–111' }
+    { size: 'XS', waist: '70–75', hips: '86–90' },
+    { size: 'S', waist: '76–80', hips: '91–95' },
+    { size: 'M', waist: '81–85', hips: '96–100' },
+    { size: 'L', waist: '86–91', hips: '101–105' },
+    { size: 'XL', waist: '92–97', hips: '106–111' }
   ],
   /* Життєвий цикл замовлення (панель в адмінці + трекер у кабінеті) */
   orderStatuses: [
