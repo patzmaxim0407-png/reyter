@@ -104,15 +104,177 @@ async function ask<T>(cab: Cabinet, body: Record<string, unknown>): Promise<T & 
 export function sendBroadcast(
   cab: Cabinet,
   people: { email: string; name: string }[],
-  letter: Letter,
-  at = ''
+  letter: Letter
 ) {
+  /* Лише «зараз». На пізніше — planBroadcast: у запланованої
+     має бути своя група, інакше до відправлення її перепише
+     наступна розсилка. */
   return ask<{ id?: string; added?: number; failed?: number; segmentName?: string }>(cab, {
     type: 'mk-send',
     people,
-    at,
     ...letter
   });
+}
+
+/* ============================================================
+   ЗАПЛАНОВАНІ РОЗСИЛКИ
+   ------------------------------------------------------------
+   Кожна запланована має в Resend СВОЮ групу людей. Спільна група
+   переписується перед кожною розсилкою «зараз», а Resend читає
+   групу в мить відправлення — тож лист на пʼятницю пішов би тим,
+   кому писали в середу. Подробиці — у воркері.
+
+   Час завжди київський, хоч би де стояв компʼютер: власник каже
+   «о десятій», маючи на увазі Київ, а не годинник ноутбука в
+   поїздці.
+   ============================================================ */
+
+export const KYIV = 'Europe/Kyiv';
+/** Ближче — не планувати: людям ще треба встигнути лягти в групу. */
+export const PLAN_MIN_MIN = 5;
+/** Resend для розсилок межі не пише; для листів вона 30 днів. */
+export const PLAN_MAX_DAYS = 30;
+
+/** Київський годинник для моменту: «2026-12-20T10:00». */
+export function kyivLocal(ms: number): string {
+  const p = new Intl.DateTimeFormat('en-CA', {
+    timeZone: KYIV,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(new Date(ms));
+  const v = (t: string) => p.find((x) => x.type === t)?.value || '';
+  return `${v('year')}-${v('month')}-${v('day')}T${v('hour')}:${v('minute')}`;
+}
+
+/** «2026-12-20T10:00» за Києвом → ISO за Гринвічем.
+ *
+ *  Зсув у Києва то +2, то +3, і саме в ніч переведення годинника
+ *  наївний розрахунок помиляється на годину. Тому не рахуємо
+ *  зсув, а перевіряємо обидва кандидати: який із них за Києвом
+ *  показує рівно введене. Жоден — такої хвилини не існує
+ *  (навесні о 03:00 годинник стрибає на 04:00), повертаємо ''.
+ *  Обидва — восени година 03:00–04:00 буває двічі, беремо першу. */
+export function kyivToISO(local: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(String(local || '').trim());
+  if (!m) return '';
+  const want = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+  if (!Number.isFinite(want)) return '';
+  const offsetAt = (ms: number) => Date.parse(kyivLocal(ms) + ':00Z') - ms;
+  const offs = [...new Set([offsetAt(want - 12 * 3600_000), offsetAt(want + 12 * 3600_000)])];
+  const hits = offs
+    .map((off) => want - off)
+    .filter((t) => kyivLocal(t) === m[0])
+    .sort((a, b) => a - b);
+  return hits.length ? new Date(hits[0]).toISOString() : '';
+}
+
+/** Для людини: «20 грудня, 10:00». */
+export function kyivLabel(iso: string): string {
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return '';
+  return new Intl.DateTimeFormat('uk', {
+    timeZone: KYIV,
+    day: 'numeric',
+    month: 'long',
+    hour: '2-digit',
+    minute: '2-digit'
+  }).format(new Date(t));
+}
+
+export type PlanTime = { ok: true; iso: string } | { ok: false; error: string };
+
+/** Чи годиться час для розсилки — ДО запиту, щоб людина бачила
+ *  причину біля поля, а не з відмови Resend. */
+export function checkPlanTime(local: string, now: Date): PlanTime {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(String(local || '').trim())) {
+    return { ok: false, error: 'Оберіть дату й час відправлення' };
+  }
+  const iso = kyivToISO(local);
+  if (!iso) {
+    return { ok: false, error: 'Такої хвилини цієї ночі немає — годинник переводять. Оберіть інший час' };
+  }
+  const t = Date.parse(iso);
+  if (t < now.getTime() + PLAN_MIN_MIN * 60_000) {
+    return { ok: false, error: `Цей час уже минув або до нього менше ${PLAN_MIN_MIN} хвилин — оберіть пізніший` };
+  }
+  if (t > now.getTime() + PLAN_MAX_DAYS * 86_400_000) {
+    return { ok: false, error: `Наперед можна планувати не далі ніж на ${PLAN_MAX_DAYS} днів` };
+  }
+  return { ok: true, iso };
+}
+
+/** Кого обрали в адмінці — щоб «Змінити» відкрило ту саму групу. */
+export interface PlanWho {
+  who: string;
+  loyal: string;
+  /** Пошта, якщо лист одній людині. */
+  one: string;
+  /** Словами, як це бачив власник. */
+  audience: string;
+}
+
+export interface Plan extends PlanWho {
+  id: string;
+  at: string;
+  count: number;
+  letter: Letter;
+  /** scheduled — чекає; draft — знята з розкладу й сама не піде;
+   *  queued — уже відправляється; unknown — Resend не відповів. */
+  status: string;
+}
+
+export function planBroadcast(
+  cab: Cabinet,
+  people: { email: string; name: string }[],
+  letter: Letter,
+  at: string,
+  who: PlanWho
+) {
+  return ask<{ id?: string; at?: string; added?: number; failed?: number; saved?: boolean }>(cab, {
+    type: 'mk-plan',
+    people,
+    at,
+    ...who,
+    ...letter
+  });
+}
+
+export function editPlan(
+  cab: Cabinet,
+  id: string,
+  people: { email: string; name: string }[],
+  letter: Letter,
+  at: string,
+  who: PlanWho
+) {
+  return ask<{ at?: string; added?: number; failed?: number; paused?: boolean }>(cab, {
+    type: 'mk-plan-edit',
+    id,
+    people,
+    at,
+    ...who,
+    ...letter
+  });
+}
+
+export function cancelPlan(cab: Cabinet, id: string) {
+  return ask<{ partial?: boolean }>(cab, { type: 'mk-plan-cancel', id });
+}
+
+export function loadPlans(cab: Cabinet) {
+  return ask<{ plans?: Plan[] }>(cab, { type: 'mk-plans' });
+}
+
+/** Як назвати стан розсилки людині. */
+export function planState(p: Pick<Plan, 'status'>): string {
+  if (p.status === 'scheduled') return 'чекає';
+  if (p.status === 'draft') return 'знята з розкладу — сама не піде';
+  if (p.status === 'queued') return 'відправляється';
+  return 'Resend не відповів, що з нею';
 }
 
 /** Зразок листа — рівно той, що піде покупцеві.

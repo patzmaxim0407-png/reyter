@@ -38,6 +38,7 @@ import {
   stableStr,
   checkScheduleTime
 } from '../lib/admin/publish.ts';
+import { checkPlanTime, kyivLabel, kyivLocal, kyivToISO } from '../lib/admin/mailing.ts';
 import type { Category, Product } from '../lib/types.ts';
 
 let failed = 0;
@@ -1042,6 +1043,63 @@ ok('дати показані словами, а не ISO', rinfo.includes('shor
      того, як магазин рухав поріг, віддавати ні до чого. */
   ok('у публічну копію історія не йде',
      /batch\.set\(doc\(db, SETTINGS_COL, 'public'\), data, \{ merge: true \}\)/.test(st));
+}
+
+/* ---------- Запланована розсилка: час за Києвом ---------- */
+
+/* Власник каже «о десятій», маючи на увазі Київ. Помилка на
+   годину тут — це лист о дев'ятій ранку неділі замість десятої,
+   або о третій ночі, якщо зсув узяти не той. */
+{
+  ok('зимовий час: +2', kyivToISO('2026-12-20T10:00') === '2026-12-20T08:00:00.000Z', kyivToISO('2026-12-20T10:00'));
+  ok('літній час: +3', kyivToISO('2026-07-20T10:00') === '2026-07-20T07:00:00.000Z', kyivToISO('2026-07-20T10:00'));
+  /* 29 березня 2026 о 03:00 годинник стрибає на 04:00. */
+  ok('день переведення навесні, до стрибка', kyivToISO('2026-03-29T02:30') === '2026-03-29T00:30:00.000Z',
+     kyivToISO('2026-03-29T02:30'));
+  ok('хвилини, якої немає, не вигадуємо', kyivToISO('2026-03-29T03:30') === '', kyivToISO('2026-03-29T03:30'));
+  ok('після стрибка вже +3', kyivToISO('2026-03-29T04:30') === '2026-03-29T01:30:00.000Z',
+     kyivToISO('2026-03-29T04:30'));
+  /* 25 жовтня 2026 година 03:00–04:00 буває двічі — беремо першу. */
+  ok('восени подвійна година — перша', kyivToISO('2026-10-25T03:30') === '2026-10-25T00:30:00.000Z',
+     kyivToISO('2026-10-25T03:30'));
+  ok('сміття не приймаємо', kyivToISO('завтра') === '' && kyivToISO('') === '');
+  ok('туди й назад — той самий годинник',
+     kyivLocal(Date.parse(kyivToISO('2026-12-31T23:59'))) === '2026-12-31T23:59');
+  ok('для людини — словами', /20 грудня/.test(kyivLabel('2026-12-20T08:00:00.000Z')) &&
+     /10:00/.test(kyivLabel('2026-12-20T08:00:00.000Z')), kyivLabel('2026-12-20T08:00:00.000Z'));
+
+  const now = new Date('2026-12-14T10:00:00.000Z'); // 12:00 за Києвом
+  ok('минулий час відхиляється', !checkPlanTime('2026-12-14T11:00', now).ok);
+  ok('за хвилину — теж', !checkPlanTime('2026-12-14T12:01', now).ok);
+  const fine = checkPlanTime('2026-12-15T10:00', now);
+  ok('завтра о десятій — так', fine.ok && fine.iso === '2026-12-15T08:00:00.000Z');
+  ok('далі ніж на 30 днів — ні', !checkPlanTime('2027-01-20T10:00', now).ok);
+  ok('порожнє поле — ні', !checkPlanTime('', now).ok);
+}
+
+/* ---------- Запланована розсилка: своя група, зміна, скасування ---------- */
+
+/* Розсилка в Resend читає свою групу в мить відправлення, а
+   спільна група переписується перед кожною розсилкою «зараз».
+   «Пізніше» через спільну групу — це лист не тим людям. */
+{
+  const box = readFileSync(new URL('../components/admin/Broadcast.tsx', import.meta.url), 'utf8');
+  ok('«пізніше» не йде через спільну групу', !box.includes("'in 15 min'"));
+  ok('планування — окремим запитом', box.includes('planBroadcast('));
+  ok('заплановану можна змінити', box.includes('editPlan(') && box.includes('startEdit('));
+  ok('і скасувати з підтвердженням',
+     /cancelPlan\(/.test(box) && /title: 'Скасувати розсилку\?'[\s\S]{0,400}danger: true/.test(box));
+  ok('час перевіряється за Києвом', box.includes('checkPlanTime(when'));
+  ok('«Через 15 хвилин» лишилась', box.includes('Через 15 хвилин'));
+
+  const lib = readFileSync(new URL('../lib/admin/mailing.ts', import.meta.url), 'utf8');
+  ok('розсилка «зараз» не передає час', !/type: 'mk-send',[\s\S]{0,60}\bat\b/.test(lib));
+
+  const worker = readFileSync(new URL('../../worker/worker.js', import.meta.url), 'utf8');
+  ok('воркер не ставить спільну групу в розклад', !/segment_id: segmentId,[\s\S]{0,400}scheduled_at: clip\(d\.at/.test(worker));
+  ok('спільна розсилка не бере групу запланованої', worker.includes(".filter((x) => !String(x.name || '').startsWith(PLAN_SEGMENT))"));
+  ok('заплановані — лише з ключем адміністратора',
+     /type === 'mk-plan' \|\|\s*type === 'mk-plans' \|\| type === 'mk-plan-edit' \|\| type === 'mk-plan-cancel'\s*\) \{\s*if \(env\.ADMIN_KEY && d\.key !== env\.ADMIN_KEY\)/.test(worker));
 }
 
 console.log('\n' + (failed ? `розбіжностей: ${failed}` : 'усе зійшлося'));

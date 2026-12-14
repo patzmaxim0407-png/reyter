@@ -6,6 +6,7 @@ import { db } from '@/lib/firebase';
 import {
   WINDOW,
   dropRun,
+  kyivLabel,
   loadRuns,
   manyLetters,
   reportOf,
@@ -46,7 +47,11 @@ export default function MailReport({
   async function forget(run: MailRun) {
     const yes = await ask({
       title: 'Прибрати звіт?',
-      text: `Звіт про «${run.subject}» зникне. Сам лист уже надіслано — його це не скасує.`,
+      text:
+        `Звіт про «${run.subject}» зникне. ` +
+        (Date.parse(run.at) > Date.now()
+          ? 'Розсилку це не скасує — скасувати її можна в «Розсилках», у списку запланованих.'
+          : 'Сам лист уже надіслано — його це не скасує.'),
       okText: 'Прибрати',
       danger: true
     });
@@ -84,7 +89,11 @@ export default function MailReport({
                 <b>{run.subject || 'без теми'}</b>
                 <span>
                   {run.audience} · {manyLetters(rep.sent)} ·{' '}
-                  {new Date(run.at).toLocaleDateString('uk', { day: 'numeric', month: 'long' })}
+                  {/* Запланована ще не пішла — рахувати їй нічого,
+                      і сказати це треба словами, а не нулями. */}
+                  {Date.parse(run.at) > Date.now()
+                    ? 'заплановано на ' + kyivLabel(run.at) + ', ще не надіслано'
+                    : new Date(run.at).toLocaleDateString('uk', { day: 'numeric', month: 'long' })}
                 </span>
                 <button
                   className="btn btn--ghost btn--sm ao-danger"

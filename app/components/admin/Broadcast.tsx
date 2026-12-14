@@ -8,15 +8,26 @@ import { inClub } from '@/lib/admin/loyalty-db';
 import {
   CONTACTS_MAX,
   EMPTY_LETTER,
+  cancelPlan,
+  checkPlanTime,
   contactsOf,
+  dropRun,
+  editPlan,
+  kyivLabel,
+  kyivLocal,
+  loadPlans,
   manyLetters,
+  planBroadcast,
+  planState,
   previewLetter,
   overLimit,
   reachable,
   saveRun,
   sendBroadcast,
   type Letter,
-  type MailRun
+  type MailRun,
+  type Plan,
+  type PlanWho
 } from '@/lib/admin/mailing';
 import { db } from '@/lib/firebase';
 import { getStorage } from 'firebase/storage';
@@ -38,9 +49,16 @@ import { catTitle, type Catalogue } from '@/lib/catalog';
    завжди має посилання на відписку: Resend його сам НЕ додає,
    а лист без нього — це скарги на спам, після яких псується
    доставність усіх листів магазину, зокрема й про замовлення.
+
+   ЗАПЛАНОВАНІ. Лист можна поставити на дату й час за Києвом і до
+   відправлення змінити чи скасувати. «Змінити» відкриває його в
+   цій самій формі — другої форми немає, як і другого шаблону.
    ============================================================ */
 
 const ALL = 'all';
+/* Ближче до відправлення воркер змінювати не дасть — кнопку
+   гасимо трохи раніше, щоб не обіцяти неможливого. */
+const FREEZE_MS = 3 * 60_000;
 
 export default function Broadcast({
   clients,
@@ -80,6 +98,30 @@ export default function Broadcast({
   const [pick, setPick] = useState('');
   const [error, setError] = useState('');
 
+  /* Заплановані розсилки й та, яку зараз змінюють. */
+  const [plans, setPlans] = useState<Plan[]>([]);
+  const [plansErr, setPlansErr] = useState('');
+  const [editing, setEditing] = useState<Plan | null>(null);
+  /* Дата й час відправлення — київський годинник, «2026-12-20T10:00». */
+  const [when, setWhen] = useState('');
+  /* Лист одній людині, відкритий через «Змінити»: картка клієнта
+     тут ні до чого, людину знаходимо за поштою. */
+  const [solo, setSolo] = useState<Client | null>(null);
+
+  async function refreshPlans() {
+    const r = await loadPlans(cab);
+    if (r.ok) {
+      setPlans(r.plans || []);
+      setPlansErr('');
+    } else {
+      setPlansErr(r.error || 'Не вдалося дізнатись, що заплановано');
+    }
+  }
+
+  useEffect(() => {
+    void refreshPlans();
+  }, [cab]);
+
   /* Своє зображення. Лягає в те саме сховище, що й фото товарів,
      і тим самим шляхом: стискається у WebP, зменшується до
      розумного боку. Лист із фотографією на десять мегабайтів не
@@ -101,7 +143,7 @@ export default function Broadcast({
 
   /* Людина прийшла з картки конкретного клієнта — лист буде їй
      одній. Групу в такому разі не питаємо. */
-  const one = picked;
+  const one = solo || picked;
 
   /* Зразок збирає воркер — той самий код, що й надсилає. Другого
      шаблону в адмінці немає навмисно: два розійшлись би тихо, і
@@ -146,25 +188,67 @@ export default function Broadcast({
      зробити. */
   const noMail = chosen.length - people.length;
 
-  async function send(now: boolean) {
+  /** Що спільне для всіх способів надіслати: є кому, влазить у
+   *  тариф, є тема й текст. */
+  function ready(): boolean {
     if (!people.length) {
       toast('Нема кому писати: у цих людей немає пошти');
-      return;
+      return false;
     }
     if (tooMany) {
       toast(`Безкоштовний тариф вміщає ${CONTACTS_MAX} контактів, а тут ${people.length}`);
-      return;
+      return false;
     }
     if (!letter.subject.trim() || !letter.text.trim()) {
       toast('Потрібні тема й текст листа');
-      return;
+      return false;
     }
+    return true;
+  }
+
+  function audience(): string {
+    return one ? one.email : labelOf(who) + (loyal === 'any' ? '' : ' · ' + labelOfLoyal(loyal));
+  }
+
+  function whoNow(): PlanWho {
+    return { who: one ? '' : who, loyal: one ? 'any' : loyal, one: one ? one.email : '', audience: audience() };
+  }
+
+  /* Запамʼятовуємо, кому саме пішов лист. Без цього переліку
+     конверсію не порахувати ніяк: замовлення не знає, що йому
+     передувала розсилка. Запланована пише сюди свій час — і
+     переписує його при зміні: id той самий. */
+  async function remember(id: string, at: string) {
+    const d = db();
+    if (!d) return;
+    const run: Omit<MailRun, '_id'> = {
+      id,
+      subject: letter.subject,
+      audience: audience(),
+      at,
+      to: people.map((x) => x.email),
+      by: ''
+    };
+    await saveRun(d, run).catch(() => {});
+  }
+
+  function reset() {
+    setLetter(EMPTY_LETTER);
+    setEditing(null);
+    setSolo(null);
+    setWhen('');
+    setPick('');
+    onPicked();
+  }
+
+  async function send() {
+    if (!ready()) return;
     const yes = await ask({
-      title: now ? 'Надіслати зараз?' : 'Поставити в чергу?',
+      title: 'Надіслати зараз?',
       text:
         `Лист «${letter.subject}» піде ${manyLetters(people.length)}.\n\n` +
         'Скасувати надіслане неможливо. Перевірте тему й текст ще раз.',
-      okText: now ? 'Надіслати' : 'Запланувати'
+      okText: 'Надіслати'
     });
     if (yes !== true) return;
 
@@ -173,41 +257,159 @@ export default function Broadcast({
       /* Один запит робить усе: заводить групу, зводить її рівно
          до цього добору й відправляє. Раніше тут було три кроки
          руками — вони існували не для людини, а тому, що так
-         влаштований Resend.
-
-         «in 15 min» — природна мова, яку Resend розуміє сам.
-         Чверть години це не запізнення, а можливість передумати:
-         єдина дія в адмінці, якої не відкотити. */
-      const r = await sendBroadcast(cab, contactsOf(people), letter, now ? '' : 'in 15 min');
+         влаштований Resend. */
+      const r = await sendBroadcast(cab, contactsOf(people), letter);
       if (!r.ok) {
         toast(r.error || 'Resend не прийняв розсилку');
         return;
       }
       toast(
-        (now ? 'Розсилка пішла ✓' : 'Розсилка піде за 15 хвилин ✓') +
+        'Розсилка пішла ✓' + (r.failed ? ` · ${r.failed} адрес Resend не прийняв` : ''),
+        'success'
+      );
+      await remember(String(r.id || ''), new Date().toISOString());
+      onSent();
+      reset();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Поставити в розклад. iso — момент за Гринвічем, label — як
+   *  його назвати людині. */
+  async function schedule(iso: string, label: string) {
+    if (!ready()) return;
+    const yes = await ask({
+      title: 'Запланувати?',
+      text:
+        `Лист «${letter.subject}» піде ${manyLetters(people.length)} ${label}.\n\n` +
+        'До відправлення його можна змінити або скасувати — він буде в списку «Заплановані».',
+      okText: 'Запланувати'
+    });
+    if (yes !== true) return;
+
+    setBusy(true);
+    try {
+      const r = await planBroadcast(cab, contactsOf(people), letter, iso, whoNow());
+      if (!r.ok) {
+        toast(r.error || 'Resend не прийняв розсилку');
+        return;
+      }
+      toast(
+        `Заплановано на ${kyivLabel(r.at || iso)} ✓` +
           (r.failed ? ` · ${r.failed} адрес Resend не прийняв` : ''),
         'success'
       );
+      /* Заплановано, але адмінка не запамʼятала — сказати, а не
+         змовчати: змінювати таку доведеться в кабінеті Resend. */
+      if (r.error) toast(r.error);
+      await remember(String(r.id || ''), r.at || iso);
+      reset();
+      await refreshPlans();
+    } finally {
+      setBusy(false);
+    }
+  }
 
-      /* Запамʼятовуємо, кому саме пішов лист. Без цього переліку
-         конверсію не порахувати ніяк: замовлення не знає, що
-         йому передувала розсилка. */
-      const d = db();
-      if (d) {
-        const run: Omit<MailRun, '_id'> = {
-          id: String(r.id || ''),
-          subject: letter.subject,
-          audience: one ? one.email : labelOf(who) + (loyal === 'any' ? '' : ' · ' + labelOfLoyal(loyal)),
-          at: new Date(Date.now() + (now ? 0 : 15 * 60_000)).toISOString(),
-          to: people.map((x) => x.email),
-          by: ''
-        };
-        await saveRun(d, run).catch(() => {});
-        onSent();
+  /* «Через 15 хвилин» лишилась: це не запізнення, а можливість
+     передумати. Тепер вона — та сама запланована розсилка, тож
+     за ці чверть години її можна і змінити, і скасувати. */
+  function soon() {
+    void schedule(new Date(Date.now() + 15 * 60_000).toISOString(), 'за 15 хвилин');
+  }
+
+  function atTime() {
+    const t = checkPlanTime(when, new Date());
+    if (!t.ok) {
+      toast(t.error);
+      return;
+    }
+    void schedule(t.iso, kyivLabel(t.iso) + ' (за Києвом)');
+  }
+
+  /** Відкрити заплановану в цій самій формі. */
+  function startEdit(p: Plan) {
+    setLetter({ ...EMPTY_LETTER, ...p.letter });
+    setPick('');
+    setWhen(kyivLocal(Date.parse(p.at)));
+    if (p.one) {
+      const person = clients.find((x) => x.email.trim().toLowerCase() === p.one);
+      if (!person) {
+        toast('Цієї людини вже немає серед клієнтів — оберіть, кому писати');
       }
-
-      setLetter(EMPTY_LETTER);
+      setSolo(person || null);
+    } else {
+      setSolo(null);
       onPicked();
+      setWho(p.who === ALL || SEGMENTS.some((s) => s.id === p.who) ? (p.who as Segment | typeof ALL) : ALL);
+      setLoyal(LOYALS.some((l) => l.id === p.loyal) ? (p.loyal as Loyal) : 'any');
+    }
+    setEditing(p);
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  async function saveEdit() {
+    if (!editing || !ready()) return;
+    const t = checkPlanTime(when, new Date());
+    if (!t.ok) {
+      toast(t.error);
+      return;
+    }
+    const yes = await ask({
+      title: 'Зберегти зміни?',
+      text:
+        `Лист «${letter.subject}» піде ${manyLetters(people.length)} ${kyivLabel(t.iso)} (за Києвом).\n\n` +
+        'Піде лише нова версія — попередня не надійде нікому.',
+      okText: 'Зберегти'
+    });
+    if (yes !== true) return;
+
+    setBusy(true);
+    try {
+      const r = await editPlan(cab, editing.id, contactsOf(people), letter, t.iso, whoNow());
+      if (!r.ok) {
+        /* paused — розсилку знято з розкладу, а поставити знову
+           не вдалося. Людина має знати, що лист зараз НЕ піде;
+           форма лишається відкритою, щоб можна було повторити. */
+        toast(r.error || 'Resend не прийняв зміни');
+        await refreshPlans();
+        return;
+      }
+      toast(`Збережено: піде ${kyivLabel(r.at || t.iso)} ✓`, 'success');
+      await remember(editing.id, r.at || t.iso);
+      reset();
+      await refreshPlans();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function cancel(p: Plan) {
+    const yes = await ask({
+      title: 'Скасувати розсилку?',
+      text:
+        `Лист «${p.letter.subject}», запланований на ${kyivLabel(p.at)}, не піде нікому.\n\n` +
+        'Повернути скасовану не можна — лише написати заново.',
+      okText: 'Скасувати розсилку',
+      danger: true
+    });
+    if (yes !== true) return;
+
+    setBusy(true);
+    try {
+      const r = await cancelPlan(cab, p.id);
+      if (!r.ok) {
+        toast(r.error || 'Resend не скасував розсилку');
+        await refreshPlans();
+        return;
+      }
+      toast(r.partial && r.error ? r.error : 'Розсилку скасовано — лист не піде', r.partial ? undefined : 'success');
+      /* Звіт про лист, якого не було, лише плутав би. Якщо ж
+         частина встигла піти, звіт лишаємо. */
+      const d = db();
+      if (d && !r.partial) await dropRun(d, p.id).catch(() => {});
+      if (editing?.id === p.id) reset();
+      await refreshPlans();
     } finally {
       setBusy(false);
     }
@@ -228,6 +430,72 @@ export default function Broadcast({
     <div className="mk">
       {error ? <p className="ao-note ao-error">{error}</p> : null}
 
+      {/* ---------- Заплановані ----------
+          Згори, а не під формою: перед тим як писати новий лист,
+          людина має бачити, що вже стоїть у черзі. */}
+      {plans.length || plansErr ? (
+        <section className="mk-step">
+          <h4>Заплановані</h4>
+          {plansErr ? <p className="ao-note ao-error">{plansErr}</p> : null}
+          {plans.length ? (
+            <ul className="mk-plans">
+              {plans.map((p) => {
+                const late = Date.parse(p.at) < Date.now() + FREEZE_MS;
+                const canEdit = (p.status === 'scheduled' && !late) || p.status === 'draft';
+                const canCancel = p.status === 'scheduled' || p.status === 'draft' || p.status === 'queued';
+                return (
+                  <li key={p.id} className={editing?.id === p.id ? 'is-on' : ''}>
+                    <div className="mk-plan__head">
+                      <b>{p.letter?.subject || 'без теми'}</b>
+                      <span>
+                        {kyivLabel(p.at)} · {p.one || p.audience || 'обрані'} ·{' '}
+                        {manyLetters(p.count || 0)}
+                      </span>
+                      <span className={'mk-plan__state' + (p.status === 'scheduled' ? '' : ' is-bad')}>
+                        {planState(p)}
+                      </span>
+                    </div>
+                    <div className="mk-acts">
+                      <button
+                        className="btn btn--ghost btn--sm"
+                        type="button"
+                        disabled={busy || !canEdit || editing?.id === p.id}
+                        title={canEdit ? '' : 'До відправлення лічені хвилини — змінити вже не встигнемо'}
+                        onClick={() => startEdit(p)}
+                      >
+                        Змінити
+                      </button>
+                      <button
+                        className="btn btn--ghost btn--sm ao-danger"
+                        type="button"
+                        disabled={busy || !canCancel}
+                        onClick={() => void cancel(p)}
+                      >
+                        Скасувати
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+          <p className="mk-note">
+            Час — за Києвом. Кожна запланована розсилка має свою групу людей у Resend, тож лист
+            піде саме тим, кого ви обрали, навіть якщо до того надішлете іншим щось ще.
+          </p>
+        </section>
+      ) : null}
+
+      {editing ? (
+        <p className="mk-edit">
+          Змінюєте розсилку «{editing.letter?.subject}», заплановану на{' '}
+          <b>{kyivLabel(editing.at)}</b>. Збережете — піде лише нова версія.
+          <button className="btn btn--ghost btn--sm" type="button" disabled={busy} onClick={reset}>
+            Не змінювати
+          </button>
+        </p>
+      ) : null}
+
       {/* ---------- 1. Кому ---------- */}
       <section className="mk-step">
         <h4>
@@ -236,7 +504,14 @@ export default function Broadcast({
         {one ? (
           <p className="mk-one">
             Окремий лист для <b>{one.name || one.email}</b> · {one.email}
-            <button className="btn btn--ghost btn--sm" type="button" onClick={onPicked}>
+            <button
+              className="btn btn--ghost btn--sm"
+              type="button"
+              onClick={() => {
+                setSolo(null);
+                onPicked();
+              }}
+            >
               обрати групу натомість
             </button>
           </p>
@@ -516,30 +791,78 @@ export default function Broadcast({
       {/* ---------- 3. Надіслати ---------- */}
       <section className="mk-step">
         <h4>
-          <i>3</i> Надіслати
+          <i>3</i> {editing ? 'Коли надіслати' : 'Надіслати'}
         </h4>
-        <div className="mk-acts">
-          <button
-            className="btn btn--primary"
-            type="button"
-            disabled={busy || !people.length || tooMany}
-            onClick={() => void send(true)}
-          >
-            {busy ? 'Надсилаємо…' : 'Надіслати ' + manyLetters(people.length)}
-          </button>
-          <button
-            className="btn btn--ghost"
-            type="button"
-            disabled={busy || !people.length || tooMany}
-            onClick={() => void send(false)}
-          >
-            Через 15 хвилин
-          </button>
-        </div>
+        {editing ? (
+          <div className="mk-acts">
+            <input
+              className="mk-when"
+              type="datetime-local"
+              aria-label="Дата й час відправлення, за Києвом"
+              value={when}
+              onChange={(e) => setWhen(e.target.value)}
+            />
+            <button
+              className="btn btn--primary"
+              type="button"
+              disabled={busy || !people.length || tooMany}
+              onClick={() => void saveEdit()}
+            >
+              {busy ? 'Зберігаємо…' : 'Зберегти зміни'}
+            </button>
+            <button className="btn btn--ghost" type="button" disabled={busy} onClick={reset}>
+              Не змінювати
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="mk-acts">
+              <button
+                className="btn btn--primary"
+                type="button"
+                disabled={busy || !people.length || tooMany}
+                onClick={() => void send()}
+              >
+                {busy ? 'Надсилаємо…' : 'Надіслати ' + manyLetters(people.length)}
+              </button>
+              <button
+                className="btn btn--ghost"
+                type="button"
+                disabled={busy || !people.length || tooMany}
+                onClick={soon}
+              >
+                Через 15 хвилин
+              </button>
+            </div>
+            <div className="mk-acts">
+              <span className="mk-when__label">або на дату й час</span>
+              <input
+                className="mk-when"
+                type="datetime-local"
+                aria-label="Дата й час відправлення, за Києвом"
+                value={when}
+                onChange={(e) => setWhen(e.target.value)}
+              />
+              <button
+                className="btn btn--ghost"
+                type="button"
+                disabled={busy || !people.length || tooMany || !when}
+                onClick={atTime}
+              >
+                Запланувати
+              </button>
+            </div>
+          </>
+        )}
+        <p className="mk-note">
+          Час — за Києвом, хоч би який годинник на цьому компʼютері. Заплановану розсилку до
+          відправлення можна змінити чи скасувати; надіслану — ні.
+        </p>
         <p className="mk-note">
           Розсилки не витрачають добову межу в 100 листів — вона лише для листів про замовлення.
           Тут обмежений розмір бази: {CONTACTS_MAX} контактів. Групу в Resend воркер бере сам і
-          щоразу зводить її рівно до обраних — заводити чи чистити щось руками не треба.
+          щоразу зводить її рівно до обраних — заводити чи чистити щось руками не треба. Груп на
+          безкоштовному тарифі три, і кожна запланована займає свою, поки не піде.
         </p>
       </section>
 

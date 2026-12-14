@@ -7295,6 +7295,61 @@ label.a-promo-product i {
 .mk-loyal { padding-top: 2px; }
 .mk-loyal .cl-seg { font-size: 12.5px; padding: 6px 11px; }
 
+/* ---------- Заплановані розсилки ----------
+   Той самий вигляд, що й звіт, але з часом і станом. Стан, що
+   означає «не піде», — червоним: це єдине, що тут не можна
+   пропустити оком. */
+
+.mk-plans { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+
+.mk-plans li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid rgba(6, 43, 92, 0.08);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.mk-plans li.is-on { border-color: var(--c-blue); }
+
+.mk-plan__head { display: grid; gap: 2px; min-width: 0; }
+.mk-plan__head b { font-size: 14px; color: #062B5C; overflow-wrap: anywhere; }
+.mk-plan__head span { font-size: 12px; color: #6e6a5e; }
+.mk-plan__state { color: #15803d; font-weight: 600; }
+.mk-plan__state.is-bad { color: #b91c1c; }
+
+@media (max-width: 560px) {
+  .mk-plans li { grid-template-columns: 1fr; }
+}
+
+/* Форма відкрита на зміну запланованої — видно згори, щоб не
+   сплутати з новим листом. */
+.mk-edit {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(1, 74, 173, 0.06);
+  font-size: 14px;
+  color: #062B5C;
+}
+
+.mk-when {
+  font: inherit;
+  padding: 7px 10px;
+  border: 1px solid var(--a-line, #e3e6ec);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.mk-when__label { font-size: 13px; color: #6e6a5e; }
+
 /* ---------- Звіт по розсилці ---------- */
 
 .mk-runs { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }

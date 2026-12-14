@@ -22,7 +22,9 @@
                    браузер не потрапляє ніколи
      META_CAPI_TOKEN — токен Meta Conversions API (Secret)
      CAPI_PENDING — KV binding для короткого збереження контексту
-                    покупки до підписаного webhook Monobank
+                    покупки до підписаного webhook Monobank. Там же
+                    (префікс mk-plan:) — поля запланованих
+                    розсилок, щоб їх можна було змінити
      ALLOW_ORIGIN— (необовʼязково) домени, з яких дозволені запити.
                    Кілька — через кому. За замовчуванням
                    https://reyter.men та https://admin.reyter.men
@@ -1557,6 +1559,174 @@ async function syncContacts(env, segmentId, people) {
   return { added, failed, errors };
 }
 
+/* ============================================================
+   ЗАПЛАНОВАНІ РОЗСИЛКИ
+   ------------------------------------------------------------
+   Пастка, через яку їх не можна було робити «як є». Розсилка в
+   Resend посилається не на людей, а на СЕГМЕНТ — і читає, хто в
+   ньому, у мить відправлення, а не в мить планування. А спільна
+   група перед кожним надсиланням зводиться до нового добору.
+   Тобто лист «найціннішим» на пʼятницю, після якого в середу
+   пішла розсилка всім, у пʼятницю теж пішов би всім.
+
+   Тому в кожної запланованої розсилки СВОЯ група, і ніхто, крім
+   неї самої, її не чіпає. Після відправлення (або скасування)
+   група прибирається: безкоштовний тариф дає лише три, і одна з
+   них уже зайнята спільною. Контактів це не додає — людина одна
+   на всю базу, скільки б груп її не містило, тож межа в тисячу
+   людей не змінюється.
+
+   Що розсилка запланована, памʼятає сам Resend (статус
+   scheduled, і відправляє теж він). Ми памʼятаємо лише те, чого
+   Resend не віддає назад: поля листа з адмінки, кого обрали, і
+   яка група її. Лежить це в тому самому KV, що й контекст
+   оплат, — під власним префіксом.
+
+   ЩО Resend ДОЗВОЛЯЄ (документація, грудень 2026):
+   - scheduled → POST /broadcasts/:id/cancel повертає її в
+     чернетку, листи не йдуть;
+   - чернетку можна PATCH-ити (тема, html, сегмент) і знову
+     POST /broadcasts/:id/send зі scheduled_at;
+   - DELETE scheduled-розсилки скасовує відправлення;
+   - queued (уже відправляється) можна лише зупинити решту.
+   ============================================================ */
+
+const PLAN_PREFIX = 'mk-plan:';
+/* Групи запланованих розсилок впізнаємо за назвою: спільна
+   розсилка «зараз» їх не бере, а прибирання не чіпає жодних
+   інших. */
+const PLAN_SEGMENT = 'REYTER · план';
+/* Не ближче: між натисканням і відправленням ще треба записати
+   людей у групу. */
+const PLAN_MIN_MS = 2 * 60 * 1000;
+/* Resend не пише межі для розсилок. Для звичайних листів вона —
+   30 днів; беремо її ж, щоб не дізнаватись про справжню з
+   відмови. */
+const PLAN_MAX_MS = 30 * 24 * 60 * 60 * 1000;
+/* Ближче до відправлення змінювати вже не можна: Resend міг
+   узяти розсилку в роботу, і правка розминулась би з листом. */
+const PLAN_FREEZE_MS = 2 * 60 * 1000;
+
+/** Час відправлення з адмінки: ISO, у майбутньому, не далі за
+ *  межу. Повертає ISO або текст помилки. */
+function planTime(at, now) {
+  const t = Date.parse(String(at || ''));
+  if (!Number.isFinite(t) || !/^\d{4}-\d{2}-\d{2}T/.test(String(at || ''))) {
+    return { error: 'Не зрозуміли дату відправлення' };
+  }
+  if (t < now + PLAN_MIN_MS) return { error: 'Цей час уже минув або до нього менше двох хвилин — оберіть пізніший' };
+  if (t > now + PLAN_MAX_MS + 60 * 1000) return { error: 'Наперед можна планувати не далі ніж на 30 днів' };
+  return { iso: new Date(t).toISOString() };
+}
+
+/** Поля листа, як їх написали в адмінці. Resend віддає назад лише
+ *  готовий html, з якого форму вже не відновиш. */
+function planLetter(d) {
+  return {
+    subject: clip(d.subject, 180).trim(),
+    title: clip(d.title, 120),
+    text: clip(d.text, 4000),
+    button: clip(d.button, 60),
+    url: clip(d.url, 300),
+    code: clip(d.code, 30),
+    codeNote: clip(d.codeNote, 120),
+    image: clip(d.image, 400)
+  };
+}
+
+/** Кого обрали — щоб «Змінити» відкрило ту саму групу. */
+function planWho(d) {
+  return {
+    who: clip(d.who, 30),
+    loyal: clip(d.loyal, 10),
+    one: clip(d.one, 200).trim().toLowerCase(),
+    audience: clip(d.audience, 160)
+  };
+}
+
+/** Що спільне для створення й зміни: людей не більше межі, тема
+ *  й текст є, у листі є відписка. */
+function planCheck(d, people) {
+  if (!people.length) return 'Нема кому писати';
+  if (people.length > CONTACTS_MAX) {
+    return 'Отримувачів ' + people.length + ', а безкоштовний тариф вміщає ' + CONTACTS_MAX +
+      '. Resend відмовив би всій розсилці, а не зайвим.';
+  }
+  if (!clip(d.subject, 180).trim()) return 'Порожня тема листа';
+  if (!String(d.text || '').trim()) return 'Порожній текст листа';
+  if (!broadcastHTML(d).includes('{{{RESEND_UNSUBSCRIBE_URL}}}')) {
+    return 'У листі немає посилання на відписку — надсилати не можна';
+  }
+  return '';
+}
+
+function resendWhy(r, fallback) {
+  return clip((r && r.data && (r.data.message || r.data.name)) || fallback, 200);
+}
+
+async function planGet(env, id) {
+  return env.CAPI_PENDING.get(PLAN_PREFIX + id, 'json');
+}
+
+async function planPut(env, rec) {
+  await env.CAPI_PENDING.put(PLAN_PREFIX + rec.id, JSON.stringify(rec));
+}
+
+/** Прибрати сліди розсилки, яка вже пішла чи скасована: її групу
+ *  і запис. Групу — лише якщо вона справді наша (назва з
+ *  PLAN_SEGMENT), бо видалення сегмента в чужій групі прибрало б
+ *  людей із чужої розсилки. */
+async function planForget(env, rec) {
+  if (rec && rec.segmentId) {
+    const seg = await resendCall(env, '/segments/' + encodeURIComponent(rec.segmentId), { method: 'GET' });
+    const name = String((seg.data && seg.data.name) || '');
+    if (seg.ok && name.startsWith(PLAN_SEGMENT)) {
+      await resendCall(env, '/segments/' + encodeURIComponent(rec.segmentId), { method: 'DELETE' });
+    }
+  }
+  if (rec && rec.id) await env.CAPI_PENDING.delete(PLAN_PREFIX + rec.id);
+}
+
+/** Усі заплановані, з тим, що про кожну каже Resend зараз.
+ *  Заразом прибирає ті, що вже пішли: інакше їхні групи
+ *  займали б місце, якого на безкоштовному тарифі три. */
+async function planList(env) {
+  const out = [];
+  let cursor;
+  const keys = [];
+  for (let i = 0; i < 5; i++) {
+    const page = await env.CAPI_PENDING.list({ prefix: PLAN_PREFIX, cursor });
+    (page.keys || []).forEach((k) => keys.push(k.name));
+    if (page.list_complete !== false || !page.cursor) break;
+    cursor = page.cursor;
+  }
+
+  for (const key of keys.slice(0, 40)) {
+    const rec = await env.CAPI_PENDING.get(key, 'json');
+    if (!rec || !rec.id) continue;
+    const r = await resendCall(env, '/broadcasts/' + encodeURIComponent(rec.id), { method: 'GET' });
+    const status = r.ok ? String((r.data && r.data.status) || '') : '';
+    /* Пішла, скасована в кабінеті Resend або видалена там — більше
+       не запланована. Прибираємо лише на ВІДПОВІДЬ Resend, не на
+       обірваний звʼязок: інакше збій мережі стер би живу
+       розсилку зі списку, і змінити її вже не було б як. */
+    if (status === 'sent' || status === 'canceled' || r.status === 404) {
+      await planForget(env, rec);
+      continue;
+    }
+    out.push({
+      ...rec,
+      /* scheduled — чекає; draft — знята з розкладу й сама не
+         піде (лишилась після невдалої зміни); queued — уже
+         відправляється. */
+      status: status || 'unknown'
+    });
+  }
+
+  out.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  return out;
+}
+
 
 export default {
   async fetch(request, env, ctx) {
@@ -1785,7 +1955,8 @@ export default {
 
     if (
       type === 'mk-segments' || type === 'mk-sync' || type === 'mk-send' ||
-      type === 'mk-sent' || type === 'mk-preview'
+      type === 'mk-sent' || type === 'mk-preview' || type === 'mk-plan' ||
+      type === 'mk-plans' || type === 'mk-plan-edit' || type === 'mk-plan-cancel'
     ) {
       if (env.ADMIN_KEY && d.key !== env.ADMIN_KEY) {
         return reply({ ok: false, error: 'Невірний ключ адміністратора (ADMIN_KEY)' }, 403, cors);
@@ -1881,6 +2052,226 @@ export default {
         }, 200, cors);
       }
 
+      /* --- Заплановані розсилки (див. «ЗАПЛАНОВАНІ РОЗСИЛКИ» вище) --- */
+      if (
+        type === 'mk-plan' || type === 'mk-plans' ||
+        type === 'mk-plan-edit' || type === 'mk-plan-cancel'
+      ) {
+        if (!env.CAPI_PENDING) {
+          return reply({
+            ok: false,
+            error: 'у воркері немає сховища KV (CAPI_PENDING) — без нього заплановану розсилку не буде як змінити чи скасувати'
+          }, 400, cors);
+        }
+        const now = Date.now();
+
+        if (type === 'mk-plans') {
+          return reply({ ok: true, plans: await planList(env) }, 200, cors);
+        }
+
+        /* Скасувати. DELETE прибирає й розклад, і саму чернетку:
+           у кабінеті Resend не лишається «мертвих» розсилок. */
+        if (type === 'mk-plan-cancel') {
+          const id = clip(d.id, 60);
+          const rec = id ? await planGet(env, id) : null;
+          if (!rec) return reply({ ok: false, error: 'Такої запланованої розсилки вже немає' }, 200, cors);
+
+          const del = await resendCall(env, '/broadcasts/' + encodeURIComponent(id), { method: 'DELETE' });
+          if (del.ok) {
+            await planForget(env, rec);
+            return reply({ ok: true, id }, 200, cors);
+          }
+          /* Не видалилась — значить, уже не scheduled. Дивимось,
+             що з нею, і кажемо людині правду. */
+          const got = await resendCall(env, '/broadcasts/' + encodeURIComponent(id), { method: 'GET' });
+          const status = got.ok ? String((got.data && got.data.status) || '') : '';
+          if (status === 'queued') {
+            const stop = await resendCall(env, '/broadcasts/' + encodeURIComponent(id) + '/cancel', { method: 'POST' });
+            if (stop.ok) {
+              await planForget(env, rec);
+              return reply({
+                ok: true,
+                id,
+                partial: true,
+                error: 'Розсилка вже відправлялась: тим, кому лист пішов, він лишиться, решті — не піде'
+              }, 200, cors);
+            }
+          }
+          if (status === 'sent') {
+            await planForget(env, rec);
+            return reply({ ok: false, error: 'Пізно: розсилку вже надіслано' }, 200, cors);
+          }
+          return reply({
+            ok: false,
+            error: 'Resend не скасував розсилку (' + resendWhy(del, 'без пояснень') + '). Вона лишається запланованою.'
+          }, 200, cors);
+        }
+
+        const people = Array.isArray(d.people) ? d.people : [];
+        const bad = planCheck(d, people);
+        if (bad) return reply({ ok: false, error: bad }, 400, cors);
+        const when = planTime(d.at, now);
+        if (when.error) return reply({ ok: false, error: when.error }, 400, cors);
+
+        const subject = clip(d.subject, 180).trim();
+        const html = broadcastHTML(d);
+        const from = env.MAIL_FROM || 'REYTER <onboarding@resend.dev>';
+
+        /* Створити: своя група → люди в неї → розсилка з розкладом
+           → запис. Якщо не вдалось на будь-якому кроці, група
+           прибирається: висіти й займати одне з трьох місць їй ні
+           до чого. */
+        if (type === 'mk-plan') {
+          /* Спершу прибрати ті, що вже пішли: їхні групи могли
+             займати місця, потрібні саме зараз. */
+          await planList(env);
+
+          const seg = await resendCall(env, '/segments', {
+            method: 'POST',
+            body: JSON.stringify({ name: PLAN_SEGMENT + ' · ' + when.iso.slice(0, 16).replace('T', ' ') })
+          });
+          if (!seg.ok || !seg.data || !seg.data.id) {
+            return reply({
+              ok: false,
+              error: 'Не вдалося завести окрему групу для цієї розсилки (' + resendWhy(seg, 'без пояснень') + '). ' +
+                'На безкоштовному тарифі Resend груп лише три, і кожна запланована розсилка займає свою, поки не піде. ' +
+                'Скасуйте одну із запланованих або дочекайтесь її відправлення.'
+            }, 200, cors);
+          }
+          const segmentId = seg.data.id;
+
+          const put = await syncContacts(env, segmentId, people);
+          if (!put.added) {
+            await resendCall(env, '/segments/' + encodeURIComponent(segmentId), { method: 'DELETE' });
+            return reply({ ok: false, error: put.errors.join('; ') || 'Не вдалося записати жодного отримувача' }, 200, cors);
+          }
+
+          const body = {
+            segment_id: segmentId,
+            from,
+            subject,
+            html,
+            name: clip(d.name, 60) || subject,
+            send: true,
+            scheduled_at: when.iso
+          };
+          if (env.MAIL_BCC) body.reply_to = env.MAIL_BCC;
+          const made = await resendCall(env, '/broadcasts', { method: 'POST', body: JSON.stringify(body) });
+          if (!made.ok || !made.data || !made.data.id) {
+            await resendCall(env, '/segments/' + encodeURIComponent(segmentId), { method: 'DELETE' });
+            return reply({ ok: false, error: resendWhy(made, 'Resend не прийняв розсилку') }, 200, cors);
+          }
+
+          const rec = {
+            id: made.data.id,
+            segmentId,
+            at: when.iso,
+            count: put.added,
+            letter: planLetter(d),
+            ...planWho(d),
+            made: new Date(now).toISOString()
+          };
+          /* Розсилка вже стоїть у розкладі Resend і піде в будь-якому
+             разі. Якщо запис не ліг — кажемо, що змінювати її
+             доведеться в кабінеті Resend, а не мовчимо. */
+          let saved = true;
+          try { await planPut(env, rec); } catch (e) { saved = false; }
+          return reply({
+            ok: true,
+            id: rec.id,
+            at: rec.at,
+            added: put.added,
+            failed: put.failed,
+            saved,
+            ...(saved ? {} : { error: 'Розсилку заплановано, але адмінка її не запамʼятала — змінити чи скасувати її можна буде лише в кабінеті Resend' })
+          }, 200, cors);
+        }
+
+        /* Змінити. Resend не дає перенести час у розсилки, що
+           вже в розкладі, тому порядок такий: зняти з розкладу →
+           переписати групу й лист → поставити в розклад знову.
+           Це ТА САМА розсилка (той самий id), тож двох листів
+           замість одного не буде ніколи. А якщо щось зламалось
+           посередині, розсилка лишається знятою — і людина
+           дізнається про це тієї ж миті, а в списку вона стоїть
+           як «не піде». */
+        if (type === 'mk-plan-edit') {
+          const id = clip(d.id, 60);
+          const rec = id ? await planGet(env, id) : null;
+          if (!rec) return reply({ ok: false, error: 'Такої запланованої розсилки вже немає' }, 200, cors);
+
+          const got = await resendCall(env, '/broadcasts/' + encodeURIComponent(id), { method: 'GET' });
+          const status = got.ok ? String((got.data && got.data.status) || '') : '';
+          if (status !== 'scheduled' && status !== 'draft') {
+            return reply({
+              ok: false,
+              error: status === 'sent' || status === 'queued'
+                ? 'Пізно: розсилка вже відправляється або надіслана'
+                : 'Resend не відповів, що з розсилкою (' + resendWhy(got, 'немає звʼязку') + '). Нічого не змінено.'
+            }, 200, cors);
+          }
+          if (status === 'scheduled' && Date.parse(rec.at) < now + PLAN_FREEZE_MS) {
+            return reply({
+              ok: false,
+              error: 'До відправлення менше двох хвилин — змінити вже не встигнемо. Скасувати ще можна.'
+            }, 200, cors);
+          }
+
+          if (status === 'scheduled') {
+            const stop = await resendCall(env, '/broadcasts/' + encodeURIComponent(id) + '/cancel', { method: 'POST' });
+            if (!stop.ok) {
+              return reply({
+                ok: false,
+                error: 'Resend не зняв розсилку з розкладу (' + resendWhy(stop, 'без пояснень') + '). Нічого не змінено — піде як була.'
+              }, 200, cors);
+            }
+          }
+          /* З цієї миті розсилка НЕ піде, доки її знову не
+             поставлено в розклад. Записуємо це одразу: якщо далі
+             щось зламається, список має показати правду. */
+          rec.paused = true;
+          await planPut(env, rec).catch(() => {});
+
+          const paused = (why) => reply({
+            ok: false,
+            paused: true,
+            error: 'Розсилку знято з розкладу, і зараз вона НЕ піде: ' + why +
+              '. Спробуйте зберегти ще раз або скасуйте її.'
+          }, 200, cors);
+
+          /* Група своя, тож зводимо її до нового добору спокійно:
+             жодна інша розсилка на неї не посилається. */
+          await alignSegment(env, rec.segmentId, people);
+          const put = await syncContacts(env, rec.segmentId, people);
+          if (!put.added) return paused(put.errors.join('; ') || 'не вдалося записати жодного отримувача');
+
+          const patch = { segment_id: rec.segmentId, from, subject, html, name: clip(d.name, 60) || subject };
+          if (env.MAIL_BCC) patch.reply_to = env.MAIL_BCC;
+          const upd = await resendCall(env, '/broadcasts/' + encodeURIComponent(id), {
+            method: 'PATCH',
+            body: JSON.stringify(patch)
+          });
+          if (!upd.ok) return paused('Resend не прийняв новий лист (' + resendWhy(upd, 'без пояснень') + ')');
+
+          const go = await resendCall(env, '/broadcasts/' + encodeURIComponent(id) + '/send', {
+            method: 'POST',
+            body: JSON.stringify({ scheduled_at: when.iso })
+          });
+          if (!go.ok) return paused('Resend не поставив її в розклад (' + resendWhy(go, 'без пояснень') + ')');
+
+          const next = {
+            ...rec,
+            at: when.iso,
+            count: put.added,
+            letter: planLetter(d),
+            ...planWho(d),
+            paused: false
+          };
+          await planPut(env, next).catch(() => {});
+          return reply({ ok: true, id, at: next.at, added: put.added, failed: put.failed }, 200, cors);
+        }
+      }
+
       /* Надіслати. Один запит робить УСЕ: заводить групу, зводить
          її рівно до тих, кому пишемо, і відправляє лист.
 
@@ -1902,6 +2293,12 @@ export default {
       }
       if (!subject) return reply({ ok: false, error: 'Порожня тема листа' }, 400, cors);
       if (!String(d.text || '').trim()) return reply({ ok: false, error: 'Порожній текст листа' }, 400, cors);
+      /* «Пізніше» через спільну групу йти не може: до відправлення
+         її встигне переписати наступна розсилка, і лист піде не
+         тим людям. Для цього є mk-plan зі своєю групою. */
+      if (d.at) {
+        return reply({ ok: false, error: 'Розсилку на пізніше плануйте окремо — у неї має бути своя група' }, 400, cors);
+      }
 
       /* Група одна на всі розсилки, і щоразу вона зводиться до
          поточного добору.
@@ -1921,7 +2318,11 @@ export default {
       let segmentName = '';
       if (!segmentId) {
         const have = await resendCall(env, '/segments', { method: 'GET' });
-        const rows = (have.ok && have.data && (have.data.data || have.data.segments)) || [];
+        /* Групи запланованих розсилок не беремо ніколи: звести
+           таку до іншого добору означало б змінити, кому піде
+           вже запланований лист. */
+        const rows = ((have.ok && have.data && (have.data.data || have.data.segments)) || [])
+          .filter((x) => !String(x.name || '').startsWith(PLAN_SEGMENT));
         const pick =
           rows.find((x) => String(x.name || '') === SEGMENT_NAME) ||
           rows.find((x) => String(x.name || '').toLowerCase() === 'general') ||
@@ -1940,7 +2341,8 @@ export default {
           return reply({
             ok: false,
             error: (made.data && made.data.message) ||
-              'У Resend немає жодної групи, і створити нову не вдалося. Заведіть одну в кабінеті — Segments → New.'
+              'У Resend немає вільної групи, і створити нову не вдалося. Якщо всі три зайняті запланованими розсилками — ' +
+              'скасуйте одну або дочекайтесь її відправлення; інакше заведіть групу в кабінеті — Segments → New.'
           }, 200, cors);
         }
         segmentId = made.data.id;
@@ -1975,10 +2377,7 @@ export default {
         subject,
         html,
         name: clip(d.name, 60) || subject,
-        /* scheduled_at діє лише разом із send: true — інакше
-           розсилка тихо лишиться чернеткою і не піде ніколи. */
-        send: true,
-        ...(d.at ? { scheduled_at: clip(d.at, 40) } : {})
+        send: true
       };
       if (env.MAIL_BCC) body.reply_to = env.MAIL_BCC;
 
@@ -1999,8 +2398,7 @@ export default {
         segmentId,
         segmentName,
         added: put.added,
-        failed: put.failed,
-        at: d.at || ''
+        failed: put.failed
       }, 200, cors);
     }
 
