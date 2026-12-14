@@ -13,7 +13,7 @@ const social = [
   ['fab fa-instagram', 'Instagram', SITE_CONFIG.socials.instagram, ''],
   ['fab fa-threads', 'Threads', SITE_CONFIG.socials.threads, ''],
   ['fab fa-x-twitter', 'X', SITE_CONFIG.socials.x, ''],
-  ['fab fa-telegram', 'Telegram', SITE_CONFIG.socials.telegram, 'soc-card--tg']
+  ['fab fa-telegram', 'Telegram', SITE_CONFIG.socials.telegram, '']
 ];
 const messengers = [
   ['fab fa-whatsapp', 'WhatsApp', 'https://wa.me/message/PB4QREH6QHZOB1', 'soc-card--wa'],
