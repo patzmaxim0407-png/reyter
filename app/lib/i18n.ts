@@ -121,6 +121,12 @@ const uk = {
   'contacts.msgTitle': 'Спосіб звʼязку',
   'contacts.msgSub': 'Напишіть у зручний месенджер — відповімо швидко та допоможемо з будь-яким питанням.',
 
+  /* Блок новинного Telegram-каналу (картка товару, каталог) */
+  'tg.title': 'Новинки — першими в\u00A0Telegram',
+  'tg.text': 'Дропи, знижки й закулісся REYTER — у нашому каналі.',
+  'tg.cta': 'Підписатись',
+  'tg.label': 'Telegram-канал REYTER — відкриється в новій вкладці',
+
   'footer.slogan': 'Характер — це REYTER!',
   'footer.about': 'Чоловіча білизна українського виробництва.',
   'footer.offer': 'Публічна оферта',
@@ -566,6 +572,11 @@ const en: Record<UIKey, string> = {
   'contacts.sub': 'Follow new drops and what happens behind the scenes.',
   'contacts.msgTitle': 'Get in touch',
   'contacts.msgSub': 'Message us in any messenger — we reply fast and help with any question.',
+
+  'tg.title': 'New drops — first on\u00A0Telegram',
+  'tg.text': 'Drops, discounts and REYTER behind the scenes — on our channel.',
+  'tg.cta': 'Subscribe',
+  'tg.label': 'REYTER Telegram channel — opens in a new tab',
 
   'footer.slogan': 'Character is REYTER!',
   'footer.about': 'Men\'s underwear made in Ukraine.',

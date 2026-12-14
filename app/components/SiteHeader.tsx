@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { SITE_CONFIG } from '@/lib/site-config';
 import { useEffect, useRef, useState } from 'react';
 import CartButton from './CartButton';
 import AccountButton from './AccountButton';
@@ -87,7 +88,7 @@ export default function SiteHeader() {
             <a href="https://twitter.com/reyter_ua" target="_blank" rel="noopener" aria-label="X"><i className="fab fa-x-twitter" /></a>
             <a href="https://wa.me/message/PB4QREH6QHZOB1" target="_blank" rel="noopener" aria-label="WhatsApp"><i className="fab fa-whatsapp" /></a>
             <a href="https://viber.me/380501794378" target="_blank" rel="noopener" aria-label="Viber"><i className="fab fa-viber" /></a>
-            <a href="https://t.me/reyter_store" target="_blank" rel="noopener" aria-label="Telegram"><i className="fab fa-telegram" /></a>
+            <a href={SITE_CONFIG.socials.telegram} target="_blank" rel="noopener" aria-label="Telegram"><i className="fab fa-telegram" /></a>
           </div>
         </nav>
 

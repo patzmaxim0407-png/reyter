@@ -20,7 +20,10 @@ export const SITE_CONFIG = {
     tiktok: 'https://www.tiktok.com/@reyter.ua5',
     instagram: 'https://www.instagram.com/reyter.ua/',
     threads: 'https://www.threads.com/@reyter.ua',
-    x: 'https://twitter.com/reyter_ua'
+    x: 'https://twitter.com/reyter_ua',
+    /* Новинний канал. Його ж показує блок «Новинки першими»
+       у картці товару й у каталозі — посилання живе лише тут. */
+    telegram: 'https://t.me/reyterofficially'
   },
   allSizes: ['XS', 'S', 'M', 'L', 'XL'],
   freeDeliveryFrom: 1500,

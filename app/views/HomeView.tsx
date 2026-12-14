@@ -1,5 +1,6 @@
 import ProductCard from '@/components/ProductCard';
 import FriendlyShelf from '@/components/FriendlyShelf';
+import TelegramPromo from '@/components/TelegramPromo';
 import { FriendlyClub, HomeEffects, ReadMore, SizeGuideImage, ToTop } from '@/components/HomeInteractive';
 import { loadCatalog, loadDraftCatalog, loadStock } from '@/lib/firestore';
 import { freeFromOf, inCategory, visibleProducts, withFree } from '@/lib/catalog';
@@ -8,15 +9,16 @@ import { SITE_CONFIG } from '@/lib/site-config';
 import type { Lang } from '@/lib/types';
 
 const social = [
-  ['fab fa-tiktok', 'TikTok', 'https://www.tiktok.com/@reyter.ua5', ''],
-  ['fab fa-instagram', 'Instagram', 'https://www.instagram.com/reyter.ua/', ''],
-  ['fab fa-threads', 'Threads', 'https://www.threads.com/@reyter.ua', ''],
-  ['fab fa-x-twitter', 'X', 'https://twitter.com/reyter_ua', '']
+  ['fab fa-tiktok', 'TikTok', SITE_CONFIG.socials.tiktok, ''],
+  ['fab fa-instagram', 'Instagram', SITE_CONFIG.socials.instagram, ''],
+  ['fab fa-threads', 'Threads', SITE_CONFIG.socials.threads, ''],
+  ['fab fa-x-twitter', 'X', SITE_CONFIG.socials.x, ''],
+  ['fab fa-telegram', 'Telegram', SITE_CONFIG.socials.telegram, 'soc-card--tg']
 ];
 const messengers = [
   ['fab fa-whatsapp', 'WhatsApp', 'https://wa.me/message/PB4QREH6QHZOB1', 'soc-card--wa'],
   ['fab fa-viber', 'Viber', 'https://viber.me/380501794378', 'soc-card--vb'],
-  ['fab fa-telegram', 'Telegram', 'https://t.me/reyter_store', 'soc-card--tg']
+  ['fab fa-telegram', 'Telegram', SITE_CONFIG.socials.telegram, 'soc-card--tg']
 ];
 
 const delivery = [
@@ -53,9 +55,13 @@ export default async function HomeView({ lang, previewDraft = false }: { lang: L
     <section className="catalog" id="catalog">
       <div className="container"><header className="section-head reveal"><h2 className="section-title">{t('catalog.title', lang)}</h2><p className="section-sub">{t('catalog.sub', lang)}</p></header></div>
       <nav className="cat-chips" aria-label={t('nav.catalog', lang)}>{sections.map(({ cat }) => <a key={cat.id} className="chip" href={`#cat-${cat.id}`}>{tf(cat, 'title', lang)}</a>)}</nav>
-      <div className="container">{sections.map(({ cat, items }) => <section className="category" id={`cat-${cat.id}`} key={cat.id}>
+      {/* Смуга новинного каналу — одна на каталог, після першої
+          категорії: людина вже погортала товари, а до кінця
+          сторінки, де соцмережі, доходять не всі. */}
+      <div className="container">{sections.map(({ cat, items }, index) => <section className="category" id={`cat-${cat.id}`} key={cat.id}>
         <header className="category__head reveal"><h2 className="category__title">{tf(cat, 'title', lang)}</h2><span className="category__count">{items.length}</span><span className="category__rule" /></header>
         <div className="pgrid">{items.map((p) => { const eager = eagerLeft-- > 0; return <ProductCard key={p.id} c={c} p={p} eager={eager} lang={lang} />; })}</div>
+        {index === 0 && sections.length > 1 ? <TelegramPromo lang={lang} variant="band" /> : null}
       </section>)}</div>
 
       {/* Закриті товари клубу домальовує браузер учасника — прямо
@@ -78,7 +84,7 @@ export default async function HomeView({ lang, previewDraft = false }: { lang: L
 
     <section className="contacts" id="contacts"><div className="container">
       <header className="section-head reveal"><h2 className="section-title">{t('contacts.title', lang)}</h2><p className="section-sub">{t('contacts.sub', lang)}</p></header>
-      <div className="contacts__grid reveal">{social.map(([icon, name, href]) => <a className="soc-card" href={href} target="_blank" rel="noopener" key={name}><i className={icon} aria-hidden="true"/><span>{name}</span></a>)}</div>
+      <div className="contacts__grid reveal">{social.map(([icon, name, href, extra]) => <a className={`soc-card ${extra}`.trim()} href={href} target="_blank" rel="noopener" key={name}><i className={icon} aria-hidden="true"/><span>{name}</span></a>)}</div>
       <header className="section-head section-head--sub reveal"><h3 className="section-title section-title--sm">{t('contacts.msgTitle', lang)}</h3><p className="section-sub">{t('contacts.msgSub', lang)}</p></header>
       <div className="contacts__grid contacts__grid--msg reveal">{messengers.map(([icon, name, href, extra]) => <a className={`soc-card ${extra}`} href={href} target="_blank" rel="noopener" key={name}><i className={icon} aria-hidden="true"/><span>{name}</span></a>)}</div>
     </div></section>

@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import Link from 'next/link';
 import AddToCart from '@/components/AddToCart';
 import ProductGallery from '@/components/ProductGallery';
+import TelegramPromo from '@/components/TelegramPromo';
 import { StatusChip, StockProvider } from '@/components/StockStatus';
 import { loadCatalog, loadStock } from '@/lib/firestore';
 import { NOTES, availability, freeFromOf, getProduct, productColors, uah, withFree } from '@/lib/catalog';
@@ -243,6 +244,10 @@ export default async function ProductView({
               <div key={n}>{tx(n, lang)}</div>
             ))}
           </div>
+
+          {/* Новинний канал — під складом, а не біля кнопки: на
+              телефоні «Купити» має лишатися на першому екрані. */}
+          <TelegramPromo lang={lang} />
 
           {(p.characteristics ?? []).length || (p.care ?? []).length ? (
             <div className="pinfo__extras">

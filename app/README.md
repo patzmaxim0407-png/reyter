@@ -56,7 +56,12 @@ node --experimental-strip-types --import ./tools/ts-resolve-register.mjs tools/o
 node --experimental-strip-types --import ./tools/ts-resolve-register.mjs tools/account-check.ts
 node --experimental-strip-types --import ./tools/ts-resolve-register.mjs tools/admin-check.ts
 node --experimental-strip-types --import ./tools/ts-resolve-register.mjs tools/stock-check.ts
+node --experimental-strip-types --import ./tools/ts-resolve-register.mjs tools/telegram-check.ts
 ```
+
+`tools/telegram-check.ts` стежить, щоб посилання на Telegram-канал
+брались лише з `SITE_CONFIG.socials.telegram`, а старий мертвий
+канал `reyter_store` ніде не повернувся.
 
 **Прогін у браузері.** `tools/cart-e2e.mjs` і `tools/sets-e2e.mjs`
 відкривають зібраний сайт у справжньому Chrome і проходять шлях
