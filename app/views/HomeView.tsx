@@ -18,7 +18,7 @@ const social = [
 const messengers = [
   ['fab fa-whatsapp', 'WhatsApp', 'https://wa.me/message/PB4QREH6QHZOB1', 'soc-card--wa'],
   ['fab fa-viber', 'Viber', 'https://viber.me/380501794378', 'soc-card--vb'],
-  ['fab fa-telegram', 'Telegram', SITE_CONFIG.socials.telegram, 'soc-card--tg']
+  ['fab fa-telegram', 'Telegram', SITE_CONFIG.contacts.telegram, 'soc-card--tg']
 ];
 
 const delivery = [

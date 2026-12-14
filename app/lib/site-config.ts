@@ -25,6 +25,11 @@ export const SITE_CONFIG = {
        у картці товару й у каталозі — посилання живе лише тут. */
     telegram: 'https://t.me/reyterofficially'
   },
+  /* Куди клієнт пише особисто (блок «Спосіб звʼязку» на головній).
+     Не плутати з каналом вище: у канал написати не можна. */
+  contacts: {
+    telegram: 'https://t.me/reyterua'
+  },
   allSizes: ['XS', 'S', 'M', 'L', 'XL'],
   freeDeliveryFrom: 1500,
   /* Розмірна сітка — одне джерело для секції на сторінці
