@@ -1,0 +1,127 @@
+/* ============================================================
+   REYTER — різдвяне вікно з промокодом XMAS10
+   Сезонне, до 26.12.2026: див. lib/xmas-popup.ts
+   ============================================================ */
+
+.xmas-pop {
+  position: fixed;
+  inset: 0;
+  z-index: 2700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+
+.xmas-pop__backdrop {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  padding: 0;
+  background: rgba(6, 27, 60, 0.6);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.24s ease;
+}
+
+/* Картинка 1:2 — по висоті екрана, а ширина з неї випливає. */
+.xmas-pop__card {
+  position: relative;
+  margin: 0;
+  line-height: 0;
+  border-radius: var(--radius);
+  overflow: hidden;
+  box-shadow: var(--shadow-pop);
+  opacity: 0;
+  transform: translateY(14px) scale(0.97);
+  transition: opacity 0.24s var(--ease-out), transform 0.24s var(--ease-out);
+}
+
+.xmas-pop__img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-height: 85vh;
+  max-height: 85svh;
+  max-width: min(calc(100vw - 2rem), 480px);
+}
+
+.xmas-pop.is-open .xmas-pop__backdrop,
+.xmas-pop.is-open .xmas-pop__card {
+  opacity: 1;
+}
+
+.xmas-pop.is-open .xmas-pop__card {
+  transform: none;
+}
+
+/* Хрестик: 44 px під палець, світлий кружок, видно на будь-якому фоні */
+.xmas-pop__close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--c-ink);
+  box-shadow: 0 2px 10px rgba(6, 27, 60, 0.25);
+  cursor: pointer;
+  transition: background var(--t-fast), transform var(--t-fast);
+}
+
+.xmas-pop__close:hover {
+  background: #fff;
+}
+
+.xmas-pop__close:active {
+  transform: scale(0.94);
+}
+
+.xmas-pop__close:focus-visible {
+  outline: 3px solid var(--c-blue);
+  outline-offset: 2px;
+}
+
+/* Скільки лишилось до самозакриття — тонка смужка внизу */
+.xmas-pop__timer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.85);
+  transform-origin: left center;
+  transform: scaleX(1);
+}
+
+.xmas-pop.is-open .xmas-pop__timer {
+  animation: xmas-pop-timer var(--xmas-t, 5s) linear forwards;
+}
+
+@keyframes xmas-pop-timer {
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .xmas-pop__backdrop,
+  .xmas-pop__card {
+    transition: none;
+  }
+
+  .xmas-pop__card {
+    transform: none;
+  }
+
+  .xmas-pop.is-open .xmas-pop__timer {
+    animation: none;
+    opacity: 0;
+  }
+}

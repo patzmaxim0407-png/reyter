@@ -7,6 +7,7 @@ import ShopChrome from '@/components/ShopChrome';
 import Analytics from '@/components/Analytics';
 import Attribution from '@/components/Attribution';
 import Holiday from '@/components/Holiday';
+import XmasPopup from '@/components/XmasPopup';
 import { loadCatalog, loadStock } from '@/lib/firestore';
 import { cartCatalogue } from '@/lib/catalog';
 
@@ -43,6 +44,8 @@ export default async function ShopLayout({
           <Attribution />
           {/* Новорічне оформлення, сезонне: див. components/Holiday.tsx */}
           <Holiday />
+          {/* Різдвяний промокод XMAS10, до 26.12: див. lib/xmas-popup.ts */}
+          <XmasPopup />
         </CartProvider>
     </LangProvider>
   );
