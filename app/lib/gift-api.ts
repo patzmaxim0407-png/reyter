@@ -138,9 +138,6 @@ export interface GiftAgain {
   pageUrl: string;
   reason: GiftCreateReason;
   error: string;
-  /** Воркер не відповів зовсім. Лише тоді старий рахунок, можливо,
-   *  ще живий; є відповідь — вірити треба їй. */
-  lost: boolean;
 }
 
 /** Рахунок за вже заведеним номером. */
@@ -159,8 +156,7 @@ export async function giftAgain(workerUrl: string, input: { orderNum: string; in
     invoiceId: str(r.invoiceId),
     pageUrl,
     reason: oneOf<GiftCreateReason>(r.reason, CREATE_REASONS, ''),
-    error: str(r.error),
-    lost: r.lost === true
+    error: str(r.error)
   };
 }
 

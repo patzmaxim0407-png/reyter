@@ -338,15 +338,17 @@ export default function GiftForm() {
       window.location.assign(bill.pageUrl);
       return 'gone';
     }
-    if ((!bill || bill.lost) && last.pageUrl && Date.now() - last.at < BILL_LIFE) {
+    /* Воркер мовчить або сам не дізнався, що з рахунком ('off') —
+       старого ніхто не гасив, і заплатити за ним можна. Для решти
+       причин він уже не живий. */
+    const why = bill?.reason ?? '';
+    if ((!why || why === 'off') && last.pageUrl && Date.now() - last.at < BILL_LIFE) {
       window.location.assign(last.pageUrl);
       return 'gone';
     }
     // за цим номером рахунку вже не дістати ніколи — лише нова купівля
-    if (bill?.reason === 'num') return 'new';
-    refuse({ reason: bill?.reason ?? '', error: '' });
-    // старий воркер причину каже лише текстом
-    if (lang === 'uk' && bill?.error && !bill.lost && !bill.reason) setRefused({ field: '', text: bill.error });
+    if (why === 'num') return 'new';
+    refuse({ reason: why, error: '' });
     return 'fail';
   }
 

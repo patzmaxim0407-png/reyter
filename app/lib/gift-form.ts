@@ -90,8 +90,10 @@ export function giftPhone(raw: string): string {
   let d = s.replace(/\D/g, '').replace(/^00/, '');
   if (/^80\d{9}$/.test(d)) d = '3' + d;
   else if (/^0\d{9}$/.test(d)) d = '38' + d;
-  // український без однієї цифри має їх одинадцять — і теж неповний
-  const full = /^380/.test(d) ? d.length === 12 : /^[1-9]\d{9,14}$/.test(d) && !/^80/.test(d);
+  /* Український без однієї цифри має їх одинадцять — і теж неповний.
+     Із кодом країни номер буває й на девʼять: Андорра, Фарери. */
+  const least = /^(\+|00)/.test(s) ? 9 : 10;
+  const full = /^380/.test(d) ? d.length === 12 : /^[1-9]\d{8,14}$/.test(d) && d.length >= least && !/^80/.test(d);
   return full ? '+' + d : '';
 }
 

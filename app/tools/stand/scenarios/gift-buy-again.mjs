@@ -51,6 +51,14 @@ export default {
     await page.back();
     await page.waitUrl('/gift');
 
+    /* --- банк не каже стану рахунку: воркер його не гасив --- */
+    await page.open('/gift');
+    await page.waitText('Оплатити 1 550');
+    await listen(page, 'pay-create', { ok: false, reason: 'off', error: 'Спробуйте за кілька хвилин' });
+    t.eq('«off» — теж на той самий рахунок', (await giftToBank(s).catch(() => null))?.invoiceId, first.invoiceId);
+    if (!(await page.url()).includes('/gift')) await page.back();
+    await page.waitUrl('/gift');
+
     /* --- змінив суму: попередній рахунок називаємо воркерові --- */
     await page.open('/gift');
     await page.waitText('Оплатити 1 550');
@@ -86,6 +94,14 @@ export default {
     await page.waitText('робимо вручну').then(() => t.ok('подяка чесно каже про строк', true), () => t.ok('подяка чесно каже про строк', false));
     t.ok('і називає номер', (await page.text()).includes(second.reference));
     await page.shotBoth('подяка');
+
+    /* --- «назад» із подяки: через сторінку банку аж до форми --- */
+    const bills = bank.invoices.size;
+    for (let i = 0; i < 4 && !(await page.url()).includes('/gift'); i++) await page.back();
+    await page.waitUrl('/gift');
+    await page.clickOn('.gift-form .btn--order');
+    await page.waitText('Впишіть суму');
+    t.eq('подяка → «назад» → «Оплатити»: другого рахунку немає', bank.invoices.size, bills);
     await page.open('/gift');
     await page.click('Електронний', { within: '.gift-form' });
     t.eq('знову «Мені»', await picked(page, 'gift-who'), 0);
@@ -105,5 +121,19 @@ export default {
     await page.open('/gift');
     await t.until('форма дізналась про оплату', async () => (await page.eval(VALUE('giftAmount'))) === '').catch(() => t.ok('форма дізналась про оплату', false));
     t.eq('і забула, кому', await picked(page, 'gift-who'), 0);
+
+    /* --- браузер вернув форму з памʼяті такою, якою вона була до
+       оплати, а чернетку подяка вже стерла --- */
+    await fill({ toName: 'Марта', at: '@marta_k' });
+    await page.waitText('Оплатити 1 550');
+    const all = bank.invoices.size;
+    await page.eval(`(() => {
+      const key = 'reyter:gift-form', v = JSON.parse(sessionStorage.getItem(key));
+      sessionStorage.setItem(key, JSON.stringify({ ...v, amount: '', toName: '', who: 'self', atPhone: '' }));
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    })()`);
+    await page.clickOn('.gift-form .btn--order');
+    await page.waitText('Впишіть суму');
+    t.eq('форма з памʼяті браузера: рахунку теж немає', bank.invoices.size, all);
   }
 };
