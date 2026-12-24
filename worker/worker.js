@@ -1305,9 +1305,12 @@ function tooOften(ref) {
    ============================================================ */
 
 let PUBKEY = null;
+/* Коли востаннє перечитували ключ через підпис, що не зійшовся. */
+let PUBKEY_RETRY_AT = 0;
+const PUBKEY_RETRY_MS = 60_000;
 
-async function monoPubKey(env) {
-  if (PUBKEY) return PUBKEY;
+async function monoPubKey(env, fresh) {
+  if (PUBKEY && !fresh) return PUBKEY;
   const r = await monoCall(env, '/pubkey', { method: 'GET' });
   const raw = r.data && r.data.key;
   if (!raw) return null;
@@ -1321,18 +1324,55 @@ async function monoPubKey(env) {
   return PUBKEY;
 }
 
+/* Банк підписує у форматі ASN.1 DER: 30 len 02 len r 02 len s, а
+   WebCrypto розуміє лише сирі r і s, по 32 байти кожне. Без цього
+   перетворення КОЖЕН справжній вебхук діставав 403.
+
+   Числа в DER змінної довжини: спереду буває нуль (коли старший
+   біт одиниця), а малі числа коротші за 32 байти. Довжини звіряємо
+   суворо; усе, що не сходиться, — null, тобто «не підпис». */
+function rawSignature(sig) {
+  if (sig.length === 64) return sig;
+  if (sig.length < 8 || sig[0] !== 0x30 || sig[1] !== sig.length - 2) return null;
+
+  const out = new Uint8Array(64);
+  let at = 2;
+  for (const end of [32, 64]) {
+    const len = sig[at + 1];
+    const from = at + 2;
+    if (sig[at] !== 0x02 || !(len >= 1 && len <= 33) || from + len > sig.length) return null;
+    if (sig[from] & 0x80) return null; // відʼємне число
+    if (len > 1 && sig[from] === 0 && !(sig[from + 1] & 0x80)) return null; // зайвий нуль
+    const num = sig.subarray(sig[from] === 0 ? from + 1 : from, from + len);
+    if (num.length > 32) return null;
+    out.set(num, end - num.length);
+    at = from + len;
+  }
+  return at === sig.length ? out : null;
+}
+
 async function signedByMono(env, body, sign) {
   if (!sign) return false;
   try {
+    const sig = rawSignature(Uint8Array.from(atob(sign), (c) => c.charCodeAt(0)));
+    if (!sig) return false;
+    const data = new TextEncoder().encode(body);
+    const fits = (key) => crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, sig, data);
+
+    const cached = !!PUBKEY;
     const key = await monoPubKey(env);
     if (!key) return false;
-    const sig = Uint8Array.from(atob(sign), (c) => c.charCodeAt(0));
-    return await crypto.subtle.verify(
-      { name: 'ECDSA', hash: 'SHA-256' },
-      key,
-      sig,
-      new TextEncoder().encode(body)
-    );
+    if (await fits(key)) return true;
+
+    /* Не зійшлось — можливо, банк змінив ключ, а в нас старий.
+       Перечитуємо раз, і не частіше ніж раз на хвилину: інакше
+       чужими підписами можна було б засипати банк запитами. Ключ,
+       щойно взятий у банку, перечитувати немає чого. */
+    const now = Date.now();
+    if (!cached || now - PUBKEY_RETRY_AT < PUBKEY_RETRY_MS) return false;
+    PUBKEY_RETRY_AT = now;
+    const next = await monoPubKey(env, true);
+    return !!next && await fits(next);
   } catch (e) {
     return false;
   }

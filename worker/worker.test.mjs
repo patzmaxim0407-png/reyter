@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
 /* Production entrypoint має експортувати тільки fetch. Для тесту
@@ -120,3 +120,103 @@ try {
 }
 
 console.log('✓ Meta CAPI Purchase: контекст, хешування, payload і дедуплікація');
+
+/* ---------- Підпис вебхука Monobank ----------
+   Банк підписує у DER, WebCrypto чекає сирі r‖s. Підписуємо
+   node:crypto — тим самим форматом, що й банк, — і стукаємо в
+   справжній /mono. Свіжа копія модуля на кожен сценарій: ключ
+   кешується в памʼяті модуля. */
+let copies = 0;
+const freshWorker = async () =>
+  (await import('data:text/javascript;base64,' + Buffer.from(source + '\n// ' + ++copies).toString('base64'))).default;
+
+const newKey = () => generateKeyPairSync('ec', { namedCurve: 'P-256' });
+const der = (body, pair) => sign('sha256', Buffer.from(body), { key: pair.privateKey, dsaEncoding: 'der' });
+const hook = JSON.stringify({ invoiceId: 'inv-1', status: 'created', amount: 100, reference: 'R-1' });
+
+const bank = { pair: newKey(), asked: 0, down: false };
+const realNow = Date.now;
+let clock = realNow();
+Date.now = () => clock;
+globalThis.fetch = async (url) => {
+  assert.ok(String(url).endsWith('/pubkey'), 'зайвий запит: ' + url);
+  bank.asked++;
+  if (bank.down) return new Response('{}', { status: 500 });
+  const pem = bank.pair.publicKey.export({ type: 'spki', format: 'pem' });
+  return new Response(JSON.stringify({ key: Buffer.from(pem).toString('base64') }), { status: 200 });
+};
+const knock = async (worker, body, sig) => {
+  const headers = sig == null ? {} : { 'X-Sign': typeof sig === 'string' ? sig : Buffer.from(sig).toString('base64') };
+  const res = await worker.fetch(
+    new Request('https://w.test/mono', { method: 'POST', body, headers }),
+    { MONO_TOKEN: 'test' },
+    { waitUntil() {} }
+  );
+  return res.status;
+};
+
+try {
+  const worker = await freshWorker();
+  const good = der(hook, bank.pair);
+  assert.equal(good[0], 0x30);
+  assert.equal(await knock(worker, hook, good), 200, 'справжній підпис банку (DER)');
+  const raw = sign('sha256', Buffer.from(hook), { key: bank.pair.privateKey, dsaEncoding: 'ieee-p1363' });
+  assert.equal(await knock(worker, hook, raw), 200, 'сирі 64 байти теж');
+
+  /* r і s бувають із нулем попереду й коротші за 32 байти. Коротке
+     число трапляється раз на ~256 підписів, тож беремо доти, доки
+     не побачимо обидва випадки. */
+  let padded = 0;
+  let short = 0;
+  for (let i = 0; i < 400 || !padded || !short; i++) {
+    assert.ok(i < 20000, 'не дочекались короткого числа');
+    const body = JSON.stringify({ invoiceId: 'inv-' + i, status: 'created' });
+    const s = der(body, bank.pair);
+    const r = s[3];
+    for (const len of [r, s[5 + r]]) {
+      if (len === 33) padded++;
+      if (len < 32) short++;
+    }
+    assert.equal(await knock(worker, body, s), 200, 'підпис ' + s.toString('hex'));
+  }
+
+  assert.equal(await knock(worker, hook.replace('100', '1'), good), 403, 'підроблене тіло');
+  assert.equal(await knock(worker, hook, der(hook, newKey())), 403, 'чужий ключ');
+  assert.equal(await knock(worker, hook, null), 403, 'без заголовка');
+  assert.equal(await knock(worker, hook, ''), 403, 'порожній заголовок');
+  assert.equal(await knock(worker, hook, '***'), 403, 'не base64');
+  for (let n = 0; n < good.length; n++) {
+    assert.equal(await knock(worker, hook, good.subarray(0, n)), 403, 'обрізаний до ' + n);
+  }
+  assert.equal(await knock(worker, hook, Buffer.concat([good, Buffer.from([0])])), 403, 'зайвий байт у кінці');
+  for (let at = 0; at < 6; at++) {
+    const bent = Buffer.from(good);
+    bent[at] ^= 0x55;
+    assert.equal(await knock(worker, hook, bent), 403, 'зіпсований байт ' + at);
+  }
+
+  /* Банк змінив ключ: перечитуємо раз — і вебхук проходить. */
+  clock += 61_000;
+  bank.pair = newKey();
+  bank.asked = 0;
+  assert.equal(await knock(worker, hook, der(hook, bank.pair)), 200, 'після зміни ключа банком');
+  assert.equal(bank.asked, 1);
+
+  /* А чужими підписами банк не засипати: раз на хвилину. */
+  for (let i = 0; i < 20; i++) assert.equal(await knock(worker, hook, der(hook, newKey())), 403);
+  assert.equal(bank.asked, 1);
+  clock += 61_000;
+  for (let i = 0; i < 20; i++) assert.equal(await knock(worker, hook, der(hook, newKey())), 403);
+  assert.equal(bank.asked, 2);
+
+  /* Банк не віддав ключ при перечитуванні — старий лишається. */
+  clock += 61_000;
+  bank.down = true;
+  assert.equal(await knock(worker, hook, der(hook, newKey())), 403);
+  assert.equal(await knock(worker, hook, der(hook, bank.pair)), 200, 'старий ключ не загубився');
+
+  console.log(`✓ Вебхук Monobank: DER і сирий підпис, підробки, зміна ключа (нуль попереду — ${padded}, коротких чисел — ${short})`);
+} finally {
+  globalThis.fetch = originalFetch;
+  Date.now = realNow;
+}
