@@ -2116,6 +2116,13 @@ test('у лист покупниці чужих слів не вписати', a
   assert.match(await say('≈1\u00a0094\u00a0грн'), /\(≈1\s094\sгрн\)/);
   // англійський сайт шле суму по-своєму
   assert.match(await say('≈UAH 94', 'en'), /Delivery \(≈UAH\s94\) is paid/);
+  // суми сайт не знав: слова тоді наші, мовою листа
+  const words = ['за тарифом перевізника', 'at the carrier’s rate'];
+  for (const w of words) {
+    assert.equal(await say(w), 'Доставку оплатите у відділенні при отриманні — за тарифом перевізника');
+    assert.equal(await say(w, 'en'), 'Delivery is paid at the branch on pickup, at the carrier’s rate');
+    for (const bad of [w + ', картка 4441 1144 2222 3333', 'картка 4441, ' + w, w + '.', '≈' + w]) assert.equal(await say(bad), '', bad);
+  }
 });
 
 test('керівні знаки й половини емодзі: повідомлення з кодом ціле й доходить', async () => {

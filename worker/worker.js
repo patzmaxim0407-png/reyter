@@ -65,8 +65,11 @@ function flat(s, max) {
 }
 /** «≈94 грн» із сайту → 94. Лист про купівлю йде справжній покупниці,
  *  а надіслати цей запит може кожен, хто вгадав номер: у наші слова
- *  пускаємо число, а не чужий рядок із «реквізитами». */
+ *  пускаємо число, а не чужий рядок із «реквізитами». Не знав сайт і
+ *  суми — рівно одне з двох речень, і друкуємо все одно своє. */
+const TARIFF = ['за тарифом перевізника', 'at the carrier’s rate'];
 function laterSum(s) {
+  if (TARIFF.includes(flat(s, 60))) return -1;
   const m = /^≈\s?(?:UAH\s(\d[\d\s]{0,4})|(\d[\d\s]{0,4})\sгрн\.?)$/.exec(flat(s, 30));
   return m ? Number((m[1] || m[2]).replace(/\s/g, '')) : 0;
 }
@@ -84,6 +87,7 @@ function letterHTML(d, say) {
     next: 'Our manager will contact you shortly to confirm the order. You can track its status in your account.',
     confirm: 'We will contact you via',
     later: (sum) => 'Delivery (≈' + sum + ') is paid at the branch on pickup',
+    laterTariff: 'Delivery is paid at the branch on pickup, at the carrier’s rate',
     gift: 'Gift card', due: 'To pay', dueCard: 'To pay online by card', left: 'Left on the gift card',
     giftGot: 'We have received your gift card order — thank you 💙',
     giftNext: 'As soon as the payment goes through, we will prepare the gift card and our manager will send it.',
@@ -100,6 +104,7 @@ function letterHTML(d, say) {
     next: 'Найближчим часом менеджер звʼяжеться з вами для підтвердження. Статус замовлення можна відстежувати у своєму кабінеті.',
     confirm: 'Звʼяжемось із вами через',
     later: (sum) => 'Доставку (≈' + sum + ') оплатите у відділенні при отриманні',
+    laterTariff: 'Доставку оплатите у відділенні при отриманні — за тарифом перевізника',
     gift: 'Сертифікат', due: 'До сплати', dueCard: 'Доплата карткою онлайн', left: 'На сертифікаті лишиться',
     giftGot: 'Ми отримали ваше замовлення на подарунковий сертифікат — дякуємо 💙',
     giftNext: 'Щойно оплата пройде, ми оформимо сертифікат, і менеджер його надішле.',
@@ -214,7 +219,7 @@ function letterHTML(d, say) {
             sums +
           '</table>' +
           (later
-            ? '<p style="margin:12px 0 0;font-size:14px;line-height:1.6;color:#6e6a5e">' + esc(T.later(uah(later, d.lang))) + '</p>'
+            ? '<p style="margin:12px 0 0;font-size:14px;line-height:1.6;color:#6e6a5e">' + esc(later > 0 ? T.later(uah(later, d.lang)) : T.laterTariff) + '</p>'
             : '') +
           (T[say]
             ? '<p style="margin:12px 0 0;font-size:14px;line-height:1.6;color:#6e6a5e">' + T[say] + '</p>'
