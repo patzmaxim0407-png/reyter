@@ -2790,6 +2790,17 @@
   color: #15803d;
 }
 
+/* З номером замовлення: на вузькому екрані він іде другим рядком. */
+.paytag--num {
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px 9px;
+  border-radius: 18px;
+  text-align: center;
+}
+
+.paytag__num { white-space: nowrap; }
+
 .paytag--back {
   background: #fff7ec;
   border: 1px solid #f0d29a;
