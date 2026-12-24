@@ -327,20 +327,22 @@ async function newPage(opts) {
     mute: (host, on = true) => send('Network.setBlockedURLs', {
       urls: on ? [host, ...Object.keys(reroute).filter((x) => reroute[x] === host)].map((x) => `*${x}*`) : []
     }),
-    /** Увійти в кабінет: сесія лягає туди, де її шукає Firebase Auth. */
-    login: async ({ email = 'member@example.com', uid = 'uid-member', name = 'Петро Учасник' } = {}) => {
+    /** Увійти в кабінет: сесія лягає туди, де її шукає Firebase Auth.
+     *  stale — пошту щойно підтвердили, а токен іще каже «ні». */
+    login: async ({ email = 'member@example.com', uid = 'uid-member', name = 'Петро Учасник', stale = false } = {}) => {
       const now = Date.now();
       const part = (x) => Buffer.from(JSON.stringify(x)).toString('base64url');
-      const token = part({ alg: 'none', typ: 'JWT' }) + '.' + part({
-        iss: 'https://securetoken.google.com/reyter-18d2c', aud: 'reyter-18d2c', sub: uid, user_id: uid, email, email_verified: true, name,
+      const made = (verified) => part({ alg: 'none', typ: 'JWT' }) + '.' + part({
+        iss: 'https://securetoken.google.com/reyter-18d2c', aud: 'reyter-18d2c', sub: uid, user_id: uid, email, email_verified: verified, name,
         iat: Math.floor(now / 1000), exp: Math.floor(now / 1000) + 3600, auth_time: Math.floor(now / 1000), firebase: { identities: { email: [email] }, sign_in_provider: 'google.com' }
       }) + '.';
+      const token = made(true);
       who.now = { uid, email, name, token };
       const key = /apiKey:\s*'([^']+)'/.exec(readFileSync(new URL('../../lib/firebase.ts', import.meta.url), 'utf8'))[1];
       const user = {
         uid, email, emailVerified: true, displayName: name, isAnonymous: false, apiKey: key, appName: '[DEFAULT]', createdAt: String(now), lastLoginAt: String(now),
         providerData: [{ providerId: 'google.com', uid: '1', displayName: name, email, phoneNumber: null, photoURL: null }],
-        stsTokenManager: { refreshToken: 'stand', accessToken: token, expirationTime: now + 3_500_000 }
+        stsTokenManager: { refreshToken: 'stand', accessToken: stale ? made(false) : token, expirationTime: now + 3_500_000 }
       };
       await send('Page.navigate', { url: site + '/robots.txt' });
       await wait('порожня сторінка', () => evaluate("location.pathname === '/robots.txt' && document.readyState === 'complete'"));

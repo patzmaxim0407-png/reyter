@@ -2,14 +2,19 @@
 
 import { useLang } from './LangProvider';
 import type { User } from 'firebase/auth';
+import { useRouter } from 'next/navigation';
 import AuthPanel from './AuthPanel';
+import { Wallet } from './Wallet';
+import type { useWallet } from './useWallet';
 import { useToast } from './Toasts';
 import { copyText } from '@/lib/copy';
-import { promoSaveCode, type Promo } from '@/lib/promo';
+import * as cart from '@/lib/cart';
+import { giftSaveCode, promoSaveCode, type Promo } from '@/lib/promo';
 import { promoCard } from '@/lib/account';
 import { catTitle, type Catalogue } from '@/lib/catalog';
 
-/* Персональні знижки покупця.
+/* Персональні знижки покупця: сертифікати й промокоди. Одне одного
+   не чекає, і відмова одного другого не ховає.
 
    Список щоразу перечитується з бази: після замовлення лічильник
    змінився, і код міг стати вичерпаним. Показати вчорашній стан
@@ -18,16 +23,25 @@ import { catTitle, type Catalogue } from '@/lib/catalog';
 export default function PromosTab({
   c,
   user,
-  list
+  list,
+  wallet
 }: {
   c: Catalogue;
   user: User | null;
   /* Коди вантажить сторінка кабінету — їх кількість видно ще
      й у шапці, тож джерело має бути одне. null — ще вантажимо. */
   list: Promo[] | null;
+  /* Сертифікати — з тієї ж причини. */
+  wallet: ReturnType<typeof useWallet>;
 }) {
   const { t, lang } = useLang();
   const toast = useToast();
+  const router = useRouter();
+
+  const copy = (code: string) =>
+    void copyText(code).then((done) =>
+      toast(t(done ? 'acc.promoCopied' : 'cart.copyFail'), done ? 'success' : 'plain')
+    );
 
   const deps = {
     t,
@@ -44,10 +58,12 @@ export default function PromosTab({
     );
   }
 
-  if (list === null) return <p className="account-note">{t('acc.loading')}</p>;
+  const cards = (list ?? []).map((p) => promoCard(p, deps));
 
-  if (!list.length) {
-    return (
+  let promos: React.ReactNode;
+  if (list === null) promos = <p className="account-note">{t('acc.loading')}</p>;
+  else if (!list.length) {
+    promos = (
       <div className="empty-state">
         <svg
           viewBox="0 0 24 24"
@@ -64,13 +80,11 @@ export default function PromosTab({
         {t('acc.noPromosNote')}
       </div>
     );
-  }
-
-  return (
+  } else {
+    promos = (
     <>
       <p className="account-note">{t('acc.promosNote')}</p>
-      {list.map((p) => {
-        const card = promoCard(p, deps);
+      {cards.map((card) => {
         return (
           <article className={'mypromo' + (card.ok ? '' : ' is-off')} key={card.code}>
             <div className="mypromo__top">
@@ -90,7 +104,7 @@ export default function PromosTab({
                     /* Код лягає у сховище, а не в кошик: умови
                        все одно перечитає сторінка оформлення */
                     promoSaveCode(card.code);
-                    toast(t('acc.promoCopied'), 'success');
+                    toast(t('acc.promoReady'), 'success');
                   }}
                 >
                   {t('acc.applyPromo')}
@@ -98,11 +112,7 @@ export default function PromosTab({
                 <button
                   className="btn btn--ghost btn--sm"
                   type="button"
-                  onClick={() => {
-                    void copyText(card.code).then((done) =>
-                      toast(t(done ? 'acc.promoCopied' : 'cart.copyFail'), done ? 'success' : 'plain')
-                    );
-                  }}
+                  onClick={() => copy(card.code)}
                 >
                   {t('acc.copyPromo')}
                 </button>
@@ -112,5 +122,26 @@ export default function PromosTab({
         );
       })}
     </>
+    );
+  }
+
+  return (
+    <Wallet
+      certs={wallet.certs}
+      fail={wallet.fail}
+      hint={wallet.hint}
+      verified={wallet.verified}
+      lang={lang}
+      promos={promos}
+      promoCount={cards.filter((x) => x.ok).length}
+      onUse={(code) => {
+        giftSaveCode(code);
+        toast(t('gift.used'), 'success');
+        router.push((lang === 'en' ? '/en' : '') + (cart.count(c) ? '/checkout' : '/#catalog'));
+      }}
+      onCopy={copy}
+      onAdd={wallet.add}
+      onRetry={() => void wallet.retry()}
+    />
   );
 }

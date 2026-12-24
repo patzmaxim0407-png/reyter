@@ -25,7 +25,9 @@ export interface OrderView {
    *  відкриває будь-хто з номером, цього немає й не має бути. */
   money?: {
     goods: number;
-    discount: number;
+    /** Промокод і знижка рівня — окремо, як в оформленні. */
+    promo: number;
+    loyalty: number;
     promoCode: string;
     shipping: number;
     gift: GiftPay | null;
@@ -86,12 +88,13 @@ export default function OrderCard({
      доставки «Сума товарів» повторила б «Разом». */
   const m = o.money;
   const rows: [string, string][] = [];
-  if (m && (m.discount || m.shipping)) {
+  if (m && (m.promo || m.loyalty || m.shipping)) {
     rows.push([t('cart.subtotal'), uah(m.goods, lang)]);
-    if (m.discount) {
+    if (m.promo) {
       const name = [t('cart.discount'), m.promoCode].filter(Boolean).join(' · ');
-      rows.push([name, '−' + uah(m.discount, lang)]);
+      rows.push([name, '−' + uah(m.promo, lang)]);
     }
+    if (m.loyalty) rows.push([t('cart.loyalty'), '−' + uah(m.loyalty, lang)]);
     if (m.shipping) rows.push([t('cart.delivery'), uah(m.shipping, lang)]);
   }
 

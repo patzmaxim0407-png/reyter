@@ -11,6 +11,7 @@ import AuthPanel from './AuthPanel';
 import FriendlyTab from './FriendlyTab';
 import PageTop from './PageTop';
 import { useToast } from './Toasts';
+import { useWallet } from './useWallet';
 import * as cart from '@/lib/cart';
 import * as fb from '@/lib/firebase';
 import {
@@ -24,6 +25,7 @@ import {
 import { sortMyPromos } from '@/lib/account';
 import { promoLive, type Promo } from '@/lib/promo';
 import { uah, type Catalogue } from '@/lib/catalog';
+import { walletCount } from '@/lib/wallet';
 
 /* ============================================================
    Кабінет
@@ -101,6 +103,21 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
   const rows = useMemo(() => loaded?.map((o) => withPaid(o, paid)) ?? null, [loaded, paid]);
   const [mode, setMode] = useState<OrdersMode>('local');
   const [promos, setPromos] = useState<Promo[] | null>(null);
+  /* Телефон — лише для підказки «на ваш номер є сертифікат». Хмарний
+     профіль певніший: у памʼяті браузера міг лишитись чужий. */
+  const [phone, setPhone] = useState('');
+  useEffect(() => {
+    setPhone('');
+    if (!user) return;
+    let alive = true;
+    void fb.loadCloudProfile(user.uid).then((p) => {
+      if (alive) setPhone(String(p?.phone || ''));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [user]);
+  const wallet = useWallet(user, { phone });
   /** undefined — ще не знаємо; null — точно не учасник. Різниця
    *  важлива: доки не знаємо, показувати запрошення вступити не
    *  можна — учасник побачив би пропозицію зробити те, що вже
@@ -171,7 +188,7 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
     }
     let alive = true;
     setPromos(null);
-    void fb.promoMine(user.email).then((list) => {
+    void fb.freshToken(user).then(() => fb.promoMine(user.email!)).then((list) => {
       // спершу ті, що згорають раніше; безстрокові — на початку
       if (alive) setPromos(sortMyPromos(list as Promo[]));
     });
@@ -259,9 +276,9 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
     /* Без сплаченого сертифікатом: ті гроші вже враховані, коли
        його купували. */
     const spent = (rows ?? []).reduce((sum, o) => sum + o.due, 0);
-    const live = (promos ?? []).filter((p) => promoLive(p, t).ok).length;
+    const live = (promos ?? []).filter((p) => promoLive(p, t).ok).length + walletCount(wallet.certs);
     return { orders, spent, live };
-  }, [rows, promos, t]);
+  }, [rows, promos, wallet.certs, t]);
 
   /* ---------- Вкладки ---------- */
 
@@ -436,7 +453,7 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
                 живуть лише в базі. */
           online && !user && tab !== 'orders' ? (
             tab === 'promos' ? (
-              <PromosTab c={c} user={null} list={promos} />
+              <PromosTab c={c} user={null} list={promos} wallet={wallet} />
             ) : tab === 'friendly' ? (
               /* Своя розповідь замість форми входу: спершу
                  причина, потім прохання увійти. */
@@ -454,7 +471,7 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
           ) : tab === 'profile' ? (
             <ProfileTab user={user} online={online} />
           ) : tab === 'promos' ? (
-            <PromosTab c={c} user={user} list={promos} />
+            <PromosTab c={c} user={user} list={promos} wallet={wallet} />
           ) : tab === 'friendly' ? (
             <FriendlyTab
               user={user}
@@ -471,7 +488,11 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
               online={online}
               rows={rows}
               mode={mode}
-              onPaid={(num, sum) => setPaid((v) => ({ ...v, [num]: sum }))}
+              onPaid={(num, sum) => {
+                setPaid((v) => ({ ...v, [num]: sum }));
+                // щойно списали з сертифіката — залишок уже інший
+                void wallet.retry();
+              }}
             />
           )}
         </section>
