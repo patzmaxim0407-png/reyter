@@ -120,7 +120,7 @@ async function newPage(opts) {
       const { uid, email, name, token } = who.now;
       return give(200, { ...CORS, 'content-type': 'application/json' }, JSON.stringify(u.host.startsWith('secure')
         ? { access_token: token, id_token: token, refresh_token: 'stand', expires_in: '3600', token_type: 'Bearer', user_id: uid, project_id: '1' }
-        : { users: [{ localId: uid, email, displayName: name, emailVerified: true, validSince: '1700000000', providerUserInfo: [{ providerId: 'google.com', federatedId: '1', rawId: '1', email, displayName: name }] }] }));
+        : { users: [{ localId: uid, email, displayName: name, emailVerified: who.now.verified, validSince: '1700000000', providerUserInfo: [{ providerId: 'google.com', federatedId: '1', rawId: '1', email, displayName: name }] }] }));
     }
     if (resourceType === 'Document' && request.method === 'GET') {
       // «Оплатити ще раз» складає адресу рахунку саме, минаючи pageUrl
@@ -327,20 +327,23 @@ async function newPage(opts) {
     mute: (host, on = true) => send('Network.setBlockedURLs', {
       urls: on ? [host, ...Object.keys(reroute).filter((x) => reroute[x] === host)].map((x) => `*${x}*`) : []
     }),
+    /** Пошту підтвердили за посиланням із листа, в іншій вкладці. */
+    confirmMail: () => { Object.assign(who.now, { verified: true, token: who.now.sure }); },
     /** Увійти в кабінет: сесія лягає туди, де її шукає Firebase Auth.
-     *  stale — пошту щойно підтвердили, а токен іще каже «ні». */
-    login: async ({ email = 'member@example.com', uid = 'uid-member', name = 'Петро Учасник', stale = false } = {}) => {
+     *  stale — пошту щойно підтвердили, а токен іще каже «ні»;
+     *  verified: false — ще не підтвердили, далі confirmMail(). */
+    login: async ({ email = 'member@example.com', uid = 'uid-member', name = 'Петро Учасник', stale = false, verified = true } = {}) => {
       const now = Date.now();
       const part = (x) => Buffer.from(JSON.stringify(x)).toString('base64url');
       const made = (verified) => part({ alg: 'none', typ: 'JWT' }) + '.' + part({
         iss: 'https://securetoken.google.com/reyter-18d2c', aud: 'reyter-18d2c', sub: uid, user_id: uid, email, email_verified: verified, name,
         iat: Math.floor(now / 1000), exp: Math.floor(now / 1000) + 3600, auth_time: Math.floor(now / 1000), firebase: { identities: { email: [email] }, sign_in_provider: 'google.com' }
       }) + '.';
-      const token = made(true);
-      who.now = { uid, email, name, token };
+      const token = made(verified);
+      who.now = { uid, email, name, token, verified, sure: made(true) };
       const key = /apiKey:\s*'([^']+)'/.exec(readFileSync(new URL('../../lib/firebase.ts', import.meta.url), 'utf8'))[1];
       const user = {
-        uid, email, emailVerified: true, displayName: name, isAnonymous: false, apiKey: key, appName: '[DEFAULT]', createdAt: String(now), lastLoginAt: String(now),
+        uid, email, emailVerified: verified, displayName: name, isAnonymous: false, apiKey: key, appName: '[DEFAULT]', createdAt: String(now), lastLoginAt: String(now),
         providerData: [{ providerId: 'google.com', uid: '1', displayName: name, email, phoneNumber: null, photoURL: null }],
         stsTokenManager: { refreshToken: 'stand', accessToken: stale ? made(false) : token, expirationTime: now + 3_500_000 }
       };

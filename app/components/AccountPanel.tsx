@@ -25,7 +25,7 @@ import {
 import { orderMoved, orderTotals, sortMyPromos, type OrderFate } from '@/lib/account';
 import { promoLive, type Promo } from '@/lib/promo';
 import { uah, type Catalogue } from '@/lib/catalog';
-import { walletCount } from '@/lib/wallet';
+import { walletMine } from '@/lib/wallet';
 
 /* ============================================================
    Кабінет
@@ -58,6 +58,9 @@ const TABS = [
 ] as const;
 
 type TabId = (typeof TABS)[number]['id'];
+
+/** Чи підтвердили пошту, питаємо не частіше. */
+const CONFIRM_EVERY = 5000;
 
 /** «З нами з березня 2026» — місяць і рік, без точної дати:
  *  день реєстрації нікому нічого не каже. */
@@ -93,6 +96,48 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
   const [user, setUser] = useState<User | null | undefined>(undefined);
   useEffect(() => fb.watchAuth(setUser), []);
 
+  /* Пошту підтверджують за посиланням у сусідній вкладці. Обʼєкт user
+     при цьому той самий, і React зміни не побачить: памʼятаємо, хто
+     підтвердив на наших очах, і перечитуємо те, що доти закривали
+     правила бази. */
+  const [confirmed, setConfirmed] = useState<User | null>(null);
+  const seen = !!user && confirmed === user;
+  useEffect(() => {
+    if (!user?.email || user.emailVerified) return;
+    let alive = true;
+    let at = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const look = () => {
+      if (document.hidden) return;
+      clearTimeout(timer);
+      /* focus і visibilitychange приходять парою, а підтвердити могли
+         й одразу після попередньої перевірки: не пропускаємо, а
+         відкладаємо. */
+      const wait = at + CONFIRM_EVERY - Date.now();
+      if (wait > 0) {
+        timer = setTimeout(look, wait);
+        return;
+      }
+      at = Date.now();
+      void fb.mailConfirmed(user).then((yes) => {
+        if (!yes || !alive) return;
+        stop();
+        setConfirmed(user);
+      });
+    };
+    const stop = () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', look);
+      window.removeEventListener('focus', look);
+    };
+    document.addEventListener('visibilitychange', look);
+    window.addEventListener('focus', look);
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, [user]);
+
   const online = !!fb.auth();
 
   /* ---------- Дані обох вкладок ---------- */
@@ -124,7 +169,10 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
       alive = false;
     };
   }, [user]);
-  const wallet = useWallet(user, { phone });
+  /* Непідтверджену пошту воркер із токена не бере — кажемо самі, і
+     він відповідає лише «на неї є сертифікат». Щойно підтвердили —
+     пошта звідси зникає, і це саме по собі перечитує картки. */
+  const wallet = useWallet(user, { phone, email: user && !user.emailVerified ? (user.email ?? '') : '' });
   /** undefined — ще не знаємо; null — точно не учасник. Різниця
    *  важлива: доки не знаємо, показувати запрошення вступити не
    *  можна — учасник побачив би пропозицію зробити те, що вже
@@ -164,7 +212,8 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
       });
     };
 
-    load(true);
+    // щойно підтвердили пошту: доповнюємо показане, а не починаємо спочатку
+    load(!seen);
 
     /* Перечитуємо, коли покупець повертається на вкладку. Він
        щойно платив у банку в сусідньому вікні — і, повернувшись,
@@ -185,7 +234,7 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
       document.removeEventListener('visibilitychange', again);
       window.removeEventListener('focus', again);
     };
-  }, [user, online]);
+  }, [user, online, seen]);
 
   useEffect(() => {
     if (user === undefined) return;
@@ -194,7 +243,7 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
       return;
     }
     let alive = true;
-    setPromos(null);
+    if (!seen) setPromos(null);
     void fb.freshToken(user).then(() => fb.promoMine(user.email!)).then((list) => {
       // спершу ті, що згорають раніше; безстрокові — на початку
       if (alive) setPromos(sortMyPromos(list as Promo[]));
@@ -202,7 +251,7 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
     return () => {
       alive = false;
     };
-  }, [user]);
+  }, [user, seen]);
 
   /* Стан у програмі лояльності. Читається тут, а не всередині
      вкладки: рівень показує ще й лічильник на самій вкладці, і
@@ -280,9 +329,20 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
 
   const stats = useMemo(() => {
     const { orders, spent } = orderTotals(rows ?? []);
-    const live = (promos ?? []).filter((p) => promoLive(p, t).ok).length + walletCount(wallet.certs);
-    return { orders, spent, live };
+    const live = (promos ?? []).filter((p) => promoLive(p, t).ok).length;
+    return { orders, spent, live, cards: walletMine(wallet.certs) };
   }, [rows, promos, wallet.certs, t]);
+
+  /* Плитки ставимо всі разом: інакше кожна відповідь зсувала б сусідні.
+     Довше трьох секунд не чекаємо — показуємо, що вже знаємо. */
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    setLate(false);
+    if (!user) return;
+    const timer = setTimeout(() => setLate(true), 3000);
+    return () => clearTimeout(timer);
+  }, [user]);
+  const settled = late || (rows !== null && promos !== null && (wallet.certs !== null || wallet.fail));
 
   /* ---------- Вкладки ---------- */
 
@@ -322,7 +382,7 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
     : t('acc.guest');
   const badge: Record<TabId, number | null> = {
     profile: null,
-    promos: signedIn ? stats.live || null : null,
+    promos: signedIn ? stats.live + stats.cards.count || null : null,
     orders: signedIn ? stats.orders || null : null,
     // на вкладці показуємо рівень, а не кількість: це головне число
     friendly: signedIn && member ? member.level : null
@@ -378,7 +438,7 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
 
         {/* Підсумки показуємо лише коли є що показати: нулі в
             новому акаунті виглядають як докір */}
-        {signedIn && (stats.orders || stats.live) ? (
+        {signedIn && settled && (stats.orders || stats.live || stats.cards.count) ? (
           <dl className="account__stats">
             <div className="account__stat">
               <dt>{t('acc.statOrders')}</dt>
@@ -394,6 +454,12 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
               <div className="account__stat account__stat--accent">
                 <dt>{t('acc.statPromos')}</dt>
                 <dd>{stats.live}</dd>
+              </div>
+            ) : null}
+            {stats.cards.count ? (
+              <div className="account__stat account__stat--accent">
+                <dt>{t('acc.statCards')}</dt>
+                <dd>{uah(stats.cards.left, lang)}</dd>
               </div>
             ) : null}
           </dl>

@@ -33,7 +33,16 @@ const many = [
   cert('E', { left: 700, paid: 1 }), cert('F', { paid: 5, mine: false })
 ];
 same('порядок: діючі новіші, витрачені, закриті', codes({ certs: W.walletSort(many) }), 'FDEAC');
-same('діючих', [W.walletCount(many), W.walletCount(null)], [3, 0]);
+same('шапка: лише свої діючі', [W.walletMine(many), W.walletMine(null)], [
+  { count: 2, left: W.walletOffer(many).reduce((sum, c) => sum + c.left, 0) },
+  { count: 0, left: 0 }
+]);
+same('лист ще раз: пішов, забагато, решта', await Promise.all([
+  W.mailSent(async () => {}),
+  W.mailSent(() => Promise.reject(Object.assign(new Error(), { code: 'auth/too-many-requests' }))),
+  W.mailSent(() => Promise.reject(Object.assign(new Error(), { code: 'auth/network-request-failed' }))),
+  W.mailSent(() => Promise.reject(null))
+]), ['', 'often', 'off', 'off']);
 same('в оформленні: лише свої з грішми, більший перший', codes({ certs: W.walletOffer(many) }), 'ED');
 same('покриває частину', W.walletCover({ left: 300 }, 1000), { off: 300, rest: 0, due: 700 });
 same('покриває все', W.walletCover({ left: 1000 }, 700), { off: 700, rest: 300, due: 0 });

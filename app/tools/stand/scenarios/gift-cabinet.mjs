@@ -62,6 +62,11 @@ export default {
     t.ok('картка: ті самі числа, що на подяці', text.includes('−' + grn(off)) && text.includes('Сплачено карткою: ' + grn(due)), text);
     t.ok('оплачене не просить доплатити', !text.includes('До сплати'), text);
     t.eq('шапка: сплачене карткою', await page.eval(`[...document.querySelectorAll('.account__stat dd')][1]?.innerText.replace(/\\D/g, '') || ''`), String(due));
+    const steps = () => page.eval("[...document.querySelector('.tracker').querySelectorAll('.tracker__label')].filter((e) => e.getBoundingClientRect().width > 2).length");
+    t.eq('крокомір на телефоні: видно один підпис', await steps(), 1);
+    await page.size('wide');
+    t.eq('на компʼютері — усі', await steps(), 5);
+    await page.size('phone');
     await page.shotBoth('кабінет після доплати');
     await page.open('/en/account?tab=orders');
     await page.waitText('Paid by card');

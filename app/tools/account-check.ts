@@ -44,7 +44,7 @@ ok('гостьова гілка не малює картки замовлень'
 ok('гостьова гілка лишає ручне відстеження',
    guestBranch.includes('<TrackForm />'));
 ok('статистика замовлень доступна лише після входу',
-   accountPanel.includes('{signedIn && (stats.orders || stats.live)'));
+   /\{signedIn && settled && \(stats\.orders/.test(accountPanel));
 ok('лічильник замовлень доступний лише після входу',
    accountPanel.includes('orders: signedIn ? stats.orders || null : null'));
 

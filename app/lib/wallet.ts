@@ -20,8 +20,12 @@ export type { WalletCert } from './gift-api';
 /** Діючий і з грішми. */
 export const walletAlive = (c: WalletCert): boolean => c.state === 'active' && c.left > 0;
 
-/** Скільки діючих — для лічильників кабінету. */
-export const walletCount = (certs: readonly WalletCert[] | null): number => (certs ?? []).filter(walletAlive).length;
+/** Свої діючі — для шапки кабінету: скільки їх і скільки на них
+ *  грошей. Куплене в подарунок — не її гроші. */
+export function walletMine(certs: readonly WalletCert[] | null): { count: number; left: number } {
+  const own = (certs ?? []).filter((c) => c.mine && walletAlive(c));
+  return { count: own.length, left: own.reduce((sum, c) => sum + c.left, 0) };
+}
 
 /** Діючі із залишком (новіші вище) → витрачені → закриті. */
 export function walletSort(certs: readonly WalletCert[]): WalletCert[] {
@@ -47,6 +51,17 @@ export function walletCover(c: Pick<WalletCert, 'left'>, goods: number): { off: 
 /** Додати картку або замінити ту саму свіжішою. */
 export const walletPut = (certs: readonly WalletCert[], one: WalletCert): WalletCert[] =>
   walletSort([one, ...certs.filter((c) => c.code !== one.code)]);
+
+/* ---------- Лист підтвердження ---------- */
+
+/** '' — лист пішов, 'often' — забагато спроб, 'off' — решта. */
+export type MailSent = '' | 'often' | 'off';
+
+export const mailSent = (send: () => Promise<void>): Promise<MailSent> =>
+  send().then(
+    (): MailSent => '',
+    (err: { code?: string } | null): MailSent => (err?.code === 'auth/too-many-requests' ? 'often' : 'off')
+  );
 
 /* ---------- Стан ---------- */
 
