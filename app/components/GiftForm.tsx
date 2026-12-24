@@ -260,7 +260,7 @@ export default function GiftForm() {
       setSending(false);
       // могли повернутись аж від подяки, а вона вже все стерла
       const was = readDraft();
-      setForm(was);
+      setForm((v) => readDraft(v));
       void forgetPaid(was);
     };
     window.addEventListener('pageshow', back);
