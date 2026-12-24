@@ -47,8 +47,10 @@ export default {
         /* Недописане в базу Firestore тримає в браузері й дошле, коли
            людина вернеться на сайт. Тому рахуємо й те, що є ЗАРАЗ,
            поки вона в банку: дехто не вернеться. */
-        const order = (await db.find('orders', 'num', inv.reference))[0];
-        if (order && (await db.get('tracking/' + order.trackKey))) row.track += 1;
+        const found = await db.find('orders', 'num', inv.reference);
+        const order = found[0];
+        const tracks = await Promise.all(found.map((o) => db.get('tracking/' + o.trackKey)));
+        if (order && tracks.every(Boolean)) row.track += 1;
         const now = (await db.get('promos/TEN')).usedCount;
         if (now === before + 1) row.used += 1;
         before = now;
@@ -62,6 +64,12 @@ export default {
     db.line.latency = 0;
     const orders = await db.list('orders');
     const count = (nums, has) => nums.filter(has).length;
+    /* Номер — дата й три випадкові цифри: серед тридцяти шести замовлень
+       два однакові трапляються майже через раз. Тож новин із номером має
+       бути рівно стільки, скільки замовлень із ним: менше — загубилась,
+       більше — прийшла двічі. */
+    const taken = all.flatMap((r) => r.nums);
+    const same = (n) => count(taken, (x) => x === n);
     const total = { orders: 0, telegram: 0, mail: 0, track: 0, used: 0 };
     let twice = 0;
     t.note('мережа / Telegram і пошта: замовлень · у базі · Telegram · листів · відстежень · лічильник · до банку, мс');
@@ -69,16 +77,18 @@ export default {
       const tg = (n) => s.telegram.filter((m) => m.text.includes('НОВЕ ЗАМОВЛЕННЯ №' + n)).length;
       const mail = (n) => s.mails.filter((m) => m.to === BUYER.email && m.subject.includes(n)).length;
       const got = {
-        orders: count(nums, (n) => orders.some((o) => o.num === n)),
-        telegram: count(nums, tg),
-        mail: count(nums, mail),
+        orders: count(nums, (n) => count(orders, (o) => o.num === n) >= same(n)),
+        telegram: count(nums, (n) => tg(n) >= same(n)),
+        mail: count(nums, (n) => mail(n) >= same(n)),
         track,
         used
       };
-      twice += count(nums, (n) => tg(n) > 1 || mail(n) > 1);
+      twice += count(nums, (n) => tg(n) > same(n) || mail(n) > same(n));
       for (const k of Object.keys(total)) total[k] += got[k];
       t.note(`${net} / ${slow}: ${nums.length} · ${got.orders} · ${got.telegram} · ${got.mail} · ${got.track} · ${got.used} · ${middle(ms)} (${Math.min(...ms)}–${Math.max(...ms)})`);
     }
+    const twins = [...new Set(taken.filter((n) => same(n) > 1))];
+    if (twins.length) t.note('номер збігся у різних замовлень: ' + twins.join(', '));
     const want = all.length * N;
     const asked = worker.link.calls.filter((c) => c.type === 'order');
     t.note(`запитів «замовлення» до воркера: ${asked.length}, клієнт пішов до відповіді: ${asked.filter((c) => c.left).length}, обірвано на півдорозі: ${worker.out.cut.length}`);

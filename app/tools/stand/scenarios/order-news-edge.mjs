@@ -104,6 +104,8 @@ export default {
     }
     await nap(500);
     const nums = (await db.list('orders')).map((o) => o.num);
-    t.eq('кожна новина — рівно раз', nums.filter((n) => news(n).length !== 1).length, 0);
+    // номер у різних замовлень може збігтися: новин — скільки замовлень із ним
+    const same = (n) => nums.filter((x) => x === n).length;
+    t.eq('кожна новина — рівно раз', nums.filter((n) => news(n).length !== same(n)).length, 0);
   }
 };
