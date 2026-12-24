@@ -13,7 +13,8 @@ import { fromForm, toForm, type AddressForm } from '@/lib/address';
 import { fmt, uah } from '@/lib/catalog';
 import { quote } from '@/lib/delivery';
 import { GIFT_DECLARED, GIFT_FEE, GIFT_MAX, GIFT_MIN, type GiftKind, type GiftVia, type GiftWho } from '@/lib/gift';
-import { giftCreate, type GiftCreated, type GiftCreateReason } from '@/lib/gift-api';
+import { giftAgain, giftCreate, type GiftCreateReason } from '@/lib/gift-api';
+import { lastBuy, readDraft, saveDraft, saveLast, type GiftLast } from '@/lib/gift-draft';
 import {
   EMPTY_GIFT,
   GIFT_NAME_MAX,
@@ -21,10 +22,13 @@ import {
   giftAmountLeft,
   giftAmountTyped,
   giftAt,
-  giftDraft,
+  giftCaretAt,
+  giftCaretMark,
+  giftForget,
   giftGate,
   giftOrder,
   giftProblems,
+  giftRefusedAt,
   giftRequest,
   giftShipNow,
   giftStamp,
@@ -37,7 +41,7 @@ import { t as ui } from '@/lib/i18n';
 import { metaBrowserContext } from '@/lib/meta';
 import { orderPlaced } from '@/lib/notify';
 import { MESSENGERS, orderNumber, type Order } from '@/lib/order';
-import { payCreate, rememberInvoice } from '@/lib/pay';
+import { orderPaid, rememberInvoice } from '@/lib/pay';
 import { trackCreate, trackKey } from '@/lib/track';
 
 /* ============================================================
@@ -48,44 +52,32 @@ import { trackCreate, trackKey } from '@/lib/track';
    Telegram → сторінка банку. Кошика й промокоду не торкаємось.
    ============================================================ */
 
-const DRAFT = 'reyter:gift-form';
-/** Остання купівля, за яку повели в банк. */
-const LAST = 'reyter:gift-last';
 /** Рахунок банку живе пів години — далі адреса нікуди не веде. */
 const BILL_LIFE = 25 * 60_000;
+/** Воркер не відповів. Довше кнопка мовчала б без пояснень. */
+const BILL_WAIT = 40_000;
 
-interface Last {
-  stamp: string;
-  num: string;
-  invoiceId: string;
-  pageUrl: string;
-  at: number;
-}
-
-function stored(key: string): string | null {
-  try {
-    return sessionStorage.getItem(key);
-  } catch {
-    return null;
+/** Що людина встигла вписати, поки скрипт іще вантажився: форму видно
+ *  раніше, ніж вона оживає. Після «назад» і оновлення поля повертає
+ *  сам браузер, часом уже оплачені, — там віримо чернетці. */
+function early(): Partial<Form> {
+  const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+  if (nav?.type !== 'navigate') return {};
+  const out: Partial<Form> = {};
+  const typed: [keyof Form & ('amount' | 'toName' | 'name' | 'phone' | 'email' | 'comment'), string][] = [
+    ['amount', 'giftAmount'], ['toName', 'giftToName'], ['name', 'giftName'],
+    ['phone', 'giftPhone'], ['email', 'giftEmail'], ['comment', 'giftComment']
+  ];
+  for (const [key, id] of typed) {
+    const v = (document.getElementById(id) as HTMLInputElement | null)?.value;
+    if (v) out[key] = key === 'amount' ? giftAmountTyped('', v) : v;
   }
-}
-
-function store(key: string, value: unknown) {
-  try {
-    if (value === null) sessionStorage.removeItem(key);
-    else sessionStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    /* приватний режим — тоді просто не памʼятаємо */
-  }
-}
-
-function lastBuy(): Last | null {
-  try {
-    const v = JSON.parse(stored(LAST) || 'null') as Last | null;
-    return v && v.num && v.stamp ? v : null;
-  } catch {
-    return null;
-  }
+  // перемикачі — у тому порядку, в якому їх намальовано
+  const second = (name: string) => (document.getElementsByName(name)[1] as HTMLInputElement | undefined)?.checked;
+  if (second('gift-kind')) out.kind = 'online';
+  if (second('gift-who')) out.who = 'other';
+  if (second('gift-ship')) out.payShip = 'now';
+  return out;
 }
 
 /** Не чекати довше, ніж варто: далі людину чекає банк. */
@@ -116,7 +108,7 @@ const REASON: Readonly<Record<GiftCreateReason, string>> = {
   num: 'gift.fail',
   nominal: 'gift.failField',
   name: 'gift.failField',
-  contact: 'gift.failField',
+  contact: 'gift.failContact',
   shipping: 'gift.fail',
   often: 'gift.failOften',
   bank: 'gift.failBank',
@@ -209,25 +201,42 @@ export default function GiftForm() {
   };
   const leave = (field: GiftField) => setLeft((v) => (v[field] ? v : { ...v, [field]: true }));
 
+  /** Останню купівлю могли оплатити в іншому вікні чи в застосунку
+   *  банку, і /thanks у цій вкладці не відкривалась. */
+  async function forgetPaid(was: Form) {
+    const last = lastBuy();
+    if (!last) return;
+    const settings = (await fb.loadNotifySettings()) as { workerUrl?: string } | null;
+    const r = await orderPaid(String(settings?.workerUrl || ''), last.num);
+    // саме оформлюють — про сплачене скаже сам воркер
+    if (!r.ok || !r.paid || lock.current || lastBuy()?.num !== last.num) return;
+    saveLast(null);
+    setForm((v) => giftForget(v, was));
+    setTried(false);
+    setLeft({});
+    toast(t('gift.fresh'));
+  }
+
   /* Профіль і чернетка — після монтування: сервер сховища не
      бачить, і перший кадр мусить збігтися з його розміткою. */
   useEffect(() => {
     const p = cart.getProfile();
     const mine = toForm(p);
-    setForm(
-      giftDraft(stored(DRAFT), {
-        ...EMPTY_GIFT,
-        name: String(p.name || ''),
-        phone: String(p.phone || ''),
-        email: String(p.email || ''),
-        mine: mine.carrier === 'np' ? mine : EMPTY_GIFT.mine
-      })
-    );
+    const was = readDraft({
+      ...EMPTY_GIFT,
+      name: String(p.name || ''),
+      phone: String(p.phone || ''),
+      email: String(p.email || ''),
+      mine: mine.carrier === 'np' ? mine : EMPTY_GIFT.mine
+    });
+    setForm({ ...was, ...early() });
     setReady(true);
+    void forgetPaid(was);
+    // лише на вході: далі форма живе своїм життям
   }, []);
 
   useEffect(() => {
-    if (ready) store(DRAFT, f);
+    if (ready) saveDraft(f);
   }, [ready, f]);
 
   /* Пошта залогіненого — лише акаунтна: чужу правила бази
@@ -249,6 +258,10 @@ export default function GiftForm() {
       if (!e.persisted) return;
       lock.current = false;
       setSending(false);
+      // могли повернутись аж від подяки, а вона вже все стерла
+      const was = readDraft();
+      setForm((v) => readDraft(v));
+      void forgetPaid(was);
     };
     window.addEventListener('pageshow', back);
     return () => window.removeEventListener('pageshow', back);
@@ -305,49 +318,47 @@ export default function GiftForm() {
     });
   }
 
-  function refuse(bill: GiftCreated) {
-    const at: Partial<Record<GiftCreateReason, GiftField>> = {
-      nominal: 'amount',
-      name: 'toName',
-      contact:
-        f.kind === 'print' ? (f.who === 'other' ? 'receiverPhone' : 'phone')
-          : f.who === 'other' ? (f.via === 'email' ? 'atEmail' : 'atPhone') : 'phone'
-    };
-    const field = at[bill.reason] ?? '';
-    /* Воркер пояснює українською і точніше за нас; англійській
-       сторінці кажемо своїми словами. */
-    setRefused({ field, text: field && lang === 'uk' && bill.error ? bill.error : t(REASON[bill.reason]) });
+  function refuse(bill: { reason: GiftCreateReason; error: string }) {
+    const field = giftRefusedAt(f, bill.reason);
+    /* Там, де справа в самій формі, воркер пояснює точніше за нас,
+       але українською; англійській сторінці кажемо своїми словами. */
+    const his = lang === 'uk' && bill.error && (field || bill.reason === 'contact');
+    setRefused({ field, text: his ? bill.error : t(field ? 'gift.failField' : REASON[bill.reason]) });
     if (field) focus(field);
   }
 
   /** Та сама форма, за яку вже водили в банк: нової купівлі не
-   *  заводимо, а беремо свіжий рахунок за тим самим номером. */
-  async function payLast(url: string, last: Last): Promise<'gone' | 'paid' | 'fail'> {
-    const bill = await payCreate(url, { orderNum: last.num, items: [], previous: [last.invoiceId], lang });
-    if (bill.paidAlready || bill.paid) return 'paid';
-    if (bill.ok && bill.pageUrl) {
+   *  заводимо, а питаємо рахунок за тим самим номером. */
+  async function payLast(url: string, last: GiftLast): Promise<'gone' | 'paid' | 'new' | 'fail'> {
+    const bill = await within(BILL_WAIT, giftAgain(url, { orderNum: last.num, invoiceId: last.invoiceId, lang }), null);
+    if (bill?.paidAlready) return 'paid';
+    if (bill?.ok) {
       if (bill.invoiceId) rememberInvoice(last.num, bill.invoiceId);
-      store(LAST, { ...last, invoiceId: bill.invoiceId, pageUrl: bill.pageUrl, at: Date.now() });
+      saveLast({ ...last, invoiceId: bill.invoiceId, pageUrl: bill.pageUrl, at: Date.now() });
       window.location.assign(bill.pageUrl);
       return 'gone';
     }
-    if (last.pageUrl && Date.now() - last.at < BILL_LIFE) {
+    /* Воркер мовчить або сам не дізнався, що з рахунком ('off') —
+       старого ніхто не гасив, і заплатити за ним можна. Для решти
+       причин він уже не живий. */
+    const why = bill?.reason ?? '';
+    if ((!why || why === 'off') && last.pageUrl && Date.now() - last.at < BILL_LIFE) {
       window.location.assign(last.pageUrl);
       return 'gone';
     }
+    // за цим номером рахунку вже не дістати ніколи — лише нова купівля
+    if (why === 'num') return 'new';
+    refuse({ reason: why, error: '' });
     return 'fail';
   }
 
-  /** За цією купівлею вже заплатили або саме платять. Другого рахунку
-   *  не треба: /thanks сама дочекається грошей. Суму й імʼя стираємо,
-   *  щоб повернення на форму не стало другою такою ж купівлею. */
-  function paid(orderNum: string) {
+  /** За купівлю вже заплатили або саме платять. Другого рахунку не
+   *  треба: /thanks сама дочекається грошей — і лише тоді зітре
+   *  чернетку, бо оплата ще може й не пройти. */
+  function paid(orderNum: string, stamp: string) {
     num.current = '';
-    store(LAST, null);
-    store(DRAFT, { ...f, amount: '', toName: '' });
-    set({ amount: '', toName: '' });
-    setTried(false);
-    setLeft({});
+    const last = lastBuy();
+    if (last?.num !== orderNum) saveLast({ stamp, num: orderNum, invoiceId: '', pageUrl: '', at: Date.now() });
     toast(t('gift.already'));
     router.push((lang === 'en' ? '/en' : '') + '/thanks?num=' + encodeURIComponent(orderNum));
   }
@@ -392,6 +403,7 @@ export default function GiftForm() {
     if (lock.current) return;
     setTried(true);
     setRefused(null);
+    if (!ready) return;
     if (problems.length) return focus(problems[0].field);
     if (gate !== 'pay') return;
 
@@ -413,19 +425,25 @@ export default function GiftForm() {
           leaving = true;
           return;
         }
-        if (how === 'paid') return paid(last.num);
-        setRefused({ field: '', text: t('gift.fail') });
-        return;
+        if (how === 'paid') return paid(last.num, stamp);
+        if (how === 'fail') return;
       }
 
-      const meta = metaBrowserContext();
-      let bill = await giftCreate(url, { ...ask, meta });
-      for (let i = 1; i < 3 && bill.reason === 'num'; i++) {
+      /* Форму змінили після рахунку: попередній гасне, інакше живі
+         обидва, і зі старої вкладки банку легко заплатити вдруге. */
+      const more = {
+        meta: metaBrowserContext(),
+        ...(last?.invoiceId ? { replaces: { orderNum: last.num, invoiceId: last.invoiceId } } : {})
+      };
+      const create = () => within(BILL_WAIT, giftCreate(url, { ...ask, ...more }), null);
+      let bill = await create();
+      for (let i = 1; i < 3 && bill?.reason === 'num'; i++) {
         num.current = newNumber();
         ask = { ...ask, orderNum: num.current };
-        bill = await giftCreate(url, { ...ask, meta });
+        bill = await create();
       }
-      if (bill.paidAlready) return paid(ask.orderNum);
+      if (!bill) return refuse({ reason: '', error: '' });
+      if (bill.paidAlready) return paid(bill.orderNum, stamp);
       if (!bill.ok) {
         if (bill.reason === 'num') num.current = '';
         refuse(bill);
@@ -444,7 +462,7 @@ export default function GiftForm() {
       });
       num.current = '';
       if (bill.invoiceId) rememberInvoice(order.num, bill.invoiceId);
-      store(LAST, { stamp, num: order.num, invoiceId: bill.invoiceId, pageUrl: bill.pageUrl, at: Date.now() });
+      saveLast({ stamp, num: order.num, invoiceId: bill.invoiceId, pageUrl: bill.pageUrl, at: Date.now() });
       await record(url, order).catch(() => {});
 
       leaving = true;
@@ -465,17 +483,16 @@ export default function GiftForm() {
 
   /* ---------- Поле суми ----------
      Пробіли тисяч зсувають курсор, і React ставив би його в кінець:
-     повертаємо за тою ж кількістю цифр ліворуч. Без залежностей
+     повертаємо за тою ж кількістю знаків ліворуч. Без залежностей
      навмисно: стерли сам пробіл — сума та сама, а курсор утік. */
   const amountRef = useRef<HTMLInputElement>(null);
   const caret = useRef<number | null>(null);
   useLayoutEffect(() => {
     const el = amountRef.current;
-    const digits = caret.current;
+    const mark = caret.current;
     caret.current = null;
-    if (!el || digits === null || document.activeElement !== el) return;
-    let at = 0;
-    for (let seen = 0; at < el.value.length && seen < digits; at++) if (/\d/.test(el.value[at])) seen++;
+    if (!el || mark === null || document.activeElement !== el) return;
+    const at = giftCaretAt(el.value, mark);
     el.setSelectionRange(at, at);
   });
 
@@ -531,7 +548,7 @@ export default function GiftForm() {
                     value={f.amount}
                     onChange={(e) => {
                       const el = e.target;
-                      caret.current = el.value.slice(0, el.selectionStart ?? 0).replace(/\D/g, '').length;
+                      caret.current = giftCaretMark(el.value, el.selectionStart ?? 0);
                       set({ amount: giftAmountTyped(f.amount, el.value) });
                     }}
                     onBlur={() => {
@@ -629,7 +646,7 @@ export default function GiftForm() {
                       {(a) => (
                         <input
                           {...a}
-                          autoComplete="off"
+                          autoComplete="section-receiver name"
                           value={f.receiverName}
                           onChange={(e) => set({ receiverName: e.target.value })}
                           onBlur={() => f.receiverName && leave('receiverName')}
@@ -641,7 +658,7 @@ export default function GiftForm() {
                         <input
                           {...a}
                           type="tel"
-                          autoComplete="off"
+                          autoComplete="section-receiver tel"
                           placeholder="+380..."
                           value={f.receiverPhone}
                           onChange={(e) => set({ receiverPhone: e.target.value })}
@@ -715,7 +732,7 @@ export default function GiftForm() {
                       <input
                         {...a}
                         type={f.via === 'telegram' ? 'text' : 'tel'}
-                        autoComplete="off"
+                        autoComplete="section-receiver tel"
                         autoCapitalize="none"
                         spellCheck={false}
                         placeholder={f.via === 'telegram' ? '+380... / @username' : '+380...'}
@@ -731,7 +748,7 @@ export default function GiftForm() {
                       <input
                         {...a}
                         type="email"
-                        autoComplete="off"
+                        autoComplete="section-receiver email"
                         placeholder="name@example.com"
                         value={f.atEmail}
                         onChange={(e) => set({ atEmail: e.target.value })}
@@ -775,11 +792,10 @@ export default function GiftForm() {
               </div>
             </div>
 
-            <Field id="giftComment" label={t('cart.comment')}>
+            <Field id="giftComment" label={t('gift.comment')}>
               {(a) => (
                 <textarea
                   {...a}
-                  placeholder={t('gift.commentPh')}
                   maxLength={500}
                   value={f.comment}
                   onChange={(e) => set({ comment: e.target.value })}
@@ -801,7 +817,7 @@ export default function GiftForm() {
           <button
             className="btn btn--primary btn--order"
             type="submit"
-            disabled={sending || gate === 'wait' || gate === 'tariff'}
+            disabled={!ready || sending || gate === 'wait' || gate === 'tariff'}
           >
             {sending
               ? t('cart.sending')

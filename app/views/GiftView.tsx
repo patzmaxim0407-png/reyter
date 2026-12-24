@@ -54,7 +54,7 @@ export default function GiftView({ lang }: { lang: Lang }) {
         <section className="gift-box">
           <h2>{t('gift.termsTitle', lang)}</h2>
           <ul className="gift-terms">
-            {['gift.term1', 'gift.term2', 'gift.term3', 'gift.term4', 'gift.term5'].map((k) => (
+            {['gift.term1', 'gift.term2', 'gift.term3', 'gift.term4', 'gift.term5', 'gift.term6'].map((k) => (
               <li key={k}>{t(k, lang)}</li>
             ))}
           </ul>

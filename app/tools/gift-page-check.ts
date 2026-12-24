@@ -76,6 +76,31 @@ same('вставка «1000 грн»', plain(F.giftAmountTyped('', '1000 грн'
 same('вставка «5e3» лишає попереднє', F.giftAmountTyped('700', '5e3'), '700');
 same('стерли все', F.giftAmountTyped('700', ''), '');
 
+/* Клавіша за клавішею там, де стоїть курсор, — як у полі. */
+const keys = (s: string) => {
+  let v = '';
+  let at = 0;
+  for (const ch of s) {
+    const raw = v.slice(0, at) + ch + v.slice(at);
+    const mark = F.giftCaretMark(raw, at + 1);
+    v = F.giftAmountTyped(v, raw);
+    at = F.giftCaretAt(v, mark);
+  }
+  return plain(F.giftAmountLeft(v));
+};
+for (const [s, want] of [['1,000', '1 000'], ['1500,00', '1 500'], ['600.00', '600'], ['12500', '12 500'], ['12,500', '12 500']])
+  same(`клавішами «${s}»`, keys(s), want);
+
+/* ---------- Телефон ---------- */
+
+for (const [raw, want] of [
+  ['+380671112233', '+380671112233'], ['(067) 111-22-33', '+380671112233'], ['067.111.22.33', '+380671112233'],
+  ['\u202d+380 67 111 2233\u202c', '+380671112233'], ['8 067 111 22 33', '+380671112233'], ['0671112233', '+380671112233'],
+  ['380 67 111–22–33', '+380671112233'], ['0048600700800', '+48600700800'], ['+48 600 700 800', '+48600700800'],
+  ['+376 312 345', '+376312345'], ['00298 123456', '+298123456'], ['376 312 345', ''], ['+376 312 34', ''],
+  ['067 111 22', ''], ['+380 67 111 22 3', ''], ['050-111-2', ''], ['06711122334', ''], ['@olena_k', ''], ['тел 0671112233', ''], ['', '']
+]) same(`телефон «${raw}»`, F.giftPhone(raw), want);
+
 /* ---------- Друкований собі ---------- */
 
 same('собі, потім: усе гаразд', F.giftProblems(selfLater), []);
@@ -127,6 +152,29 @@ const login = { ...online, who: 'other' as const, atPhone: '@olena_k' };
 same('логін годиться для Telegram', F.giftProblems({ ...login, via: 'telegram' }), []);
 same('логін не годиться для Viber', fields({ ...login, via: 'viber' }), ['atPhone']);
 
+/* Одне правило на три поля, і далі йде вже зведений номер. */
+const COPIED = '\u202d(067) 111 2233\u202c';
+const copied = F.giftRequest({ ...other, phone: '8 050 111 22 33', receiverPhone: COPIED }, 'G-1', T90, 'uk');
+same('у воркер ідуть зведені номери', [copied.buyer.phone, copied.receiver?.phone], ['+380501112233', '+380671112233']);
+for (const via of ['telegram', 'whatsapp', 'viber'] as const) {
+  same(`${via}: зведений контакт`, F.giftAt({ ...online, via, who: 'other', atPhone: COPIED }), '+380671112233');
+  same(`${via}: неповний номер`, fields({ ...online, via, who: 'other', atPhone: '067 111 22' }), ['atPhone']);
+}
+same('логін лишається логіном', F.giftAt({ ...login, via: 'telegram' }), '@olena_k');
+same('неповний телефон покупця — під ним', fields({ ...other, phone: '050-111-2' }), ['phone']);
+
+const mail = (n: number) => 'a'.repeat(n - 12) + '@example.com';
+same('пошта 119 знаків', fields({ ...selfLater, email: mail(119) }), []);
+same('пошта 120 знаків', keyOf({ ...selfLater, email: mail(120) }, 'email'), 'gift.longEmail');
+same('пошта отримувача 120 знаків', keyOf({ ...online, who: 'other', atEmail: mail(120) }, 'atEmail'), 'gift.longEmail');
+
+/* ---------- Відмова воркера: під яким полем ---------- */
+
+same('contact: винен покупець', F.giftRefusedAt({ ...other, phone: '050-111-2' }, 'contact'), 'phone');
+same('contact: винен отримувач', F.giftRefusedAt({ ...other, receiverPhone: '1' }, 'contact'), 'receiverPhone');
+same('contact: усе гаразд — нікого не винуватимо', F.giftRefusedAt(other, 'contact'), '');
+same('решта причин', (['nominal', 'name', 'bank', 'off', ''] as const).map((r) => F.giftRefusedAt(other, r)), ['amount', 'toName', '', '', '']);
+
 /* ---------- Документ ---------- */
 
 const build = (f: F.GiftForm, fee = 100) =>
@@ -155,10 +203,23 @@ same('чернетка: туди й назад', F.giftDraft(JSON.stringify(othe
 same('чернетка: зіпсована', F.giftDraft('{oops'), F.EMPTY_GIFT);
 same('чернетка: чужі типи', F.giftDraft('{"kind":"gold","amount":5,"mine":null,"via":[]}'), F.EMPTY_GIFT);
 
+/* ---------- Оплачено: подарунок забуваємо ---------- */
+
+const gone: F.GiftForm = { ...other, comment: 'передзвоніть', atEmail: 'o@example.com', atPhone: '@olena_k' };
+same('забули подарунок, покупець лишився', F.giftForget(gone), {
+  ...F.EMPTY_GIFT, name: BASE.name, phone: BASE.phone, email: BASE.email, mine: KYIV
+});
+const typing: F.GiftForm = { ...gone, toName: 'Ігор', receiverName: 'Ігор Коваль', receiverPhone: '0501112233' };
+const kept = F.giftForget(typing, gone);
+same('поки питали, вписали нового отримувача: він лишається', [kept.who, kept.toName, kept.receiverName, kept.receiverPhone], ['other', 'Ігор', 'Ігор Коваль', '0501112233']);
+same('а решта від першого — ні', [kept.amount, kept.comment, kept.theirs, kept.atPhone], ['', '', EMPTY_FORM, '']);
+const renamed = F.giftForget({ ...gone, toName: 'Ігор', amount: '2 000' }, gone);
+same('змінили лише імʼя й суму: отримувача першого немає', [renamed.toName, renamed.amount, renamed.who, renamed.atPhone], ['Ігор', '2 000', 'self', '']);
+
 /* ---------- Тексти й розмітка ---------- */
 
 const read = (p: string) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
-const used = ['components/GiftForm.tsx', 'components/GiftCheck.tsx', 'components/GiftPreview.tsx', 'components/GiftBanner.tsx', 'views/GiftView.tsx', 'lib/gift-form.ts']
+const used = ['components/GiftForm.tsx', 'components/GiftCheck.tsx', 'components/GiftPreview.tsx', 'components/GiftBanner.tsx', 'components/GiftThanks.tsx', 'views/GiftView.tsx', 'lib/gift-form.ts']
   .flatMap((p) => [...read(p).matchAll(/'((?:gift|addr|cart|dlv|promo)\.[a-zA-Z0-9]+)'/g)].map((m) => m[1]));
 for (const lang of LANGS)
   same(`тексти: усі ключі є (${lang})`, [...new Set(used)].filter((k) => !(k in UI[lang])), []);
@@ -166,6 +227,10 @@ for (const w of [800, 1200, 1600]) ok(`картинка ${w} на місці`, e
 ok('картинка для соцмереж на місці', existsSync(new URL('../public/img/gift/og.jpg', import.meta.url)));
 ok('обидві мови мають сторінку', ['app/(shop)/gift/page.tsx', 'app/(shop)/en/gift/page.tsx'].every((p) => /revalidate = 300;/.test(read(p))));
 ok('карта сайту знає обидві', /\/gift`/.test(read('app/sitemap.ts')) && /\/en\/gift`/.test(read('app/sitemap.ts')));
+
+const form = read('components/GiftForm.tsx');
+for (const what of ['name', 'tel', 'email'])
+  ok(`автозаповнення: ${what} отримувача — окремо від покупця`, form.includes(`autoComplete="section-receiver ${what}"`));
 
 if (failed) {
   console.log(`\n${failed} перевірок не пройшло`);
