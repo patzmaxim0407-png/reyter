@@ -786,6 +786,7 @@
 .checkout-empty__action svg {
   width: 18px;
   height: 18px;
+  margin: 0;
   color: #fff;
   transition: transform var(--t-fast);
 }
