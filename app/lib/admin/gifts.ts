@@ -26,6 +26,7 @@ import {
 } from '../gift';
 import type { GiftCert, GiftSpend } from '../gift-api';
 import type { GiftMap, GiftMapCert, PaySum } from '../pay';
+import { telegramOf } from '../site-config';
 
 /** Замовлення настільки, наскільки воно потрібне тут. */
 export interface GiftOrder {
@@ -326,8 +327,8 @@ export function contactLink(via: GiftVia | undefined, at: string | undefined): s
 
   if (via === 'telegram') {
     const nick = raw.replace(/^(?:https?:\/\/)?(?:t\.me\/|@)/i, '');
-    if (phone) return 'https://t.me/+' + phone;
-    return /^[a-z]\w{3,31}$/i.test(nick) ? 'https://t.me/' + nick : '';
+    if (phone) return telegramOf('+' + phone);
+    return /^[a-z]\w{3,31}$/i.test(nick) ? telegramOf(nick) : '';
   }
   if (!phone) return '';
   if (via === 'whatsapp') return 'https://wa.me/' + phone;

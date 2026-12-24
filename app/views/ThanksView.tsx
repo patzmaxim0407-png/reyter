@@ -8,7 +8,7 @@ export default function ThanksView({ num, mail, lang }: { num?: string; mail?: s
   const base = lang === 'en' ? '/en' : '';
   return <div className="container"><div className="order-done">
     <div className="order-done__icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m4.5 12.5 5 5 10-11" /></svg></div>
-    <h1>{t('cart.order', lang)}{num ? ` №${num} ` : ' '}{t('cart.doneTitle', lang)}</h1>
+    <h1>{t('cart.order', lang)}{num ? <> <span>№{num}</span> </> : ' '}{t('cart.doneTitle', lang)}</h1>
     {/* Перше, що людина хоче знати після банку, — пройшли гроші
         чи ні. Тому стан оплати стоїть вище за все інше. */}
     <PayResult num={num} lang={lang} />

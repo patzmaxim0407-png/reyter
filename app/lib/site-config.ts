@@ -55,3 +55,6 @@ export const SITE_CONFIG = {
     { id: 'cancelled', title: 'Скасовано', hint: 'Замовлення скасовано' }
   ]
 } as const;
+
+/** Написати людині в Telegram: нік або номер із плюсом. */
+export const telegramOf = (who: string) => 'https://t.me/' + who;

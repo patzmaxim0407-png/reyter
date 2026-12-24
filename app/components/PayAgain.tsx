@@ -255,7 +255,10 @@ export default function PayAgain({
     </p>
   ) : null;
 
-  if (small) return <>{button}{trouble}</>;
+  /* Поки все гаразд, кнопка стоїть у ряду з іншими. З поясненням
+     вона забирає рядок собі: інакше текст опинявся під «Повторити»
+     й читався як відповідь на неї. */
+  if (small) return trouble ? <div className="payagain-row">{button}{trouble}</div> : button;
 
   return (
     <div className="payagain">

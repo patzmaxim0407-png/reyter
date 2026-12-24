@@ -93,7 +93,8 @@ export default function PromoField({
       {gift ? (
         <Badge
           code={gift.code}
-          note={t('giftpay.applied').replace('{sum}', uah(gift.left, lang))}
+          // нерозривний пробіл: інакше «грн» лишається саме в рядку
+          note={t('giftpay.applied').replace('{sum}', uah(gift.left, lang).replace(/ /g, '\u00a0'))}
           sum={uah(gift.off, lang)}
           remove={t('giftpay.remove')}
           onDrop={onDropGift}

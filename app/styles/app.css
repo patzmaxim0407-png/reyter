@@ -37,6 +37,9 @@
   margin-bottom: 0.4rem;
 }
 
+/* Номер із дефісами інакше рветься посередині */
+.order-done h1 span { white-space: nowrap; }
+
 .order-done {
   max-width: 480px;
   margin-inline: auto;

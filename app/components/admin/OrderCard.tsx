@@ -151,9 +151,9 @@ export default function OrderCard({
   onFindPay?(): void;
   /** Що каже про сертифікати реєстр. null — не відповів. */
   gifts?: GiftMap | null;
-  /** Повернути на сертифікат. Без суми — усе списане. */
   /** Дія із сертифікатом у дорозі: кнопки чекають. */
   giftBusy?: boolean;
+  /** Повернути на сертифікат. Без суми — усе списане. */
   onGiftBack?(amount?: number): void;
   /** Списати із сертифіката за кодом. */
   onGiftApply?(): void;
