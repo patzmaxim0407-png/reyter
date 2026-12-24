@@ -77,6 +77,9 @@ const CODE = /RG-[0-9A-Z]{5}-[0-9A-Z]{5}/g;
 /** Пробіли тисяч бувають нерозривні — для порівнянь зводимо до звичайних. */
 export const flat = (text) => String(text ?? '').replace(/\s+/g, ' ');
 export const grn = (n) => String(n).replace(/\B(?=(\d{3})+$)/g, ' ') + ' грн';
+/** Чи є в повідомленні чи листі все назване. Пробіли не рахуємо:
+ *  «1 144 грн» воркер пише нерозривними, а старіший — без них зовсім. */
+export const says = (m, ...parts) => parts.every((p) => m.text.replace(/\s/g, '').includes(String(p).replace(/\s/g, '')));
 
 /** Усі коди, що зустрічаються в чому завгодно; зразок RG-XXXXX-… не код. */
 export const codesIn = (...what) => [...new Set(JSON.stringify(what).match(CODE) || [])].filter((x) => x !== 'RG-XXXXX-XXXXX');

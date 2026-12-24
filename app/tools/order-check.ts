@@ -37,7 +37,7 @@ import {
 import { editedOrder, freeShipOf, nextTask, payerOf, printOrders, statusLock } from '../lib/admin/orders.ts';
 import { printSheet } from '../components/admin/printSheet.ts';
 import { carrierHasIt, parcelState } from '../lib/admin/np.ts';
-import { workerBody } from '../lib/notify.ts';
+import { orderPlaced, workerBody } from '../lib/notify.ts';
 import { t } from '../lib/i18n.ts';
 import type { CartLine } from '../lib/types.ts';
 
@@ -790,6 +790,27 @@ ok('порожніх полів у документі немає',
   ok('давнє замовлення без поділу його не отримує', !('promoOff' in old));
   const src = readFileSync(new URL('../lib/admin/orders.ts', import.meta.url), 'utf8');
   ok('і в базу поділ теж іде', src.includes('loyaltyLevel: updated.loyaltyLevel'));
+}
+
+/* ---------- Перехід у банк ----------
+   Покупець іде зі сторінки, щойно замовлення записане. Звичайний
+   запит браузер тоді обриває — і магазин бачив «ОПЛАЧЕНО», не
+   почувши про саме замовлення. */
+{
+  const seen: { keepalive?: boolean; size: number }[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (_: unknown, init: RequestInit) => {
+    seen.push({ keepalive: init.keepalive, size: new TextEncoder().encode(String(init.body)).length });
+    return Response.json({ ok: true, email: { ok: true }, telegram: { ok: true, sent: 1, total: 1 } });
+  }) as typeof fetch;
+  const url = { workerUrl: 'https://worker.test' };
+  await orderPlaced(url, order, 'uk', t);
+  const huge = { ...order, items: Array.from({ length: 400 }, () => ({ ...order.items[0], name: 'Річ'.repeat(60) })) };
+  await orderPlaced(url, huge, 'uk', t);
+  globalThis.fetch = real;
+  ok('запит про замовлення переживає перехід у банк', seen[0].keepalive === true);
+  ok('завеликий для keepalive — звичайний, а не жодного', seen[1].size > 65_536 && seen[1].keepalive === false,
+     seen[1].size + ' байтів');
 }
 
 /* ---------- Друк ----------

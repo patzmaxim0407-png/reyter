@@ -48,11 +48,14 @@ export async function openBank({ port, site, token, violation }) {
     /** Журнали: що просив воркер і як приймав вебхуки. */
     calls: [],
     hooks: [],
+    /** Коли людина відкривала сторінку рахунку: { invoiceId, at }. */
+    opened: [],
     reset() {
       invoices.clear();
       bank.knobs = KNOBS();
       bank.calls = [];
       bank.hooks = [];
+      bank.opened = [];
     },
     url: `http://localhost:${port}`,
     pageOf: (id) => `http://localhost:${port}/${id}`,
@@ -302,6 +305,7 @@ button.main{background:#111;color:#fff}</style><p>Макет банку · ${esc
     }
     const v = bank.invoice(id);
     if (req.method !== 'POST') {
+      bank.opened.push({ invoiceId: id, at: Date.now() });
       await sleep(bank.knobs.pageDelay);
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page(v));
       return;
