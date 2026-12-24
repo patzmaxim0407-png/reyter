@@ -44,7 +44,7 @@ function Fit({ className, text, children }: { className: string; text: string; c
 }
 
 export default function GiftPreview({ amount, name }: { amount: string; name: string }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const { value } = giftNominal(amount);
   const clean = name.trim();
   const cur = t('gift.currency');
@@ -57,7 +57,7 @@ export default function GiftPreview({ amount, name }: { amount: string; name: st
         </Fit>
         <Fit className={'gift-art__sum' + (value ? '' : ' is-empty')} text={value + cur}>
           {value ? (
-            <GiftSumText text={'{sum} ' + cur} sum={fmt(value)} />
+            <GiftSumText text={lang === 'en' ? cur + ' {sum}' : '{sum} ' + cur} sum={fmt(value)} />
           ) : (
             <GiftSumText text={t('gift.from')} sum={fmt(GIFT_MIN)} />
           )}

@@ -57,6 +57,7 @@ node --experimental-strip-types --import ./tools/ts-resolve-register.mjs tools/a
 node --experimental-strip-types --import ./tools/ts-resolve-register.mjs tools/admin-check.ts
 node --experimental-strip-types --import ./tools/ts-resolve-register.mjs tools/stock-check.ts
 node --experimental-strip-types --import ./tools/ts-resolve-register.mjs tools/telegram-check.ts
+node --experimental-strip-types --import ./tools/ts-resolve-register.mjs tools/gift-page-check.ts
 ```
 
 `tools/telegram-check.ts` стежить, щоб посилання на Telegram-канал
@@ -132,6 +133,15 @@ Studio (звідти Java) й емулятор Firestore; чого бракує 
   окрема форма з перевіркою індексу та штату
 - підтвердження замовлення дзвінком або в месенджері
 - замовлення йде в базу, а звідти — в Telegram і листом покупцю
+
+**Подарунковий сертифікат** — `/gift` і `/en/gift`, банер на головній
+
+- суму людина вписує сама, живий перегляд показує її та імʼя
+- друкований (Нова Пошта) або електронний, собі або одразу тому,
+  кому дарують; іншій людині доставка входить у платіж завжди
+- правила форми — чисті функції в `lib/gift-form.ts`, їх стереже
+  `tools/gift-page-check.ts`; коди й залишки знає лише воркер
+- перевірка залишку за кодом і «Використати»
 
 **Кабінет**
 

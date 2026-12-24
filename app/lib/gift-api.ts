@@ -81,6 +81,9 @@ export interface GiftCreated {
   /** '' — вдалося або воркера не досягти. */
   reason: GiftCreateReason;
   error: string;
+  /** За цим номером уже платять. Новий номер брати не можна —
+   *  вийшла б друга оплата; далі чекає сторінка подяки. */
+  paidAlready?: boolean;
 }
 
 /** Рахунок на купівлю сертифіката. */
@@ -116,7 +119,8 @@ export async function giftCreate(workerUrl: string, input: GiftCreateInput): Pro
     fee: giftMoney(r.fee),
     shipping: giftMoney(r.shipping),
     reason: ok ? '' : oneOf<GiftCreateReason>(r.reason, CREATE_REASONS, ''),
-    error: ok ? '' : str(r.error) || SILENT
+    error: ok ? '' : str(r.error) || SILENT,
+    ...(!ok && r.paidAlready === true ? { paidAlready: true } : {})
   };
 }
 

@@ -1,10 +1,12 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useRouter } from 'next/navigation';
 import type { User } from 'firebase/auth';
 import AddressFields, { focusAddressField } from './AddressFields';
 import GiftPreview from './GiftPreview';
 import { useLang } from './LangProvider';
+import { useToast } from './Toasts';
 import * as cart from '@/lib/cart';
 import * as fb from '@/lib/firebase';
 import { fromForm, toForm, type AddressForm } from '@/lib/address';
@@ -183,6 +185,8 @@ function Pick<T extends string>({
 
 export default function GiftForm() {
   const { t, lang } = useLang();
+  const toast = useToast();
+  const router = useRouter();
   const [f, setForm] = useState<Form>(EMPTY_GIFT);
   const [ready, setReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -334,6 +338,20 @@ export default function GiftForm() {
     return 'fail';
   }
 
+  /** За цією купівлею вже заплатили або саме платять. Другого рахунку
+   *  не треба: /thanks сама дочекається грошей. Суму й імʼя стираємо,
+   *  щоб повернення на форму не стало другою такою ж купівлею. */
+  function paid(orderNum: string) {
+    num.current = '';
+    store(LAST, null);
+    store(DRAFT, { ...f, amount: '', toName: '' });
+    set({ amount: '', toName: '' });
+    setTried(false);
+    setLeft({});
+    toast(t('gift.already'));
+    router.push((lang === 'en' ? '/en' : '') + '/thanks?num=' + encodeURIComponent(orderNum));
+  }
+
   /** Усе, що після рахунку. Тут ніщо не має права спинити людину:
    *  воркер уже знає про купівлю. Але й кинути запити напризволяще
    *  не можна: перехід у банк обриває все, що ще в дорозі. */
@@ -395,11 +413,7 @@ export default function GiftForm() {
           leaving = true;
           return;
         }
-        if (how === 'paid') {
-          store(LAST, null);
-          setRefused({ field: '', text: t('gift.already') });
-          return;
-        }
+        if (how === 'paid') return paid(last.num);
         setRefused({ field: '', text: t('gift.fail') });
         return;
       }
@@ -411,6 +425,7 @@ export default function GiftForm() {
         ask = { ...ask, orderNum: num.current };
         bill = await giftCreate(url, { ...ask, meta });
       }
+      if (bill.paidAlready) return paid(ask.orderNum);
       if (!bill.ok) {
         if (bill.reason === 'num') num.current = '';
         refuse(bill);
