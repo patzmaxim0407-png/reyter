@@ -87,6 +87,18 @@ export default function CheckoutForm() {
 
   const [bad, setBad] = useState<{ field: string; text: string } | null>(null);
   const [sending, setSending] = useState(false);
+  /* Замовлення прийняте, відкривається банк: кошик уже порожній, але
+     «у кошику порожньо» — не те, що людина має зараз побачити. */
+  const [leaving, setLeaving] = useState(false);
+
+  // «назад» із банку може повернути саме цей кадр
+  useEffect(() => {
+    const back = (e: PageTransitionEvent) => {
+      if (e.persisted) setLeaving(false);
+    };
+    window.addEventListener('pageshow', back);
+    return () => window.removeEventListener('pageshow', back);
+  }, []);
 
   const nameRef = useRef<HTMLInputElement>(null);
   const phoneRef = useRef<HTMLInputElement>(null);
@@ -572,6 +584,13 @@ export default function CheckoutForm() {
       saved.unshift({ ...order, _id: id, trackKey: key } as never);
       cart.saveOrders(saved.slice(0, 50));
 
+      /* Кошик забуваємо одразу, а не після очікування нижче: закриють
+         вкладку тим часом — на оформленні чекатиме «оплатити», а не
+         повний кошик, з якого вийде друге замовлення. */
+      if (bill.ok && bill.pageUrl) setLeaving(true);
+      clear();
+      promoSaveCode('');
+
       if (code) sent.push(fb.promoConsume(code, order.customer.email || user?.email || ''));
       sent.push(orderPlaced(settings, order, 'uk', t));
 
@@ -583,9 +602,6 @@ export default function CheckoutForm() {
       if (bill.ok && bill.pageUrl) {
         await Promise.race([settled, new Promise((done) => setTimeout(done, 1500))]);
       }
-
-      clear();
-      promoSaveCode('');
 
       /* Рахунок виставлено — ведемо покупця платити. Замовлення
          вже в базі: якщо він передумає просто на сторінці банку,
@@ -687,6 +703,8 @@ export default function CheckoutForm() {
       })),
     [lines, c]
   );
+
+  if (leaving) return <p className="empty-state" role="status">{t('cart.sending')}</p>;
 
   if (!lines.length) {
     /* Кошик порожній не завжди означає «нічого не купував».
