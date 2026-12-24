@@ -72,7 +72,8 @@ function laterSum(s) {
 }
 const quoted = (comment) => '💬 Коментар покупця: «' + flat(comment, 500) + '»';
 
-function letterHTML(d) {
+/* say — наше слово про сертифікат. Окремо від d, бо d диктує браузер. */
+function letterHTML(d, say) {
   const en = d.lang === 'en';
 
   const T = en ? {
@@ -83,9 +84,12 @@ function letterHTML(d) {
     next: 'Our manager will contact you shortly to confirm the order. You can track its status in your account.',
     confirm: 'We will contact you via',
     later: (sum) => 'Delivery (≈' + sum + ') is paid at the branch on pickup',
-    gift: 'Gift card', due: 'To pay', left: 'Left on the gift card',
+    gift: 'Gift card', due: 'To pay', dueCard: 'To pay online by card', left: 'Left on the gift card',
     giftGot: 'We have received your gift card order — thank you 💙',
     giftNext: 'As soon as the payment goes through, we will prepare the gift card and our manager will send it.',
+    giftPaid: 'Payment received. Our manager will send the gift card.',
+    buyCheck: 'Our manager will confirm the amount and the recipient’s details.',
+    giftCheck: 'We are checking the gift card. The final amount will be in your account.',
     giftNominal: 'Amount', giftName: 'Made out to', giftTo: 'Where to',
     track: 'Track my order', slogan: 'Character is REYTER!'
   } : {
@@ -96,9 +100,12 @@ function letterHTML(d) {
     next: 'Найближчим часом менеджер звʼяжеться з вами для підтвердження. Статус замовлення можна відстежувати у своєму кабінеті.',
     confirm: 'Звʼяжемось із вами через',
     later: (sum) => 'Доставку (≈' + sum + ') оплатите у відділенні при отриманні',
-    gift: 'Сертифікат', due: 'До сплати', left: 'На сертифікаті лишиться',
+    gift: 'Сертифікат', due: 'До сплати', dueCard: 'Доплата карткою онлайн', left: 'На сертифікаті лишиться',
     giftGot: 'Ми отримали ваше замовлення на подарунковий сертифікат — дякуємо 💙',
     giftNext: 'Щойно оплата пройде, ми оформимо сертифікат, і менеджер його надішле.',
+    giftPaid: 'Оплату отримано, менеджер надішле сертифікат.',
+    buyCheck: 'Суму й дані отримувача підтвердить менеджер.',
+    giftCheck: 'Сертифікат перевіряємо, остаточна сума буде в кабінеті.',
     giftNominal: 'Номінал', giftName: 'На імʼя', giftTo: 'Куди',
     track: 'Відстежити замовлення', slogan: 'Характер — це REYTER!'
   };
@@ -157,26 +164,32 @@ function letterHTML(d) {
           : '') +
         (d.shipping ? sumRow(T.shippingCost, esc(clip(d.shipping, 30))) : '')
       : '') +
-    '<tr>' +
+    (buy && !d.total ? '' : '<tr>' +
       '<td style="padding:12px 0 0;' + (hasBreakdown ? 'border-top:1px solid #eeeeee;' : '') +
         'font-size:16px;font-weight:800;color:' + INK + '">' + T.total + '</td>' +
       '<td style="padding:12px 0 0;' + (hasBreakdown ? 'border-top:1px solid #eeeeee;' : '') +
         'font-size:18px;font-weight:800;text-align:right;white-space:nowrap;color:' + INK + '">' +
         esc(clip(d.total, 40)) + '</td>' +
-    '</tr>' +
+    '</tr>') +
     (gift
       ? sumRow(T.gift, '−' + esc(clip(gift.off, 30))) +
-        sumRow('<strong>' + T.due + '</strong>', '<strong>' + esc(clip(gift.due, 30)) + '</strong>') +
+        // «до сплати» поруч із «доставку оплатите у відділенні» читалось як «там і заплачу»
+        sumRow('<strong>' + (/[1-9]/.test(gift.due) ? T.dueCard : T.due) + '</strong>', '<strong>' + esc(clip(gift.due, 30)) + '</strong>') +
         (gift.left ? sumRow(T.left, esc(clip(gift.left, 30))) : '')
       : '');
 
   const giftBox = (label, value) =>
     value ? '<strong>' + label + ':</strong> ' + esc(clip(value, 300)) + '<br>' : '';
 
+  /* Довга пошта отримувача — одне слово без пробілів, і лист
+     розсунувся б за край телефона. */
+  const wrap = buy ? ';overflow-wrap:anywhere;word-break:break-word' : '';
+
   return (
-    '<div style="margin:0;padding:24px 12px;background:#fcf8f0;font-family:Helvetica,Arial,sans-serif">' +
+    '<div style="margin:0;padding:24px 12px;background:#fcf8f0;font-family:Helvetica,Arial,sans-serif' + wrap + '">' +
       '<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" ' +
-        'style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:18px;overflow:hidden">' +
+        'style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:18px;overflow:hidden' +
+          (buy ? ';table-layout:fixed' : '') + '">' +
 
         '<tr><td style="background:' + BLUE + ';padding:30px 24px;text-align:center">' +
           '<img src="' + LOGO + '" alt="REYTER" width="190" ' +
@@ -203,12 +216,15 @@ function letterHTML(d) {
           (later
             ? '<p style="margin:12px 0 0;font-size:14px;line-height:1.6;color:#6e6a5e">' + esc(T.later(uah(later, d.lang))) + '</p>'
             : '') +
+          (T[say]
+            ? '<p style="margin:12px 0 0;font-size:14px;line-height:1.6;color:#6e6a5e">' + T[say] + '</p>'
+            : '') +
           (d.note
             ? '<p style="margin:12px 0 0;font-size:14px;line-height:1.6;color:#6e6a5e">' + esc(clip(d.note, 200)) + '</p>'
             : '') +
         '</td></tr>' +
 
-        (buy
+        (buy && buy.nominal
           ? '<tr><td style="padding:18px 26px 0">' +
               '<div style="background:#fcf8f0;border-radius:12px;padding:14px 16px;font-size:14px;color:#171b26">' +
                 giftBox(T.giftNominal, buy.nominal) + giftBox(T.giftName, buy.toName) + giftBox(T.giftTo, buy.toBuyer || buy.to) +
@@ -229,7 +245,7 @@ function letterHTML(d) {
           : '') +
 
         '<tr><td style="padding:20px 26px 6px">' +
-          '<p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#6e6a5e">' + (buy ? T.giftNext : T.next) + '</p>' +
+          '<p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#6e6a5e">' + (!buy ? T.next : buy.paid ? T.giftPaid : T.giftNext) + '</p>' +
           '<a href="' + siteUrl + '" style="display:inline-block;background:' + BLUE + ';color:#ffffff;' +
             'text-decoration:none;font-size:15px;font-weight:700;padding:13px 26px;border-radius:999px">' +
             T.track + '</a>' +
@@ -486,11 +502,13 @@ function tgChats(env) {
 }
 
 /* Купівля сертифіката. Власник робить за цим повідомленням макет,
-   тож номінал, імʼя й адреса стоять окремими рядками. */
-function giftOrderText(d, warn) {
+   тож номінал, імʼя й адреса стоять окремими рядками. unpaid — реєстр
+   ще чекає на гроші; після оплати це «не оплачено» збрехало б. */
+function giftOrderText(d, warn, unpaid) {
   const b = d.giftBuy;
   const online = b.kind === 'online';
-  const L = [...(warn ? [warn] : []), '🎁 НОВИЙ СЕРТИФІКАТ №' + flat(d.orderNum, 40), '⏳ Не оплачено — код зʼявиться після оплати', ''];
+  const L = [...(warn ? [warn] : []), '🎁 НОВИЙ СЕРТИФІКАТ №' + flat(d.orderNum, 40),
+    ...(unpaid ? ['⏳ Не оплачено — код зʼявиться після оплати'] : []), ''];
 
   if (d.name) L.push('👤 ' + flat(d.name, 80));
   if (d.phone) L.push('📞 ' + flat(d.phone, 40));
@@ -514,8 +532,9 @@ function shopWords(d) {
   };
 }
 
-function orderText(d, warn) {
-  if (d.giftBuy && typeof d.giftBuy === 'object') return giftOrderText(d, warn);
+/* wait — що сказати під сумами: із сертифіката ще не списано. */
+function orderText(d, { warn = '', wait = '', unpaid = true } = {}) {
+  if (d.giftBuy && typeof d.giftBuy === 'object') return giftOrderText(d, warn, unpaid);
   const L = warn ? [warn] : [];
 
   L.push('🛍 НОВЕ ЗАМОВЛЕННЯ №' + flat(d.orderNum, 40));
@@ -551,6 +570,7 @@ function orderText(d, warn) {
       (d.gift.left ? ' · лишилось ' + flat(d.gift.left, 30) : ''));
     L.push('💰 До сплати: ' + flat(d.gift.due, 30));
   }
+  if (wait) L.push(wait);
   // сума не збігається з рахунком — менеджер має це побачити тут-таки
   if (d.note) L.push('⚠️ ' + flat(d.note, 200));
 
@@ -722,7 +742,7 @@ function payHTML(d) {
         <p style="margin:0 0 10px;font-size:16px">${T.hi}, <b>${esc(clip(d.name, 60))}</b>!</p>
         <p style="margin:0 0 16px;color:#5b6270">${T.text}</p>
         <p style="margin:0 0 4px;color:#5b6270;font-size:13px">№ ${esc(clip(d.num, 40))}</p>
-        <p style="margin:0 0 20px;font-size:20px"><b>${T.sum}: ${esc(String(d.total))} ${en ? 'UAH' : 'грн'}</b></p>
+        <p style="margin:0 0 20px;font-size:20px"><b>${T.sum}: ${grouped(d.total)}&nbsp;${en ? 'UAH' : 'грн'}</b></p>
         <table cellpadding="0" cellspacing="0"><tr><td style="background:${BLUE};border-radius:999px">
           <a href="${esc(d.url)}" style="display:inline-block;padding:14px 34px;color:#fff;font-size:16px;font-weight:bold;text-decoration:none">${T.pay}</a>
         </td></tr></table>
@@ -1692,7 +1712,7 @@ async function moneyNews(env, ctx, w, credit) {
      зʼявиться, коли банк підтвердить, а досі це не звірено. */
   const sure = !!bank && !(buy && gift.unsure);
   const waits = buy && (gift.unsure || gift.down);
-  const uah = (kop) => clip(String(Math.round((Number(kop) || 0) / 100)), 12);
+  const hrn = (kop) => uah((Number(kop) || 0) / 100);
   /* Незвірене мусить бути видно з ПЕРШОГО рядка: на телефоні
      читають лише його. А «банк мовчить» можна й підлаштувати —
      загнати нас зайвими запитами в 429 і підсунути чужий лист. */
@@ -1710,7 +1730,7 @@ async function moneyNews(env, ctx, w, credit) {
   if (w.status === 'success') {
     if (!gone) {
       if (!settled) {
-        jobs.push(tellOnce(env, key('success'), title('💳 ОПЛАЧЕНО', 'оплата') + uah(inv.amount) + ' грн' + tail));
+        jobs.push(tellOnce(env, key('success'), title('💳 ОПЛАЧЕНО', 'оплата') + hrn(inv.amount) + tail));
       }
       if (sure || !buy) jobs.push(sendMetaPurchase(env, inv));
     }
@@ -1725,8 +1745,8 @@ async function moneyNews(env, ctx, w, credit) {
       env,
       // часткових повернень буває кілька, і про кожне треба знати
       key('reversed:' + back),
-      title('↩️ ПОВЕРНЕНО', 'повернення') + uah(back) + ' грн' +
-        (back < amount ? ' із ' + uah(amount) + ', лишилось ' + uah(amount - back) + ' грн' : '') +
+      title('↩️ ПОВЕРНЕНО', 'повернення') + hrn(back) +
+        (back < amount ? ' із ' + grouped(amount / 100) + ', лишилось ' + hrn(amount - back) : '') +
         tail
     );
     // цей лист сказав і про блокування — окремої новини вже не треба
@@ -2216,9 +2236,11 @@ function giftAdmin(env, d) {
   return !!env.ADMIN_KEY && d.key === env.ADMIN_KEY;
 }
 
+/* Пробіли нерозривні: на телефоні «−1» лишалось у рядку, а
+   «000 грн» їхало в наступний. Двійник — uah у gifts.js. */
+const grouped = (n) => String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+$)/g, '\u00a0');
 function uah(n, lang) {
-  const s = String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+$)/g, ' ');
-  return lang === 'en' ? 'UAH ' + s : s + ' грн';
+  return lang === 'en' ? 'UAH\u00a0' + grouped(n) : grouped(n) + '\u00a0грн';
 }
 
 /** Операція реєстру. Не кидає ніколи: down — «не відповів», і що з
@@ -2649,7 +2671,10 @@ function giftNewsText(n) {
     return '🎁 СПЛАЧЕНО СЕРТИФІКАТОМ ' + uah(n.off) + '\nЗамовлення №' + num +
       '\nСертифікат ' + n.code + ' · на балансі лишилось ' + uah(n.left);
   }
-  if (n.event === 'plain') return paid + over; // заплатили без сертифіката
+  if (n.event === 'plain') {
+    // сума більша, ніж чекали, — і без пояснення її повернули б як зайву
+    return paid + '\nℹ️ Заплатили повну ціну карткою, із сертифіката ' + n.code + ' нічого не списано' + over;
+  }
   if (n.event === 'limbo') {
     return '🚨 ПОВЕРНЕННЯ ' + uah(n.amount) + ': банк не відповів, чи воно пройшло\nЗамовлення №' + num +
       '\nСертифікат ' + c.code + (shut ? ' закрито' : '') + '. Перевірте гроші в кабінеті банку й вирішіть, що з ним робити';
@@ -2674,10 +2699,16 @@ function giftNewsText(n) {
       (shut ? '\n⚠️ Цей сертифікат заблоковано — перевірте, перш ніж надсилати' : '');
   }
   if (n.event === 'short') {
-    return paid + '\n⚠️ Це менше за доплату (' + uah(n.due) + ') — замовлення із сертифікатом ' + n.code + ' сплачено не повністю';
+    return paid + '\n⚠️ Це менше за доплату (' + uah(n.due) + ') — замовлення із сертифікатом ' + n.code + ' сплачено не повністю' +
+      (n.state === 'held' ? '\nℹ️ Із сертифіката досі не списано ' + uah(n.off) + ': спишеться, коли прийде решта доплати'
+        : n.state === 'back' ? '\nℹ️ Із сертифіката нічого не списано: відкладені ' + uah(n.off) + ' вже вернулись на нього' : '');
   }
   if (n.event === 'extra') {
     return paid + (n.due > 0 ? '\n⚠️ Доплату за цим замовленням уже отримано' : '\n⚠️ Доплати тут не чекали: сертифікат закрив усе') + over;
+  }
+  if (n.returned > 0) {
+    return '🚨 ' + paid + '\nЗамовлення скасовано, гроші повернуто на сертифікат ' + n.code + '. Поверніть ' + uah(n.came) +
+      ' на картку або звʼяжіться з покупцем';
   }
   return '🚨 ' + paid + '\nЦе доплата до сертифіката ' + n.code + ', але ' + uah(n.off || n.due) +
     ' за цим замовленням уже не списані: на балансі ' + uah(n.left) +
@@ -2731,9 +2762,10 @@ function giftShow(book, buy, d) {
          можна: людина щойно оформила купівлю. */
       return {
         d, warn: bad, mail: true,
+        say: 'buyCheck',
         letter: {
-          lang: d.lang, name: d.name, orderNum: d.orderNum, total: '—',
-          items: [{ name: en ? 'Gift card' : 'Подарунковий сертифікат', qty: 1, sum: '—' }], giftBuy: {}
+          lang: d.lang, name: d.name, orderNum: d.orderNum, total: '',
+          items: [{ name: en ? 'Gift card' : 'Подарунковий сертифікат', qty: 1, sum: '' }], giftBuy: {}
         }
       };
     }
@@ -2749,14 +2781,16 @@ function giftShow(book, buy, d) {
     const got = i.receiver && i.receiver.name + ', ' + i.receiver.phone;
     return {
       warn: c.state === 'waiting' ? '' : c.state === 'active' ? 'ℹ️ Уже оплачено' : bad,
-      mail: true,
+      unpaid: c.state === 'waiting',
+      // гроші повернуто, купівлю закрито — дякувати й обіцяти нема чого
+      mail: c.state !== 'blocked', why: 'Купівлю сертифіката закрито',
       d: {
         ...d, name: i.buyer.name, phone: i.buyer.phone, to: i.buyer.email, comment: i.comment, note: '',
         items: bill.lines.map((l) => ({ name: l.name, qty: 1, sum: uah(l.price, d.lang) })),
         total: uah(bill.total, d.lang), subtotal: uah(bill.goods, d.lang), discount: '', promoCode: '',
         shipping: c.shipping ? uah(c.shipping, d.lang) : '', gift: null,
         giftBuy: {
-          nominal: uah(c.nominal, d.lang), kind: c.kind, toName: c.toName,
+          paid: c.state === 'active', nominal: uah(c.nominal, d.lang), kind: c.kind, toName: c.toName,
           toBuyer: hers && d.giftBuy ? clip(d.giftBuy.toBuyer, 300) : '',
           to: c.kind === 'print'
             ? [i.delivery, got && (en ? 'Recipient: ' : 'Отримувач: ') + got].filter(Boolean).join(' · ')
@@ -2775,7 +2809,7 @@ function giftShow(book, buy, d) {
      просили списання. Без телефону — теж ні: сайт шле його завжди. */
   const fits = !!s && s.state !== 'back' && Number(digits(d.gift.off)) === off && Number(digits(d.gift.due)) === s.due &&
     Number(digits(d.total)) === off + s.due && !!tail && (!s.tail || s.tail === tail);
-  if (!fits) return { d: { ...d, gift: null }, warn: bad, mail: true };
+  if (!fits) return { d: { ...d, gift: null }, warn: bad, mail: true, say: book.down ? 'giftCheck' : '' };
   return {
     d: {
       ...d,
@@ -2784,6 +2818,7 @@ function giftShow(book, buy, d) {
     /* Гроші ще лише відкладено. Списання прийде окремою новиною, а
        без неї річ відправляти рано. */
     warn: s.state === 'held' && s.due === 0 ? 'ℹ️ Із сертифіката ще не списано — чекайте «СПЛАЧЕНО СЕРТИФІКАТОМ»' : '',
+    wait: s.state === 'held' && s.due > 0 ? 'ℹ️ Із сертифіката ще не списано: спишеться разом із доплатою, коли прийде «ОПЛАЧЕНО»' : '',
     mail: true
   };
 }
@@ -4352,15 +4387,15 @@ export default {
             ? sendMail(
                 env, to,
                 (d.lang === 'en' ? 'Order No. ' : 'Замовлення №') + clip(d.orderNum, 40) + ' — REYTER',
-                letterHTML(letter),
+                letterHTML(letter, truth.say),
                 env.MAIL_BCC
               )
             : Promise.resolve({ ok: false, error: 'Некоректний email отримувача' }))
-        : Promise.resolve({ ok: false, skipped: true, error: truth.mail ? 'Покупець не вказав email' : 'Такої купівлі немає в реєстрі' }),
+        : Promise.resolve({ ok: false, skipped: true, error: truth.mail ? 'Покупець не вказав email' : truth.why || 'Такої купівлі немає в реєстрі' }),
       // silent — перевірка листа з адмінки: у Telegram не шумимо
       d.silent === true
         ? Promise.resolve({ ok: false, sent: 0, total: 0, skipped: true, error: '' })
-        : tgSend(env, orderText(shopWords(truth.shop), truth.warn))
+        : tgSend(env, orderText(shopWords(truth.shop), truth))
     ]);
 
     // ok = хоч один канал спрацював; сайт розбирає деталі й за

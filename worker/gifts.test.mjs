@@ -185,7 +185,7 @@ check('повернення за купівлю', () => {
   t.run('hold', { orderNum: 'R-1', code, want: 300, shipping: 1 });
   r = bank(t, num, 1180, 200);
   assert.equal(evs(r), 'blocked');
-  assert.match(r.cert.note, /300 грн/);
+  assert.equal(r.cert.note, 'Повернуто 200 із 1\u00a0180\u00a0грн, цього досить, щоб закрити сертифікат, а 300\u00a0грн із нього вже використано. Має діяти далі — розблокуйте; ні — поверніть решту');
   assert.equal(bank(t, num, 1180, 200).changed, false);
   assert.equal(t.run('hold', { orderNum: 'R-2', code, want: 1, shipping: 0 }).reason, 'blocked');
   assert.equal(t.run('look', { code }).reason, 'blocked');
@@ -488,7 +488,7 @@ check('повернення й списання руками', () => {
   // відповідь загубилась, і менеджер натиснув ще раз — на екрані досі 0
   const twice = t.run('back', { orderNum: 'R-1', amount: 400, returned: 0 });
   assert.deepEqual([twice.reason, t.run('look', { code }).left], ['stale', 400]);
-  assert.match(twice.error, /уже повернуто 400 грн/);
+  assert.match(twice.error, /уже повернуто 400\sгрн/);
   const r = t.run('back', { orderNum: 'R-1' });
   assert.deepEqual([r.cert.left, r.spend.state, r.spend.returned], [1000, 'back', 1000]);
   assert.equal(t.run('back', { orderNum: 'R-1' }).changed, false);

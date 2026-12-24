@@ -51,6 +51,9 @@ const bank = { inv: new Map(), n: 0, down: {}, onRemove: null, onCancel: null, o
 const tg = { sent: [], down: false };
 const mails = [];
 const meta = [];
+/* Суми пишемо з нерозривними пробілами (на те окремий тест), а
+   порівнюємо зі звичайними: інакше очікування не прочитати. */
+const soft = (s) => String(s || '').replace(/\u00a0|&nbsp;/g, ' ');
 const json = (b, status = 200) => new Res(JSON.stringify(b), { status, headers: { 'Content-Type': 'application/json' } });
 const bad = (errText) => json({ errCode: 'BAD_REQUEST', errText }, 400);
 
@@ -152,7 +155,7 @@ async function world(req) {
     const doc = DOCS[decodeURIComponent(u.pathname.split('/documents/')[1])];
     return doc ? json(fs(doc).mapValue) : json({}, 404);
   }
-  if (u.host === 'api.resend.com') { mails.push(body); return json({ id: 'm1' }); }
+  if (u.host === 'api.resend.com') { mails.push({ ...body, html: soft(body.html), raw: body.html }); return json({ id: 'm1' }); }
   if (u.host === 'graph.facebook.com') { meta.push(body.data[0]); return json({ events_received: 1 }); }
   throw new Error('зайвий запит назовні: ' + req.url);
 }
@@ -245,7 +248,7 @@ async function ledger(op, data = {}) {
 async function news() {
   let was = -1;
   while (was !== tg.sent.length) { was = tg.sent.length; await new Promise((r) => setTimeout(r, 120)); }
-  return tg.sent.splice(0).map((m) => m.text);
+  return tg.sent.splice(0).map((m) => soft(m.text));
 }
 
 let seq = 10000;
@@ -452,7 +455,7 @@ test('повернення купівлі: доставка — живий, ус
   assert.equal((await admin('pay-refund', { invoiceId: c.invoiceId })).ok, true);
   let { cert } = await ledger('order', { orderNum: c.orderNum });
   assert.equal(cert.state, 'blocked');
-  assert.match(cert.note, /700 грн/);
+  assert.match(cert.note, /700\sгрн/);
   await news();
   await hook(c.invoiceId, { status: 'reversed' });
   assert.match((await news())[0], /ПОВЕРНЕНО[\s\S]*заблоковано[\s\S]*700 грн/);
@@ -737,7 +740,7 @@ test('те саме замовлення без сертифіката: брон
   pay(f.invoiceId);
   await hook(f.invoiceId);
   assert.equal(await leftOf(c.code), 1000);
-  assert.match((await news())[0], /^💳 ОПЛАЧЕНО 1 700 грн\nЗамовлення №\S+\nРахунок \S+$/);
+  assert.match((await news())[0], /^💳 ОПЛАЧЕНО 1 700 грн\nЗамовлення №\S+\nРахунок \S+\nℹ️ Заплатили повну ціну карткою, із сертифіката RG-\S+ нічого не списано$/);
 });
 
 test('чужий номер замовлення', async () => {
@@ -845,7 +848,7 @@ test('банк мовчить: 500, одна позначка без коду, �
     assert.equal(await hook(r.invoiceId), 500);
     const m = await news();
     assert.equal(m.length, 1, m.join('\n---\n'));
-    assert.match(m[0], /^⚠️ НЕ ЗВІРЕНО З БАНКОМ: оплата 1180 грн\n/);
+    assert.match(m[0], /^⚠️ НЕ ЗВІРЕНО З БАНКОМ: оплата 1 180 грн\n/);
     assert.match(m[0], /коду ще немає/);
     assert.ok(!m[0].includes('RG-'));
     assert.equal(meta.length, 0, 'покупки ще немає');
@@ -904,7 +907,7 @@ test('номер у листі не той, що в банку, — нікому
   pay(other.invoiceId);
   assert.equal(await hook(other.invoiceId, { reference: orderNum }), 200);
   assert.equal((await ledger('order', { orderNum })).cert.got, 0);
-  assert.deepEqual(await news(), [`💳 ОПЛАЧЕНО 1700 грн\nЗамовлення №${o}\nРахунок ${other.invoiceId}`]);
+  assert.deepEqual(await news(), [`💳 ОПЛАЧЕНО 1 700 грн\nЗамовлення №${o}\nРахунок ${other.invoiceId}`]);
 });
 
 test('доплата, а банк мовчить: 200 і позначка; отямився — списано', async () => {
@@ -938,14 +941,14 @@ test('часткове повернення: названо повернене, 
   refund(c.invoiceId, 80);
   for (let i = 0; i < 2; i++) assert.equal(await hook(c.invoiceId, { status: 'reversed' }), 200);
   assert.deepEqual(await news(), [
-    `↩️ ПОВЕРНЕНО 80 грн із 1180, лишилось 1100 грн\nЗамовлення №${c.orderNum}\nРахунок ${c.invoiceId}` +
+    `↩️ ПОВЕРНЕНО 80 грн із 1 180, лишилось 1 100 грн\nЗамовлення №${c.orderNum}\nРахунок ${c.invoiceId}` +
     `\n🎁 Сертифікат ${c.code}: діє далі, на балансі 1 000 грн`
   ]);
   refund(c.invoiceId, 1100);
   for (let i = 0; i < 2; i++) assert.equal(await hook(c.invoiceId), 200);
   const m = await news();
   assert.equal(m.length, 1, m.join('\n---\n'));
-  assert.match(m[0], /^↩️ ПОВЕРНЕНО 1180 грн\n[\s\S]*заблоковано/);
+  assert.match(m[0], /^↩️ ПОВЕРНЕНО 1 180 грн\n[\s\S]*заблоковано/);
 
   // доплата: про списане із сертифіката нагадуємо
   const e = await born();
@@ -964,11 +967,11 @@ test('повернення, а банк мовчить: 500, і повтор б�
   refund(c.invoiceId, 1180);
   bank.down['/invoice/status'] = true;
   assert.equal(await hook(c.invoiceId), 500);
-  assert.match((await news())[0], /^⚠️ НЕ ЗВІРЕНО З БАНКОМ: повернення 1180 грн[\s\S]*ще не заблоковано/);
+  assert.match((await news())[0], /^⚠️ НЕ ЗВІРЕНО З БАНКОМ: повернення 1 180 грн[\s\S]*ще не заблоковано/);
   assert.equal((await ledger('order', { orderNum: c.orderNum })).cert.state, 'active');
   bank.down = {};
   assert.equal(await hook(c.invoiceId), 200);
-  assert.match((await news())[0], /^↩️ ПОВЕРНЕНО 1180 грн[\s\S]*: заблоковано/);
+  assert.match((await news())[0], /^↩️ ПОВЕРНЕНО 1 180 грн[\s\S]*: заблоковано/);
 });
 
 test('звичайне замовлення при живому реєстрі: ті самі слова, що й без нього', async () => {
@@ -1198,7 +1201,7 @@ test('лист і Telegram про замовлення: сертифікат п�
   const [good] = await news();
   assert.match(good, /^🛍 НОВЕ ЗАМОВЛЕННЯ/);
   assert.ok(good.includes(`🎁 Сертифікат ${c.code}: −1 000 грн\n💰 До сплати: 290 грн`), good);
-  assert.match(mails[0].html, /Сертифікат[\s\S]*−1 000 грн[\s\S]*До сплати[\s\S]*290 грн/);
+  assert.match(mails[0].html, /Сертифікат[\s\S]*−1 000 грн[\s\S]*Доплата карткою онлайн[\s\S]*290 грн/);
   assert.ok(!mails[0].html.includes('лишиться') && !mails[0].html.includes('RG-'), 'коду в листі немає');
 
   // вигаданий код, інша доплата, чужий телефон, більша сума
@@ -1952,6 +1955,196 @@ test('керівні знаки й половини емодзі: повідом
   assert.ok(m.isWellFormed(), 'Telegram відхилив би');
   assert.ok(!/[\u0085\u001e\u202e]/.test(m));
   assert.equal(m.split('\n').filter((l) => /^Номінал|^💳/.test(l)).length, 2, m);
+});
+
+/* ---------- Що бачать магазин і покупець ---------- */
+
+const say = (orderNum, over = {}) => ask('order', {
+  orderNum, to: BUYER.email, name: 'Тарас', phone: BUYER.phone, items: [{ name: 'Лофери', qty: 1, sum: '1 500 грн' }],
+  total: '1 500 грн', delivery: 'Київ', lang: 'uk', ...over
+});
+
+test('відкладене з доплатою: магазин знає, що із сертифіката ще не списано', async () => {
+  const c = await born();
+  const o = num('R');
+  const r = await order(o, [T(1000), T(500)], c.code);
+  await say(o, { gift: { code: c.code, off: '1 000 грн', due: '500 грн' } });
+  const [m] = await news();
+  assert.match(m, /^🛍[\s\S]*💰 До сплати: 500 грн\nℹ️ Із сертифіката ще не списано: спишеться разом із доплатою, коли прийде «ОПЛАЧЕНО»/);
+  assert.ok(!m.includes('⚠️'));
+  // прийшло менше, ніж чекали
+  Object.assign(bank.inv.get(r.invoiceId), { status: 'success', amount: 30000 });
+  await hook(r.invoiceId);
+  const [short] = await news();
+  assert.match(short, /сплачено не повністю\nℹ️ Із сертифіката досі не списано 1 000 грн/);
+  // решта дійшла — списано, і вдруге про «ще не» ні слова
+  bank.inv.set('rest', { invoiceId: 'rest', status: 'success', amount: 20000, reference: o, cancelList: [] });
+  await hook('rest');
+  const [end] = await news();
+  assert.match(end, /🎁 Сертифікат RG-\S+: −1 000 грн/);
+  await say(o, { gift: { code: c.code, off: '1 000 грн', due: '500 грн' } });
+  assert.ok(!(await news())[0].includes('не списано'));
+});
+
+test('повна ціна карткою замість сертифіката: чому більше, ніж чекали', async () => {
+  const c = await born();
+  const o = num('R');
+  const a = await order(o, [T(1000), T(500)], c.code);
+  const b = await order(o, [T(1000), T(500)], '', { previousInvoiceId: a.invoiceId });
+  assert.deepEqual([b.ok, b.amount], [true, 1500], b.error);
+  pay(b.invoiceId);
+  await hook(b.invoiceId);
+  const [m] = await news();
+  assert.ok(m.startsWith('💳 ОПЛАЧЕНО 1 500 грн\n') && m.endsWith('\nℹ️ Заплатили повну ціну карткою, із сертифіката ' + c.code + ' нічого не списано'), m);
+});
+
+test('старий рахунок скасованого замовлення: гроші вже на сертифікаті', async () => {
+  const c = await born();
+  const o = num('R');
+  await covered(o, [T(500)], c.code);
+  await admin('gift-set', { op: 'back', orderNum: o });
+  await news();
+  bank.inv.set('late', { invoiceId: 'late', status: 'success', amount: 50000, reference: o, cancelList: [] });
+  await hook('late');
+  const [m] = await news();
+  assert.match(m, /^🚨 💳 ОПЛАЧЕНО 500 грн[\s\S]*Замовлення скасовано, гроші повернуто на сертифікат RG-\S+\. Поверніть 500 грн на картку або звʼяжіться з покупцем$/);
+  assert.ok(!/ 0 грн/.test(m));
+});
+
+test('лист: доплату платять карткою онлайн, а не у відділенні', async () => {
+  const c = await born(2000);
+  const o = num('R');
+  await order(o, [T(1000), T(1000), T(500)], c.code);
+  const g = { gift: { code: c.code, off: '2000', due: '500' }, total: '2 500 грн', shipLater: '≈94 грн' };
+  mails.length = 0;
+  await say(o, g);
+  await say(o, { ...g, lang: 'en' });
+  assert.match(mails[0].html, /<strong>Доплата карткою онлайн<\/strong>[\s\S]*500 грн/);
+  assert.ok(!mails[0].html.includes('До сплати'));
+  assert.match(mails[1].html, /<strong>To pay online by card<\/strong>[\s\S]*UAH 500/);
+  const f = num('R');
+  const d = await born();
+  await covered(f, [T(1000)], d.code);
+  await say(f, { gift: { code: d.code, off: '1000', due: '0' }, total: '1 000 грн' });
+  assert.match(mails[2].html, /<strong>До сплати<\/strong>[\s\S]*>0 грн/);
+  await news();
+});
+
+test('повернули частину грошей за купівлю: скільки й що робити', async () => {
+  const c = await born();
+  refund(c.invoiceId, 500);
+  await hook(c.invoiceId, { status: 'reversed' });
+  const m = (await news()).join('\n---\n');
+  const note = 'Повернуто 500 із 1 180 грн, цього досить, щоб закрити сертифікат. Має діяти далі — розблокуйте; ні — поверніть решту';
+  assert.ok(m.includes('ПОВЕРНЕНО 500 грн із 1 180, лишилось 680 грн') && m.includes(note), m);
+  assert.ok(!m.includes('Кошти за сертифікат повернуто'), m);
+  assert.equal(soft((await ledger('order', { orderNum: c.orderNum })).cert.note), note);
+});
+
+test('реєстр мовчить: лист без рисок і порожніх смуг, але зі словом про сертифікат', async () => {
+  const g = num('G');
+  await ask('gift-create', { ...BUY, orderNum: g });
+  mails.length = 0;
+  await ledger('__fail', { n: 99 });
+  for (const lang of ['uk', 'en']) await say(g, { lang, giftBuy: {} });
+  for (const lang of ['uk', 'en']) await say(num('R'), { lang, gift: { code: 'x', off: '1000', due: '500' } });
+  await ledger('__fail', { n: 0 });
+  const [a, b, c, d] = mails.map((x) => x.html);
+  for (const x of [a, b]) {
+    assert.ok(!x.includes('—<') && !/>(Разом|Total)</.test(x), 'рисок і порожнього «Разом» немає');
+    assert.ok(!/<div[^>]*><\/div>/.test(x), 'порожньої смуги немає');
+  }
+  assert.ok(a.includes('Суму й дані отримувача підтвердить менеджер'));
+  assert.ok(b.includes('Our manager will confirm the amount'));
+  assert.ok(c.includes('Сертифікат перевіряємо, остаточна сума буде в кабінеті'));
+  assert.ok(d.includes('We are checking the gift card'));
+  await news();
+  // звичайному замовленню цих слів не підкинути
+  mails.length = 0;
+  await say('R-261224-771', { say: 'giftCheck' });
+  assert.ok(!mails[0].html.includes('перевіряємо'));
+  await news();
+});
+
+test('лист про купівлю запізнився за оплатою', async () => {
+  const c = await born();
+  mails.length = 0;
+  await say(c.orderNum, { giftBuy: {} });
+  const [m] = await news();
+  assert.ok(m.startsWith('ℹ️ Уже оплачено\n') && !m.includes('Не оплачено'), m);
+  assert.ok(mails[0].html.includes('Оплату отримано, менеджер надішле сертифікат') && !mails[0].html.includes('Щойно оплата'));
+  await say(c.orderNum, { giftBuy: {}, lang: 'en' });
+  assert.ok(mails[1].html.includes('Payment received. Our manager will send the gift card'));
+  await admin('pay-refund', { invoiceId: c.invoiceId, orderNum: c.orderNum });
+  await news();
+  const r = await say(c.orderNum, { giftBuy: {} });
+  assert.deepEqual([mails.length, r.email.skipped, r.email.error], [2, true, 'Купівлю сертифіката закрито']);
+  assert.ok(!(await news())[0].includes('Не оплачено'));
+  // а доки не оплачено — кажемо
+  const g = num('G');
+  await ask('gift-create', { ...BUY, orderNum: g });
+  await say(g, { giftBuy: {} });
+  assert.ok((await news())[0].includes('⏳ Не оплачено'));
+});
+
+test('суми: тисячі відділено, і рядок посеред числа не рветься', async () => {
+  tg.sent.length = 0;
+  mails.length = 0;
+  const g = num('G');
+  const a = await ask('gift-create', { ...BUY, orderNum: g, nominal: 900000, shipping: 50 });
+  await say(g, { giftBuy: {} });
+  await admin('pay-link', { orderNum: g, to: BUYER.email, name: 'Т' });
+  await admin('pay-link', { orderNum: g, to: BUYER.email, name: 'Т', lang: 'en' });
+  const id = [...bank.inv.keys()].at(-1);
+  assert.notEqual(id, a.invoiceId);
+  // банк провів більше, ніж просили
+  Object.assign(bank.inv.get(id), { status: 'success', amount: 95000000 });
+  await hook(id);
+  for (let i = 0; i < 100 && tg.sent.length < 2; i++) await new Promise((s) => setTimeout(s, 30));
+  refund(id, 100000);
+  await hook(id, { status: 'reversed' });
+  for (let i = 0; i < 100 && tg.sent.length < 3; i++) await new Promise((s) => setTimeout(s, 30));
+  codes.push((await ledger('order', { orderNum: g })).cert.code);
+  const plain = num('R');
+  const p = await order(plain, [T(1000, 3)]);
+  pay(p.invoiceId);
+  await hook(p.invoiceId);
+  await new Promise((s) => setTimeout(s, 300));
+  const texts = [...tg.sent.map((m) => m.text), ...mails.map((m) => m.raw.replace(/<style[\s\S]*?<\/style>|<[^>]*>/g, '\n').replaceAll('&nbsp;', '\u00a0'))];
+  assert.ok(texts.length >= 6);
+  for (const t of texts) {
+    // свої слова магазину — усі, крім рядків, які прислав сам браузер
+    for (const l of t.split('\n').filter((x) => !x.includes('1 500 грн'))) {
+      assert.ok(!/\d грн|\d \d{3}(?!\d)(?=\s?грн)|UAH \d/.test(l), 'звичайний пробіл у сумі: ' + l);
+      assert.ok(!/(?<![\d-])\d{4,}(?=[\s\u00a0]?(грн|UAH))/.test(l), 'тисячі не відділено: ' + l);
+    }
+  }
+  assert.ok(texts.some((t) => t.includes('900\u00a0000\u00a0грн')) && texts.some((t) => t.includes('950\u00a0000\u00a0грн, а до сплати було 900\u00a0150\u00a0грн')));
+  assert.ok(texts.some((t) => t.includes('To pay') || t.includes('Amount: 900\u00a0150\u00a0UAH')));
+  await news();
+});
+
+test('логін Telegram без «@» стає посиланням', async () => {
+  const at = async (via, to) => {
+    const orderNum = num('G');
+    await ask('gift-create', { ...BUY, orderNum, kind: 'online', who: 'self', via, at: to });
+    return (await ledger('order', { orderNum })).cert.info.at;
+  };
+  assert.deepEqual(
+    [await at('telegram', 'olena_k'), await at('telegram', '@olena_k'), await at('telegram', '+380501112233'), await at('telegram', 'ola'), await at('viber', 'olena_k')],
+    ['@olena_k', '@olena_k', '+380501112233', 'ola', 'olena_k']
+  );
+});
+
+test('довга пошта листа не розсуває', async () => {
+  const orderNum = num('G');
+  mails.length = 0;
+  await ask('gift-create', { ...BUY, orderNum, kind: 'online', who: 'self', via: 'email', at: 'o'.repeat(60) + '@example.com' });
+  await say(orderNum, { giftBuy: {} });
+  await say('R-261224-770');
+  assert.match(mails[0].raw, /^<div style="[^"]*overflow-wrap:anywhere;word-break:break-word"><table[^>]*table-layout:fixed/);
+  assert.ok(!mails[1].raw.includes('overflow-wrap'), 'звичайний лист — як був');
+  await news();
 });
 
 /* ---------- Хто на що має право, і хто кому заважає ---------- */

@@ -107,6 +107,17 @@ const whole = (v) => {
  *  чуже. Двійник — flat у worker.js. */
 const DIRT = /(?:[^\S\u00a0\u202f]|[\p{Cc}\p{Cs}\p{Bidi_Control}])+/gu;
 export const line = (v, max) => String(v == null ? '' : v).replace(DIRT, ' ').trim().slice(0, max).replace(/[\ud800-\udbff]$/, '');
+/* Пробіли нерозривні. Двійник — uah у worker.js. */
+const grouped = (n) => String(n).replace(/\B(?=(\d{3})+$)/g, '\u00a0');
+const uah = (n) => grouped(n) + '\u00a0грн';
+/** Чому код закрито, коли повернуто гроші за купівлю. Повернути могли
+ *  й частину: тоді решта в магазину, а подарунок уже не діє, і хтось
+ *  має це вирішити. */
+const refundNote = (took, got, used, part = got > 0 && got < took) => (part
+  ? 'Повернуто ' + grouped(took - got) + ' із ' + uah(took) + ', цього досить, щоб закрити сертифікат'
+  : 'Кошти за сертифікат повернуто') +
+  (used > 0 ? ', а ' + uah(used) + ' із нього вже використано' : '') +
+  (part ? '. Має діяти далі — розблокуйте; ні — поверніть решту' : '');
 /* 067… і +38067… — та сама людина. */
 const phoneTail = (v) => String(v == null ? '' : v).replace(/\D/g, '').slice(-9);
 const no = (reason, error, more) => ({ ok: false, reason, error, ...more });
@@ -130,7 +141,7 @@ function readBuy(d) {
   if (nominal < GIFT_MIN || nominal > GIFT_MAX) {
     return no('nominal', nominal > GIFT_MAX
       ? 'Сума завелика для одного сертифіката'
-      : 'Мінімальна сума сертифіката — ' + GIFT_MIN + ' грн');
+      : 'Мінімальна сума сертифіката — ' + uah(GIFT_MIN));
   }
   const toName = line(d.toName, 80);
   if (!toName) return no('name', 'Вкажіть, на чиє імʼя сертифікат');
@@ -165,6 +176,8 @@ function readBuy(d) {
   } else {
     info.via = ['email', 'telegram', 'whatsapp', 'viber'].includes(d.via) ? d.via : '';
     info.at = line(d.at, 120);
+    // без «@» логін у повідомленні не відкрити дотиком, а схожих імен багато
+    if (info.via === 'telegram' && /^[a-z]\w{4,31}$/i.test(info.at)) info.at = '@' + info.at;
     if (!info.via || !info.at) return no('contact', 'Вкажіть, куди надіслати сертифікат');
   }
 
@@ -546,7 +559,7 @@ export class GiftLedger {
       state = 'active';
       paid = this.now();
       // заплатили більше — лише коли суму змінили, поки йшла оплата
-      if (now.took > price) note = 'Сплачено ' + now.took + ' грн, а до сплати було ' + price + ' грн';
+      if (now.took > price) note = 'Сплачено ' + uah(now.took) + ', а до сплати було ' + uah(price);
       say.push('active');
     } else if (now.came > 0) {
       say.push(state === 'waiting' ? 'short' : 'extra');
@@ -565,7 +578,7 @@ export class GiftLedger {
     }
     if (state === 'blocked' && auto) {
       const used = this.sums(code).used;
-      if (now.got < row.nominal) note = 'Кошти за сертифікат повернуто' + (used > 0 ? ', а ' + used + ' грн із нього вже використано' : '');
+      if (now.got < row.nominal) note = refundNote(now.took, now.got, used);
       else if (going) note = GOING;
     }
     /* Повернення так і не відбулось: гроші в магазину, а код закрито.
@@ -643,6 +656,7 @@ export class GiftLedger {
     if (event && !quiet) {
       this.tell(num, event, {
         came: now.came, invoice: now.invoice, code: row.code, off: row.amount - row.returned, due: row.due,
+        state, returned: row.returned,
         left: this.mine(cert, num), over: Math.max(0, over), again
       });
     }
@@ -692,7 +706,7 @@ export class GiftLedger {
       const open = free && safe >= row.nominal * 100;
       let { note } = row;
       if (open) note = '';
-      else if (note === GOING && !refunds) note = d.step === 'done' ? 'Кошти за сертифікат повернуто' : REFUSED;
+      else if (note === GOING && !refunds) note = d.step === 'done' ? refundNote(row.took, row.got, this.sums(row.code).used) : REFUSED;
       this.sql.exec(
         'UPDATE certs SET state = ?, note = ?, auto = ?, refunds = ?, changed = ? WHERE order_num = ?',
         open ? 'active' : row.state, note, open ? 0 : row.auto, refunds, this.stamp(row), num
@@ -867,7 +881,7 @@ export class GiftLedger {
     /* Перша відповідь могла загубитись. Повторне натискання без цього
        повернуло б частину вдруге. */
     if (d.returned != null && whole(d.returned) !== row.returned) {
-      return no('stale', 'На сертифікат уже повернуто ' + row.returned + ' грн. Оновіть сторінку');
+      return no('stale', 'На сертифікат уже повернуто ' + uah(row.returned) + '. Оновіть сторінку');
     }
     if (row.state === 'back') return this.both(d.orderNum, false);
     const rest = row.amount - row.returned;
@@ -876,7 +890,7 @@ export class GiftLedger {
       return no('held', 'Замовлення ще не оплачено — повернути можна лише все разом');
     }
     if (amount > rest || (amount <= 0 && rest > 0)) {
-      return no('amount', 'Повернути можна від 1 до ' + rest + ' грн');
+      return no('amount', 'Повернути можна від 1 до ' + uah(rest));
     }
     /* Рахунок на доплату гасне разом зі списанням — але лише коли за
        ним ще нічого не прийшло й повертають усе. Часткове повернення
@@ -923,7 +937,7 @@ export class GiftLedger {
     if (found.left < want) {
       const others = this.others(code, num, '');
       const top = [...others].sort((a, b) => b.amount - a.amount)[0];
-      return no('less', 'На сертифікаті зараз вільно ' + found.left + ' грн' +
+      return no('less', 'На сертифікаті зараз вільно ' + uah(found.left) +
         (top ? ', решту тримає неоплачене замовлення №' + top.orderNum : ''),
       { left: found.left, holder: top ? top.orderNum : '', others });
     }

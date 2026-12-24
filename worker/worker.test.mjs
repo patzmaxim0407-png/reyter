@@ -269,7 +269,7 @@ try {
     if (u.includes('api.telegram.org')) {
       if (net.tgHang && net.tgHang--) return new Promise(() => {});
       const took = net.tgOk;
-      if (took) net.tg.push(JSON.parse(init.body).text);
+      if (took) net.tg.push(JSON.parse(init.body).text.replaceAll('\u00a0', ' '));
       if (net.tgHeal) net.tgOk = true;
       return json({ ok: took });
     }
@@ -331,7 +331,7 @@ try {
     let kv = store();
     let w = await setup(kv);
     await w.letter({ status: 'success' });
-    assert.deepEqual(net.tg, ['💳 ОПЛАЧЕНО 1000 грн\nЗамовлення №R-1\nРахунок inv-1']);
+    assert.deepEqual(net.tg, ['💳 ОПЛАЧЕНО 1 000 грн\nЗамовлення №R-1\nРахунок inv-1']);
     assert.equal(net.meta.length, 1);
 
     // повтор банку: і той самий ізолят, і сусідній
@@ -368,7 +368,7 @@ try {
       w = await setup();
       await w.letter({ status: 'success' });
       assert.equal(net.tg.length, 1, 'свій рахунок не губиться: ' + status);
-      assert.match(net.tg[0], /^⚠️ НЕ ЗВІРЕНО З БАНКОМ: оплата 1000 грн/);
+      assert.match(net.tg[0], /^⚠️ НЕ ЗВІРЕНО З БАНКОМ: оплата 1 000 грн/);
     }
 
     // --- банк мовчить: три спроби, і пишемо з позначкою
@@ -382,9 +382,9 @@ try {
       assert.equal(net.tries, 3);
       assert.equal(net.tg.length, 1);
       const rest = '\nЗамовлення №R-1\nРахунок inv-1\nПеревірте в адмінці, перш ніж відправляти';
-      assert.equal(net.tg[0], '⚠️ НЕ ЗВІРЕНО З БАНКОМ: оплата 1000 грн' + rest);
+      assert.equal(net.tg[0], '⚠️ НЕ ЗВІРЕНО З БАНКОМ: оплата 1 000 грн' + rest);
       await w.letter({ status: 'reversed', finalAmount: 80000 });
-      assert.equal(net.tg[1], '⚠️ НЕ ЗВІРЕНО З БАНКОМ: повернення 200 грн із 1000, лишилось 800 грн' + rest);
+      assert.equal(net.tg[1], '⚠️ НЕ ЗВІРЕНО З БАНКОМ: повернення 200 грн із 1 000, лишилось 800 грн' + rest);
     }
     let n = 0;
     net.invoice = async () => (++n < 3 ? json({}, 502) : json({ status: 'success', amount: 100000, reference: 'R-1' }));
@@ -396,7 +396,7 @@ try {
     bankSays({ status: 'processing', amount: 5 });
     w = await setup();
     await w.letter({ status: 'success' });
-    assert.match(net.tg[0], /^💳 ОПЛАЧЕНО 1000 грн/);
+    assert.match(net.tg[0], /^💳 ОПЛАЧЕНО 1 000 грн/);
     assert.ok(!net.tg[0].includes('⚠️'));
 
     // --- «оплачено» запізнилось: гроші вже повернули
@@ -412,7 +412,7 @@ try {
     bankSays({ status: 'reversed', finalAmount: 80000 });
     w = await setup();
     await w.letter({ status: 'success' });
-    assert.match(net.tg[0], /^💳 ОПЛАЧЕНО 1000 грн/, 'частково повернене — оплачене');
+    assert.match(net.tg[0], /^💳 ОПЛАЧЕНО 1 000 грн/, 'частково повернене — оплачене');
 
     // --- повернення: повне й часткове
     const refund = async (data, want) => {
@@ -421,9 +421,9 @@ try {
       await w.letter({ status: 'reversed' });
       assert.deepEqual(net.tg, [want + '\nЗамовлення №R-1\nРахунок inv-1']);
     };
-    const part = '↩️ ПОВЕРНЕНО 200 грн із 1000, лишилось 800 грн';
-    await refund({ finalAmount: 0 }, '↩️ ПОВЕРНЕНО 1000 грн');
-    await refund({ cancelList: [{ status: 'success', amount: 100000 }] }, '↩️ ПОВЕРНЕНО 1000 грн');
+    const part = '↩️ ПОВЕРНЕНО 200 грн із 1 000, лишилось 800 грн';
+    await refund({ finalAmount: 0 }, '↩️ ПОВЕРНЕНО 1 000 грн');
+    await refund({ cancelList: [{ status: 'success', amount: 100000 }] }, '↩️ ПОВЕРНЕНО 1 000 грн');
     await refund({ finalAmount: 80000 }, part);
     await refund({ finalAmount: 80000, cancelList: [{ status: 'success', amount: 20000 }, { status: 'failure', amount: 50000 }] }, part);
 
@@ -433,7 +433,7 @@ try {
       bankSays({ status: 'reversed', finalAmount: left });
       await w.letter({ status: 'reversed' });
     }
-    assert.deepEqual(net.tg.map((x) => x.split('\n')[0]), [part, '↩️ ПОВЕРНЕНО 500 грн із 1000, лишилось 500 грн']);
+    assert.deepEqual(net.tg.map((x) => x.split('\n')[0]), [part, '↩️ ПОВЕРНЕНО 500 грн із 1 000, лишилось 500 грн']);
 
     // звірка відстала на одне повернення — віримо листу
     const twice = [
@@ -445,7 +445,7 @@ try {
       bankSays({ status: 'reversed', ...first });
       await w.letter({ status: 'reversed', ...first });
       await w.letter({ status: 'reversed', ...second });
-      assert.deepEqual(net.tg.map((x) => x.split('\n')[0]), [part, '↩️ ПОВЕРНЕНО 500 грн із 1000, лишилось 500 грн']);
+      assert.deepEqual(net.tg.map((x) => x.split('\n')[0]), [part, '↩️ ПОВЕРНЕНО 500 грн із 1 000, лишилось 500 грн']);
     }
 
     // --- сховища немає або воно впало — усе одно пишемо
