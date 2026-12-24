@@ -1,13 +1,24 @@
 {
   "$schema": "../app/node_modules/wrangler/config-schema.json",
   "name": "reyter",
-  "main": "worker.js",
+  "main": "index.js",
   "compatibility_date": "2026-08-14",
+  // змінні, додані в панелі типом Text, викладка не стирає
+  "keep_vars": true,
   "kv_namespaces": [
     {
       "binding": "CAPI_PENDING",
       "id": "19cd3d0b103844a3a725cf358bd9671c"
     }
+  ],
+  // реєстр подарункових сертифікатів (gifts.js)
+  "durable_objects": {
+    "bindings": [
+      { "name": "GIFTS", "class_name": "GiftLedger" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["GiftLedger"] }
   ],
   "observability": {
     "enabled": true
