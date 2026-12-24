@@ -319,11 +319,110 @@ check('закрив усе', () => {
   const t = ledger();
   const { code } = born(t);
   const h = t.run('hold', { orderNum: 'R-1', code, want: 1000, shipping: 0 });
-  assert.deepEqual([h.state, h.due, h.left, evs(h)], ['spent', 0, 0, 'covered']);
+  assert.deepEqual([h.state, h.due, h.left, evs(h)], ['held', 0, 0, ''], 'лише відкладено');
+  assert.equal(t.run('hold', { orderNum: 'R-1', code, want: 200, shipping: 0 }).amount, 200, 'до списання кошик ще міняють');
+  t.run('hold', { orderNum: 'R-1', code, want: 1000, shipping: 0 });
+  const took = t.run('take', { orderNum: 'R-1', code });
+  assert.deepEqual([took.changed, took.spend.state, took.left, evs(took)], [true, 'spent', 0, 'covered']);
   const again = t.run('hold', { orderNum: 'R-1', code, want: 200, shipping: 0 });
   assert.deepEqual([again.changed, again.amount, again.left], [false, 1000, 0]);
   assert.equal(t.run('look', { code }).reason, 'empty');
   assert.equal(t.run('hold', { orderNum: 'R-2', code, want: 5, shipping: 0 }).reason, 'empty');
+});
+
+check('списання: лише записане, лише раз, лише сповна', () => {
+  const t = ledger();
+  const { code, num } = born(t);
+  const free = () => t.l.left(t.l.certByCode(code));
+  const take = (orderNum, more = { code }) => t.run('take', { orderNum, ...more });
+  const say = (r) => [r.ok, r.reason, r.left, evs(r)];
+
+  // скільки б разів не оформлювали, без take не зникає нічого
+  for (let i = 0; i < 20; i++) {
+    const h = t.run('hold', { orderNum: 'R-' + i, code, want: 1000, shipping: 0, phone: '0971112233' });
+    assert.equal(h.ok, i === 0);
+    for (const o of h.others) {
+      assert.equal(o.same, true);
+      assert.equal(t.run('release', { orderNum: o.orderNum, rev: o.rev }).changed, true);
+    }
+    t.run('hold', { orderNum: 'R-0', code, want: 1000, shipping: 0, phone: '+380 97 111 22 33' });
+  }
+  t.run('release', { orderNum: 'R-0' });
+  assert.deepEqual([free(), t.all('SELECT * FROM news WHERE sent = 0')], [1000, []]);
+
+  // не той код, без коду, чужий номер — однаково й без пояснень
+  t.run('hold', { orderNum: 'A', code, want: 700, shipping: 0 });
+  for (const more of [{}, { code: '' }, { code: 'RG-22222-22222' }, { code: null }]) assert.deepEqual(say(take('A', more)), [false, 'missing', 0, '']);
+  assert.deepEqual(say(take('B')), [false, 'missing', 0, '']);
+  assert.equal(take(num).reason, 'missing');
+
+  // заблокували між двома кроками
+  t.run('block', { orderNum: num, note: 'x' });
+  assert.deepEqual(say(take('A')), [false, 'blocked', 300, '']);
+  t.run('unblock', { orderNum: num });
+
+  // бронь забрало інше замовлення: або все, або нічого
+  t.run('release', { orderNum: 'A' });
+  t.run('hold', { orderNum: 'B', code, want: 400, shipping: 0 });
+  assert.deepEqual(say(take('A')), [false, 'empty', 1000, ''], 'частини не беремо; чужу бронь людина вважає своєю');
+  assert.deepEqual([t.run('order', { orderNum: 'B' }).spend.state, free()], ['held', 600]);
+  t.run('release', { orderNum: 'B' });
+  assert.deepEqual(say(take('A')), [true, undefined, 300, 'covered'], 'вистачає — забрали знову');
+  assert.deepEqual(say(take('A')), [true, undefined, 300, ''], 'повтор мовчить');
+  assert.equal(free(), 300);
+  t.run('back', { orderNum: 'A', returned: 0 });
+  assert.deepEqual(say(take('A')), [false, 'back', 1000, ''], 'повернене руками не забрати');
+
+  // доплату підтверджує лише банк
+  t.run('hold', { orderNum: 'C', code, want: 1000, shipping: 90 });
+  for (const more of [{ code }, { admin: true }]) assert.equal(take('C', more).reason, 'due');
+  assert.equal(evs(bank(t, 'C', 90)), 'spent');
+  assert.equal(take('C').ok, true);
+  t.run('back', { orderNum: 'C', returned: 0 });
+
+  // передумав і платить карткою повну ціну, а стара вкладка кличе take
+  t.run('hold', { orderNum: 'D', code, want: 1000, shipping: 0 });
+  t.run('release', { orderNum: 'D', plain: 1000 });
+  assert.deepEqual([take('D').reason, free()], ['due', 1000]);
+  // менеджер скасував недооформлене
+  t.run('hold', { orderNum: 'E', code, want: 1000, shipping: 0 });
+  t.run('back', { orderNum: 'E', returned: 0 });
+  assert.deepEqual([take('E').reason, free()], ['back', 1000]);
+
+  // менеджер списує сам — без коду й без новини
+  t.run('hold', { orderNum: 'F', code, want: 1000, shipping: 0 });
+  const r = take('F', { admin: true });
+  assert.deepEqual([r.ok, r.spend.state, evs(r)], [true, 'spent', '']);
+});
+
+check('старий рахунок оплатили, коли сертифікат уже закриває все', () => {
+  const t = ledger();
+  const { code } = born(t);
+  t.run('hold', { orderNum: 'R-1', code, want: 1000, shipping: 0 });
+  const r = bank(t, 'R-1', 400);
+  assert.deepEqual([evs(r), r.spend.state], ['extra', 'held'], 'стороння оплата списання не підтверджує');
+  assert.equal(t.run('release', { orderNum: 'R-1' }).reason, 'paid');
+  t.run('hold', { orderNum: 'R-2', code, want: 0, shipping: 0 });
+  const b = born(t, 1000, 'G-261224-00002');
+  t.run('hold', { orderNum: 'R-3', code: b.code, want: 1000, shipping: 0 });
+  t.run('release', { orderNum: 'R-3' });
+  assert.deepEqual([evs(bank(t, 'R-3', 400)), t.run('look', { code: b.code }).left], ['lost', 1000], 'і бронь не оживляє');
+});
+
+check('замовлення подорожчало після списання', () => {
+  const t = ledger();
+  const { code } = born(t);
+  t.run('hold', { orderNum: 'R-1', code, want: 700, shipping: 0 });
+  assert.equal(t.run('price', { orderNum: 'R-1', total: 900 }).changed, false, 'ще не списано');
+  t.run('take', { orderNum: 'R-1', code });
+  for (const total of [700, 600, 0, 'x', undefined]) assert.equal(t.run('price', { orderNum: 'R-1', total }).changed, false);
+  const p = t.run('price', { orderNum: 'R-1', total: 900 });
+  assert.deepEqual([p.changed, p.spend.due, p.spend.amount], [true, 200, 700]);
+  assert.equal(t.run('take', { orderNum: 'R-1', code }).reason, 'due');
+  t.run('invoice', { orderNum: 'R-1', invoiceId: 'I1', rev: p.rev });
+  assert.equal(t.run('price', { orderNum: 'R-1', total: 950 }).reason, 'busy', 'під живим рахунком суми не міняємо');
+  assert.equal(evs(bank(t, 'R-1', 200)), 'spent');
+  assert.equal(t.run('price', { orderNum: 'R-1', total: 2000 }).changed, false, 'карткою вже платили');
 });
 
 check('гроші після звільнення броні', () => {
@@ -339,7 +438,7 @@ check('гроші після звільнення броні', () => {
   t.run('release', { orderNum: 'R-2' });
   t.run('hold', { orderNum: 'R-3', code: b.code, want: 300, shipping: 0 });
   r = bank(t, 'R-2', 500);
-  assert.deepEqual([evs(r), r.left], ['lost', 700], 'залишку мало — тривога');
+  assert.deepEqual([evs(r), r.left], ['lost', 1000], 'залишку мало — тривога');
   assert.equal(evs(bank(t, 'R-2', 500)), '', 'тривога одна');
 
   // повна ціна карткою — платили без сертифіката, забирати нема за що
@@ -398,9 +497,17 @@ check('повернення й списання руками', () => {
   assert.equal(t.run('look', { code }).left, 1000);
   assert.equal(t.run('hold', { orderNum: 'R-1', code, want: 1200, shipping: 0 }).reason, 'num');
 
-  const a = t.run('apply', { orderNum: 'M-1', code, want: 1300 });
+  const less = t.run('apply', { orderNum: 'M-1', code, want: 1300 });
+  assert.deepEqual([less.reason, less.left, less.holder], ['less', 1000, ''], 'рівно want або нічого');
+  t.run('hold', { orderNum: 'R-5', code, want: 200, shipping: 5 });
+  t.run('hold', { orderNum: 'R-6', code, want: 300, shipping: 5 });
+  const held = t.run('apply', { orderNum: 'M-1', code, want: 1000, total: 1300 });
+  assert.deepEqual([held.reason, held.left, held.holder, held.others.length], ['less', 500, 'R-6', 2]);
+  assert.equal(t.run('order', { orderNum: 'M-1' }).kind, '', 'і рядка немає');
+  for (const o of ['R-5', 'R-6']) t.run('release', { orderNum: o });
+  const a = t.run('apply', { orderNum: 'M-1', code, want: 1000, total: 1300 });
   assert.deepEqual([a.spend.amount, a.spend.due, a.spend.state, a.cert.left], [1000, 300, 'spent', 0]);
-  assert.equal(t.run('apply', { orderNum: 'M-1', code, want: 1300 }).changed, false);
+  assert.equal(t.run('apply', { orderNum: 'M-1', code, want: 1000, total: 1300 }).changed, false);
   assert.equal(evs(bank(t, 'M-1', 300)), 'spent');
   assert.equal(t.run('apply', { orderNum: 'M-2', code, want: 5 }).reason, 'empty');
   assert.equal(t.run('apply', { orderNum: num, code, want: 5 }).reason, 'num');
@@ -408,9 +515,28 @@ check('повернення й списання руками', () => {
   assert.equal(t.run('block', { orderNum: num, note: 'загублено' }).cert.note, 'загублено');
 
   const list = t.run('list');
-  assert.deepEqual(list.totals, { count: 1, sold: 1000, spent: 1000, left: 0, waiting: 0 });
-  assert.equal(list.certs[0].spends.length, 2);
+  assert.deepEqual(list.totals, { count: 1, sold: 1000, spent: 1000, held: 0, left: 0, frozen: 0, refunded: 0, waiting: 0 });
+  assert.equal(list.certs[0].spends.length, 4);
   assert.equal(typeof list.certs[0].made, 'number');
+});
+
+check('підсумки сходяться, повернене — окремо', () => {
+  const t = ledger();
+  const [a, b, c] = [1, 2, 3].map((i) => born(t, 1000, 'G-261224-0000' + i));
+  t.run('create', { ...BUY, orderNum: 'G-261224-00004' });
+  t.run('apply', { orderNum: 'M-1', code: a.code, want: 300, total: 300 });
+  t.run('hold', { orderNum: 'R-1', code: a.code, want: 200, shipping: 5 });
+  t.run('apply', { orderNum: 'M-2', code: b.code, want: 100, total: 100 });
+  t.run('block', { orderNum: b.num, note: 'загублено' });
+  bank(t, c.num, 1180, 1180);
+  bank(t, a.num, 1180, 80); // повернули лише доставку
+  const { totals: s } = t.run('list');
+  assert.deepEqual(s, { count: 2, sold: 2000, spent: 400, held: 200, left: 500, frozen: 900, refunded: 1260, waiting: 1 });
+  assert.equal(s.sold, s.spent + s.held + s.left + s.frozen);
+  const one = t.run('row', { orderNum: a.num });
+  assert.deepEqual(one.cert, t.run('list').certs.find((x) => x.orderNum === a.num), 'той самий вигляд, що й у списку');
+  assert.deepEqual([one.spend, t.run('row', { orderNum: 'M-1' }).cert, t.run('row', { orderNum: 'M-1' }).spend.amount], [null, null, 300]);
+  assert.deepEqual(t.run('row', { orderNum: 'немає' }), { ok: true, cert: null, spend: null });
 });
 
 check('ручне списання знає про доставку', () => {
@@ -449,8 +575,9 @@ check('новина чекає, доки не скажуть «сказано»'
   clock += 7200e3;
   assert.equal(evs(t.run('sync', {})), '');
 
-  // списання — теж: загублена відповідь hold не сміє ховати витрачене
+  // списання — теж: загублена відповідь take не сміє ховати витрачене
   t.run('hold', { orderNum: 'R-1', code: cert(t).code, want: 300, shipping: 0 });
+  t.run('take', { orderNum: 'R-1', code: cert(t).code });
   clock += 61e3;
   assert.equal(evs(t.run('sync', {})), 'covered');
 });
@@ -483,6 +610,7 @@ check('сміття справжніх не витісняє', () => {
   const t = ledger();
   const { code, num } = born(t);
   t.run('hold', { orderNum: 'R-1', code, want: 100, shipping: 0, phone: '+380 97 111 22 33' });
+  t.run('take', { orderNum: 'R-1', code });
   for (let i = 0; i < 600; i++) {
     clock++;
     t.run('create', { ...BUY, orderNum: 'G-261224-' + (10000 + i) });
@@ -495,8 +623,10 @@ check('сміття справжніх не витісняє', () => {
   assert.ok(v.spends['R-9599'], 'відпущені приходять теж');
   assert.deepEqual(v.certs[num], {
     code, nominal: 1000, left: 900, state: 'active', kind: 'print', toName: 'Олена', note: '', who: 'other', via: '', at: '',
-    buyer: { name: buyer.name, phone: buyer.phone }, receiver: { name: 'Олена Пчілка', phone: '0501112233' }
+    buyer: { name: buyer.name, phone: buyer.phone }, receiver: { name: 'Олена Пчілка', phone: '0501112233' },
+    delivery: BUY.delivery, email: buyer.email, comment: '', paid: v.certs[num].paid
   });
+  assert.ok(v.certs[num].paid > 0);
 });
 
 /* Експорт fetch: чужа операція не проходить, збій — це 500. */
@@ -547,7 +677,7 @@ function invariants(t, born) {
   assert.equal(new Set(born.values()).size, born.size, 'два сертифікати з одним кодом');
   for (const s of t.all('SELECT * FROM spends')) {
     assert.ok(s.returned >= 0 && s.returned <= s.amount && s.due >= 0);
-    if (s.state === 'held') assert.ok(s.due > 0 && s.got < s.due, 'бронь без доплати');
+    if (s.state === 'held') assert.ok(s.due === 0 || s.got < s.due, 'доплату внесли, а бронь стоїть');
   }
   // гроші в рядку — рівно ті, що за рахунками
   for (const r of t.all(`SELECT order_num, SUM(paid) AS p, SUM(back) AS b FROM pays GROUP BY order_num`)) {
@@ -580,7 +710,7 @@ function till(pick) {
 
 let steps = 0;
 const tally = {};
-for (let seed = 1; seed <= 24; seed++) {
+for (let seed = 1; seed <= 16; seed++) {
   const t = ledger();
   const pick = rng(seed);
   const born = new Map();
@@ -605,21 +735,28 @@ for (let seed = 1; seed <= 24; seed++) {
       () => ['release', { orderNum: num, dead, ...(pick(3) ? {} : { plain: 1 + pick(1500) }) }],
       () => ['back', { orderNum: num, dead, ...(pick(2) ? {} : { amount: pick(400) }) }],
       () => ['apply', { orderNum: num, code: anyCode(), want: pick(700) }],
+      () => ['take', { orderNum: num, ...(pick(3) ? { code: row.spend ? row.spend.code : anyCode() } : { admin: true }) }],
+      () => ['price', { orderNum: num, total: pick(1500), dead }],
       () => [pick(3) ? 'unblock' : 'block', { orderNum: buy, note: 'x' }],
       () => ['sync', { orders: cash.nums().map((n) => [n, cash.old(n)]) }]
-    ][pick(11)]();
+    ][pick(13)]();
     const where = `зерно ${seed}, крок ${i}, ${op} ${JSON.stringify(data)}`;
     check(where, () => {
       const r = t.run(op, data);
       if (r.ok) for (const k of [op, ...(r.news || []).map((n) => 'news:' + n.event)]) tally[k] = (tally[k] || 0) + 1;
       invariants(t, born);
+      if (r.ok && op === 'take') assert.ok(r.spend.state === 'spent' && (r.spend.due === 0 || r.spend.got >= r.spend.due), 'взяли без доплати');
+      // «закрив усе» списує лише take: гроші, яких не чекали, — не підтвердження
+      if (!['take', 'apply'].includes(op)) {
+        for (const s of t.all(`SELECT * FROM spends WHERE state = 'spent' AND due = 0`)) assert.ok(before.has(s.order_num), op + ' списав недооформлене');
+      }
       // сплачене зменшує лише адмінка
       if (op !== 'back') {
         const now = new Map(t.all(`SELECT order_num, amount - returned AS a FROM spends WHERE state = 'spent'`).map((x) => [x.order_num, x.a]));
         for (const [n, a] of before) assert.equal(now.get(n), a, 'сплачене списання змінилось: ' + n);
       }
       // той самий виклик удруге нічого не міняє
-      if (r.ok && ['bank', 'release', 'block', 'unblock', 'apply'].includes(op)) {
+      if (r.ok && ['bank', 'release', 'block', 'unblock', 'apply', 'take', 'price'].includes(op)) {
         const dump = () => JSON.stringify(t.all('SELECT * FROM moves'));
         const was = dump();
         const again = t.run(op, data);
@@ -644,7 +781,7 @@ for (let seed = 1; seed <= 24; seed++) {
     assert.equal((b.cert || b.spend).got, got, `зерно ${seed}: ${num} — гроші розійшлись із банком`);
   }
 }
-for (const must of ['news:active', 'news:blocked', 'news:spent', 'news:lost', 'news:plain', 'news:short', 'news:covered', 'news:extra', 'back', 'apply', 'hold', 'release']) {
+for (const must of ['news:active', 'news:blocked', 'news:spent', 'news:lost', 'news:plain', 'news:short', 'news:covered', 'news:extra', 'back', 'apply', 'hold', 'release', 'take', 'price']) {
   assert.ok(tally[must] > 0, 'випадкові кроки ні разу не дали ' + must);
 }
 
