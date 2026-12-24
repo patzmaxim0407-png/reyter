@@ -37,7 +37,7 @@ import {
 import { editedOrder, freeShipOf, nextTask, payerOf, printOrders, statusLock } from '../lib/admin/orders.ts';
 import { printSheet } from '../components/admin/printSheet.ts';
 import { carrierHasIt, parcelState } from '../lib/admin/np.ts';
-import { orderPlaced, workerBody } from '../lib/notify.ts';
+import { orderPlaced, sendPromoLetter, sendTtn, workerBody } from '../lib/notify.ts';
 import { t } from '../lib/i18n.ts';
 import type { CartLine } from '../lib/types.ts';
 
@@ -811,6 +811,25 @@ ok('порожніх полів у документі немає',
   ok('запит про замовлення переживає перехід у банк', seen[0].keepalive === true);
   ok('завеликий для keepalive — звичайний, а не жодного', seen[1].size > 65_536 && seen[1].keepalive === false,
      seen[1].size + ' байтів');
+}
+
+/* ---------- Листи з адмінки ----------
+   Накладну й промокод воркер приймає лише з ключем адміністратора.
+   Старий воркер зайвого поля не помічає. */
+{
+  const seen: { type?: string; key?: string }[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (_: unknown, init: RequestInit) => {
+    seen.push(JSON.parse(String(init.body)));
+    return Response.json({ ok: true });
+  }) as typeof fetch;
+  const url = { workerUrl: 'https://worker.test' };
+  await sendTtn(url, 'ключ-адміна', { to: 'a@example.com', ttn: '20450000000000' });
+  await sendPromoLetter(url, 'ключ-адміна', { to: 'a@example.com', code: 'VIP10', value: '10%' });
+  globalThis.fetch = real;
+  for (const [i, type, name] of [[0, 'ttn', 'лист із накладною'], [1, 'promo', 'лист із промокодом']] as const) {
+    ok(name + ' несе ключ адміністратора', seen[i]?.type === type && seen[i]?.key === 'ключ-адміна');
+  }
 }
 
 /* ---------- Друк ----------
