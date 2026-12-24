@@ -917,8 +917,11 @@ function firstImage(p) {
 }
 
 /** Рахунок за замовленням. Ціни — з каталогу, знижка — з коду,
- *  доставка — від сайту, але в межах здорового глузду. */
-async function priceOrder(d, idToken) {
+ *  доставка — від сайту, але в межах здорового глузду.
+ *
+ *  agreed — знижка, вже записана в замовленні: з нею коду й рівня
+ *  не перераховуємо. Лише для запитів із ключем адміністратора. */
+async function priceOrder(d, idToken, agreed = null) {
   const products = await catalogueNow(idToken);
   const byId = new Map(products.map((p) => [String(p.id), p]));
 
@@ -946,9 +949,9 @@ async function priceOrder(d, idToken) {
 
   const goods = lines.reduce((s, l) => s + l.price * l.qty, 0);
 
-  let off = 0;
+  let off = agreed === null ? 0 : agreed;
   const code = String(d.promo || '').trim().toUpperCase().replace(/\s+/g, '');
-  if (code) {
+  if (code && agreed === null) {
     const promo = await promoDoc(code, idToken);
     /* Рівень потрібен і промокоду: код може діяти не на всіх.
        Читаємо його раз і передаємо далі — нижче він знадобиться
@@ -969,7 +972,7 @@ async function priceOrder(d, idToken) {
      settings/public — там же, звідки їх бере сайт, тож обидва
      рахують однаково. */
   let loyalty = 0;
-  if (d.loyalty !== false && idToken) {
+  if (agreed === null && d.loyalty !== false && idToken) {
     const level = await loyaltyLevel(idToken);
     const box = (await fbGet('settings/public')) || {};
     const rules = (box.loyalty && typeof box.loyalty === 'object') ? box.loyalty : {};
@@ -1372,6 +1375,12 @@ function tooOften(ref) {
    своїм ключем (ECDSA P-256 + SHA-256), а відкритий ключ віддає
    окремим методом. Не збігся — мовчки відмовляємо.
 
+   Підпис доводить лише те, що лист від БАНКУ. Чи рахунок наш, він
+   не каже: ключ у банку, схоже, один на всіх, тож будь-хто з
+   безкоштовним тестовим токеном міг би виставити рахунок із
+   номером нашого замовлення й адресою нашого вебхука. Тому про
+   кожні гроші перепитуємо банк своїм токеном (moneyNews).
+
    Що робить вебхук: пише в Telegram, що гроші прийшли. Статус
    замовлення він НЕ міняє навмисно — підтвердження списує товар
    зі складу, а це найтонша логіка в усьому магазині, і жити вона
@@ -1451,6 +1460,124 @@ async function signedByMono(env, body, sign) {
   } catch (e) {
     return false;
   }
+}
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/** Рахунок очима банку, нашим токеном. Повертає сам рахунок,
+ *  'foreign' — такого рахунку в нас немає, або null — банк так і
+ *  не відповів. */
+async function ownInvoice(env, invoiceId) {
+  for (const pause of [0, 500, 1500]) {
+    if (pause) await sleep(pause);
+    try {
+      const r = await monoCall(env, '/invoice/status?invoiceId=' + encodeURIComponent(invoiceId), {
+        method: 'GET',
+        signal: AbortSignal.timeout(4000)
+      });
+      if (r.ok && r.data && r.data.status) return r.data;
+      if (r.status === 400 || r.status === 404) return 'foreign';
+    } catch (e) {
+      // мережа або тайм-аут — пробуємо ще
+    }
+  }
+  return null;
+}
+
+/* Скільки за рахунком повернули, у копійках. Невдалі спроби банк
+   лишає в тому ж переліку — грошей вони не рухали. */
+function refundedKop(inv) {
+  const amount = Number(inv.amount) || 0;
+  const back = (Array.isArray(inv.cancelList) ? inv.cancelList : [])
+    .filter((c) => c && c.status !== 'failure')
+    .reduce((n, c) => n + (Number(c.amount) || 0), 0);
+  return Math.max(0, Math.min(amount, back || amount - (Number(inv.finalAmount) || 0)));
+}
+
+/* Про що вже написали. KV памʼятає між ізолятами, але щойно
+   записане бачить не одразу — тож поруч лежить памʼять самого
+   ізолята: повтор банку найчастіше приходить за секунду. */
+const TOLD = new Set();
+const TOLD_TTL = 7 * 24 * 60 * 60;
+
+async function tellOnce(env, key, text) {
+  if (TOLD.has(key)) return;
+  if (TOLD.size > 500) TOLD.clear();
+  TOLD.add(key);
+
+  /* Сховища немає або воно впало — пишемо: краще двічі, ніж
+     жодного разу. */
+  const seen = env.CAPI_PENDING ? await env.CAPI_PENDING.get(key).catch(() => null) : null;
+  if (seen) return;
+
+  /* Банк уже дістав 200 і вдруге не напише: якби здались одразу,
+     новина про гроші зникла б через секундний збій Telegram. */
+  let sent = await tgSend(env, text);
+  if (!sent.ok) {
+    await sleep(2000);
+    sent = await tgSend(env, text);
+  }
+  if (!sent.ok) {
+    TOLD.delete(key);
+    console.error('mono_webhook_telegram_failed', { message: clip(sent.error, 180) });
+    return;
+  }
+  if (env.CAPI_PENDING) {
+    await env.CAPI_PENDING.put(key, '1', { expirationTtl: TOLD_TTL }).catch(() => {});
+  }
+}
+
+/** Новина про гроші: звірити з банком, написати в Telegram і,
+ *  якщо це оплата, у Meta. */
+async function moneyNews(env, w, gift) {
+  const id = clip(String(w.invoiceId || ''), 60);
+  const bank = await ownInvoice(env, id);
+  if (bank === 'foreign') {
+    console.warn('mono_webhook_foreign_invoice', { status: w.status });
+    return;
+  }
+
+  /* Лист про оплату міг запізнитись, і гроші вже повернули. Про
+     повернення банк пише окремо — «ОПЛАЧЕНО» тут збрехало б. */
+  if (w.status === 'success' && bank) {
+    const returned = bank.status === 'reversed' || (bank.cancelList || []).length > 0;
+    if (returned && refundedKop(bank) >= (Number(bank.amount) || 0)) return;
+  }
+
+  /* Банк ще відстає від власного листа — віримо листу: рахунок
+     наш, і лист підписаний. */
+  const inv = bank && bank.status === w.status ? { ...w, ...bank } : w;
+  const uah = (kop) => clip(String(Math.round((Number(kop) || 0) / 100)), 12);
+  /* Незвірене мусить бути видно з ПЕРШОГО рядка: на телефоні
+     читають лише його. А «банк мовчить» можна й підлаштувати —
+     загнати нас зайвими запитами в 429 і підсунути чужий лист. */
+  const title = (good, plain) => (bank ? good : '⚠️ НЕ ЗВІРЕНО З БАНКОМ: ' + plain) + ' ';
+  const tail =
+    '\nЗамовлення №' + clip(String(inv.reference || ''), 40) +
+    '\nРахунок ' + id +
+    (bank ? '' : '\nПеревірте в адмінці, перш ніж відправляти') +
+    (w.status === 'reversed' ? giftAfterRefund(gift) : '') + giftWarning(String(inv.reference || ''), gift);
+
+  if (w.status === 'success') {
+    const done = await Promise.allSettled([
+      gift.kind && !gift.down ? giftAnnounce(env, String(w.reference), gift, id) : tellOnce(env, 'told:' + id + ':success', title('💳 ОПЛАЧЕНО', 'оплата') + uah(inv.amount) + ' грн' + tail),
+      sendMetaPurchase(env, inv)
+    ]);
+    const bad = done.find((x) => x.status === 'rejected');
+    if (bad) throw bad.reason;
+    return;
+  }
+
+  const amount = Number(inv.amount) || 0;
+  const back = refundedKop(inv);
+  await tellOnce(
+    env,
+    // часткових повернень буває кілька, і про кожне треба знати
+    'told:' + id + ':reversed:' + back,
+    title('↩️ ПОВЕРНЕНО', 'повернення') + uah(back) + ' грн' +
+      (back < amount ? ' із ' + uah(amount) + ', лишилось ' + uah(amount - back) + ' грн' : '') +
+      tail
+  );
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -2398,37 +2525,17 @@ export default {
 
          Telegram і CAPI не тримають відповідь банку відкритою:
          Cloudflare дочекається їх через waitUntil уже після «ok». */
-      const background = [];
       const ref = String(w.reference || '');
       const aboutMoney = w.status === 'success' || w.status === 'reversed';
       /* А от реєстр сертифікатів — тримає: код мусить народитись
          до «ok», інакше збій тут уже ніхто не повторить. */
       const gift = aboutMoney && ref ? await giftWebhook(env, ref, w) : { kind: '' };
 
-      if (w.status === 'success') {
-        if (gift.kind && !gift.down) {
-          background.push(giftAnnounce(env, ref, gift, w.invoiceId));
-        } else {
-          background.push(tgSend(
-            env,
-            '💳 ОПЛАЧЕНО ' + clip(String(Math.round((Number(w.amount) || 0) / 100)), 12) + ' грн\n' +
-              'Замовлення №' + clip(ref, 40) + '\n' +
-              'Рахунок ' + clip(String(w.invoiceId || ''), 60) + giftWarning(ref, gift)
-          ));
-        }
-        background.push(sendMetaPurchase(env, w));
-      }
-      if (w.status === 'reversed') {
-        background.push(tgSend(
-          env,
-          '↩️ ПОВЕРНЕНО ' + clip(String(Math.round((Number(w.amount) || 0) / 100)), 12) + ' грн\n' +
-            'Замовлення №' + clip(ref, 40) + giftAfterRefund(gift) + giftWarning(ref, gift)
-        ));
-      }
-      if (background.length) {
-        ctx.waitUntil(Promise.allSettled(background).then((results) => {
-          const failed = results.filter((result) => result.status === 'rejected').length;
-          if (failed) console.error('mono_webhook_background_failed', { failed });
+      if (aboutMoney) {
+        ctx.waitUntil(moneyNews(env, w, gift).catch((e) => {
+          console.error('mono_webhook_background_failed', {
+            message: clip(e && e.message ? e.message : String(e || ''), 180)
+          });
         }));
       }
       /* Купівлю сертифіката не записано — кажемо банкові «не
@@ -3155,13 +3262,15 @@ export default {
         }
         /* Резервний повтор CAPI: якщо Meta була недоступна саме
            під час webhook, сторінка подяки дає ще одну спробу.
-           KV і event_id не дозволяють порахувати покупку двічі. */
+           Вона запасна, тож пропускає webhook уперед: рушивши
+           разом, обидва не побачили б позначки sentAt і надіслали б
+           ту саму покупку двічі. */
         if (paid - back > 0 && latestPaid) {
-          ctx.waitUntil(sendMetaPurchase(env, {
+          ctx.waitUntil(sleep(5000).then(() => sendMetaPurchase(env, {
             ...latestPaid,
             amount: paid - back,
             reference: want
-          }));
+          })));
         }
         /* Другий шлях активації: вебхук міг не дійти. */
         if (paid > 0 && book.kind) {
@@ -3506,7 +3615,15 @@ export default {
 
       /* Рахунок для покупця. Ціни бере з каталогу сам воркер —
          від сайту приймається лише перелік товарів. */
-      const bill = isBuy ? giftBill(own.cert, d.lang) : await priceOrder(d, clip(d.idToken, 4000)).catch(silent);
+
+      /* Посилання з адмінки — на суму ЗАМОВЛЕННЯ. Рахувати знижку
+         заново не можна: рівня без токена покупця не видно, а код
+         міг закінчитись, і людина дістала б рахунок більший за
+         обіцяний. Віримо лише справжньому ключу: без заданого
+         ADMIN_KEY сюди потрапляє будь-хто. */
+      const fromAdmin = type === 'pay-link' && !!env.ADMIN_KEY && d.key === env.ADMIN_KEY;
+      const agreed = fromAdmin && Number.isFinite(d.discount) && d.discount >= 0 ? Math.round(d.discount) : null;
+      const bill = isBuy ? giftBill(own.cert, d.lang) : await priceOrder(d, clip(d.idToken, 4000), agreed).catch(silent);
       if (bill.error) return refuse({ error: bill.error }, 400);
 
       /* Сертифікат — це оплата, а не знижка: він закриває те, що

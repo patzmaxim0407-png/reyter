@@ -853,7 +853,7 @@ test('привʼязки немає зовсім: звичайні оплати 
     assert.equal((await ask('pay-create', { orderNum: o, items: [T(700)] }, bare)).paidAlready, true);
     assert.equal((await admin('pay-refund', { invoiceId: a.invoiceId }, bare)).ok, true);
     assert.equal(await hook(a.invoiceId, {}, bare), 200);
-    assert.deepEqual(await news(), [`↩️ ПОВЕРНЕНО 790 грн\nЗамовлення №${o}`]);
+    assert.deepEqual(await news(), [`↩️ ПОВЕРНЕНО 790 грн\nЗамовлення №${o}\nРахунок ${a.invoiceId}`]);
     assert.equal((await ask('gift-create', { ...BUY, orderNum: num('G') }, bare)).reason, 'off');
     assert.equal((await ask('gift-check', { code: 'RG-22222-22222' }, bare)).ok, false);
     assert.equal((await admin('gift-list', {}, bare)).ok, false);

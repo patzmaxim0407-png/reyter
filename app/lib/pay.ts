@@ -233,6 +233,9 @@ export async function payLink(
     orderNum: string;
     items: PayLine[];
     promo?: string;
+    /** Знижка, записана в замовленні. Воркер бере її замість
+     *  власного підрахунку, якщо ключ адміністратора справжній. */
+    discount?: number;
     shipping?: number;
     email: string;
     phone?: string;
@@ -252,6 +255,9 @@ export async function payLink(
     orderNum: input.orderNum,
     items: input.items,
     promo: input.promo || '',
+    /* Лише справжнє число. Давнє замовлення без цього поля — не
+       «знижка 0»: його воркер рахує сам, як і раніше. */
+    discount: Number.isFinite(input.discount) ? input.discount : undefined,
     shipping: input.shipping || 0,
     to: input.email,
     phone: input.phone || '',

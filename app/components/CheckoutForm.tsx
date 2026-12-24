@@ -242,6 +242,7 @@ export default function CheckoutForm() {
   function promoDeps(guest: boolean) {
     return {
       t,
+      lang,
       categoryTitle: (id: string) => catTitle(c, id),
       productName: (id: string) => c.products.find((x) => x.id === id)?.name ?? '',
       guest
