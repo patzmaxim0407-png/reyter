@@ -1,5 +1,5 @@
 import { NP_PRICE } from '../carriers.mjs';
-import { buyCard, enterCode, fillCheckout, goToBank, left, putInCart, settled } from './steps.mjs';
+import { buyCard, enterCode, fillCheckout, goToBank, left, putInCart, says, settled } from './steps.mjs';
 
 export default {
   title: 'оплата сертифікатом: частина з нього, решта карткою',
@@ -39,7 +39,7 @@ export default {
     await page.waitText('Оплату отримано');
     await page.waitText('550 грн — сертифікатом');
     await page.shotBoth('подяка за доплату');
-    await t.until('Telegram: доплата й списання', () => s.telegram.find((m) => m.text.includes(`ОПЛАЧЕНО ${due} грн`) && m.text.includes(code)));
+    await t.until('Telegram: доплата й списання', () => s.telegram.find((m) => says(m, `ОПЛАЧЕНО ${due} грн`, code)));
     t.eq('на сертифікаті порожньо', await left(s, code), 0);
     t.eq('замовлення одне', (await db.list('orders')).length, 1);
   }

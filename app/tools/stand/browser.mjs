@@ -33,6 +33,9 @@ export async function openBrowser({ chrome, dir }) {
     '--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check',
     '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
     '--disable-background-networking', '--disable-component-update', '--disable-sync', '--hide-scrollbars', '--lang=uk-UA',
+    // STAND_NO_BFCACHE=1 — сторінка гине одразу, як її покинули: у кеші
+    // «назад-вперед» Chrome дотягує її запити, а так буває не завжди
+    ...(process.env.STAND_NO_BFCACHE ? ['--disable-features=BackForwardCache'] : []),
     '--host-resolver-rules=' + HOME_ONLY, 'about:blank'
   ], { dir });
 

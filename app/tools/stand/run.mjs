@@ -10,6 +10,8 @@
                           рядки друкуються одразу, а не по завершенні
        --fresh            перечитати живий каталог (інакше раз на добу)
      STAND_WORKER=тека — взяти воркер звідти, а не з цього дерева
+     STAND_NO_BFCACHE=1 — покинута сторінка гине одразу, а не лежить у
+       кеші «назад-вперед»: найгірший випадок для запитів навздогін
 
    Код завершення: 0 — пройшло або «пропущено» (немає Java, емулятора
    чи Chrome), 1 — є ✗. Знімки й журнали — у теці, названій у кінці.
@@ -43,6 +45,8 @@
      blocked — скасовані сторонні читання
    s.db — база повз правила: get('orders/id') · list('orders')
      find('orders', 'num', 'R-…') · set('promos/X', {…})
+     line.latency — затримка бази для браузера, мс · setRules(текст) —
+       підмінити правила, setRules() — вернути справжні
    s.bank — банк. Рахунок шукається за invoiceId або номером замовлення:
      invoice(що) · byOrder(num) · pay(що) · fail(що, чому) · expire(що)
      refund(що, копійки) · hook(що) — надіслати вебхук ще раз
@@ -54,6 +58,11 @@
      text }] · s.meta — що пішло б назовні
    s.worker.ask({ type }) — запит повз сайт · .admin({ type }) — з ключем
      .out.fail.telegram = 1 — зламати наступне (ще resend, meta, firestore)
+     .out.slow.telegram = 2000 — відповідає за стільки мс (ще resend)
+     .link — дорога браузер ↔ воркер: latency, мс; calls — що дійшло.
+       Людина пішла зі сторінки, а робота не в ctx.waitUntil — вона
+       обривається, як і на Cloudflare; обірване лежить в .out.cut.
+       link.cut = false — не обривати
    s.product, s.products — товар для сценарію і весь каталог
    t.ok(що, правда?, пояснення) · t.eq(що, є, має бути)
    t.until(що, fn) — дочекатись і зарахувати · t.note(текст)
@@ -141,7 +150,7 @@ async function play(name, lane) {
     await Promise.race([
       scenario.run({ ...lane.view(), page }, t),
       new Promise((_, no) => {
-        timer = setTimeout(() => no(new Error(`сценарій не вклався в ${LIMIT / 1000} с`)), LIMIT);
+        timer = setTimeout(() => no(new Error(`сценарій не вклався в ${(scenario.limit || LIMIT) / 1000} с`)), scenario.limit || LIMIT);
       })
     ]);
   } catch (e) {

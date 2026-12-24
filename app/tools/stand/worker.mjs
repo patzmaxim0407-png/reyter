@@ -4,7 +4,9 @@ import { execFileSync } from 'node:child_process';
 import { createWriteStream, existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { adopt } from './procs.mjs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { openLink, wrapper } from './link.mjs';
+import { adopt, freePort } from './procs.mjs';
 
 export const ADMIN_KEY = 'stand-admin-key';
 export const MONO_TOKEN = 'stand-mono-token';
@@ -41,8 +43,13 @@ export async function openWorker({ root, dir, port, site, db, bank, violation, n
     meta: [],
     /** Скільки наступних запитів зламати: out.fail.telegram = 1. */
     fail: { telegram: 0, resend: 0, meta: 0, firestore: 0 },
+    /** Скільки мс відповідають Telegram і Resend. */
+    slow: { telegram: 0, resend: 0 },
+    /** Що обірвалось на півдорозі, бо покупець пішов: { who, text }. */
+    cut: [],
     reset() {
-      out.telegram.length = out.mails.length = out.meta.length = 0;
+      out.telegram.length = out.mails.length = out.meta.length = out.cut.length = 0;
+      out.slow.telegram = out.slow.resend = 0;
       for (const k of Object.keys(out.fail)) out.fail[k] = 0;
     }
   };
@@ -52,6 +59,22 @@ export async function openWorker({ root, dir, port, site, db, bank, violation, n
   async function outbound(req) {
     const u = new URL(req.url);
     const body = async () => JSON.parse((await req.text()) || '{}');
+    if (u.host === 'stand.internal') {
+      link.held(u.searchParams.get('id'), Number(u.searchParams.get('n')));
+      return new Response('ok');
+    }
+    const call = req.headers.get('x-stand-call');
+    if (link.dead(call)) {
+      out.cut.push({ who: u.host, text: 'не почалось' });
+      return json({ error: 'stand: обірвано' }, 499);
+    }
+    /** Дочекатись повільного сервісу; false — за цей час усе обірвалось. */
+    const arrives = async (who, text) => {
+      if (out.slow[who]) await sleep(out.slow[who]);
+      if (!link.dead(call)) return true;
+      out.cut.push({ who, text });
+      return false;
+    };
 
     if (u.host === 'firestore.googleapis.com') {
       if (req.method !== 'GET') {
@@ -60,7 +83,7 @@ export async function openWorker({ root, dir, port, site, db, bank, violation, n
       }
       if (broken('firestore')) return json({ error: 'stand' }, 503);
       const auth = req.headers.get('authorization');
-      const r = await fetch(`http://${db.host}${u.pathname}${u.search}`, { headers: auth ? { authorization: auth } : {} });
+      const r = await fetch(`http://${db.direct}${u.pathname}${u.search}`, { headers: auth ? { authorization: auth } : {} });
       return new Response(await r.text(), { status: r.status, headers: { 'content-type': 'application/json' } });
     }
     if (u.host === 'api.monobank.ua' && u.pathname.startsWith('/api/merchant/')) {
@@ -70,12 +93,14 @@ export async function openWorker({ root, dir, port, site, db, bank, violation, n
     if (u.host === 'api.telegram.org' && u.pathname.endsWith('/sendMessage')) {
       if (broken('telegram')) return json({ ok: false, description: 'stand' }, 500);
       const m = await body();
+      if (!(await arrives('telegram', m.text))) return json({ ok: false }, 499);
       out.telegram.push({ chat: String(m.chat_id), text: m.text, entities: m.entities });
       return json({ ok: true, result: { message_id: out.telegram.length } });
     }
     if (u.href === 'https://api.resend.com/emails' && req.method === 'POST') {
       if (broken('resend')) return json({ message: 'stand' }, 500);
       const m = await body();
+      if (!(await arrives('resend', m.subject))) return json({ message: 'stand' }, 499);
       out.mails.push({ to: [m.to].flat().join(','), subject: m.subject, html: m.html, text: plain(m.html) });
       return json({ id: 'mail-' + out.mails.length });
     }
@@ -89,15 +114,19 @@ export async function openWorker({ root, dir, port, site, db, bank, violation, n
   }
 
   const log = createWriteStream(join(dir, `logs/${name}.log`), { flags: 'a' });
+  const inner = await freePort();
+  const link = await openLink({ port, to: inner });
+  const entry = { type: 'ESModule', path: join(src, 'stand-entry.js'), contents: wrapper(ledger ? 'index.js' : 'worker.js') };
   const mf = new Miniflare({
     host: '127.0.0.1',
-    port,
+    port: inner,
     modulesRoot: src,
     modules: ledger
-      ? ['index.js', 'worker.js', 'gifts.js'].map(module)
-      : [old ? { ...module('worker.js'), contents: oldWorker(root) } : module('worker.js')],
+      ? [entry, ...['index.js', 'worker.js', 'gifts.js'].map(module)]
+      : [entry, old ? { ...module('worker.js'), contents: oldWorker(root) } : module('worker.js')],
     // дата з wrangler.jsonc новіша, ніж уміє тутешній workerd
     compatibilityDate: '2026-08-01',
+    compatibilityFlags: ['nodejs_als'],
     ...(ledger ? { durableObjects: { GIFTS: { className: 'GiftLedger', useSQLite: true } } } : {}),
     kvNamespaces: ['CAPI_PENDING'],
     cf: false,
@@ -129,12 +158,14 @@ export async function openWorker({ root, dir, port, site, db, bank, violation, n
   return {
     url,
     out,
+    link,
     ledger,
     /** Запит до воркера повз сайт: ask({ type: 'pay-paid', orderNum }). */
     ask,
     /** Те саме з ключем адмінки. */
     admin: (body) => ask({ ...body, key: ADMIN_KEY }),
     close: async () => {
+      link.close();
       await mf.dispose();
       log.end();
     }
