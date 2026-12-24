@@ -13,6 +13,7 @@ import { useCart } from './CartProvider';
 import * as cart from '@/lib/cart';
 import * as fb from '@/lib/firebase';
 import { repeatOrder } from '@/lib/account';
+import { payAgainOrder, type PayAgainOrder } from '@/lib/pay-again';
 import type { Catalogue } from '@/lib/catalog';
 import type { OrderItem } from '@/lib/types';
 
@@ -35,6 +36,8 @@ export interface Row extends OrderView {
   message?: string;
   /** Чинний рахунок Monobank, як його бачить магазин. */
   payInvoiceId?: string;
+  /** Що піде у воркер, коли натиснуть «Оплатити». */
+  pay: PayAgainOrder;
 }
 
 export type OrdersMode = 'cloud' | 'local' | 'down';
@@ -51,7 +54,8 @@ export function toRow(o: Record<string, unknown>): Row {
     /* Рахунок, який магазин вважає чинним. Саме його гасить нова
        спроба оплати — інакше посилання з листа лишалося б живим
        поруч із новим, і заплатити можна було б двічі. */
-    payInvoiceId: typeof o.payInvoiceId === 'string' ? o.payInvoiceId : ''
+    payInvoiceId: typeof o.payInvoiceId === 'string' ? o.payInvoiceId : '',
+    pay: payAgainOrder(o)
   };
 }
 
@@ -168,8 +172,7 @@ export default function OrdersTab({
                  було б запрошенням до помилки. */
               o.items?.length ? (
                 <PayAgain
-                  num={o.num}
-                  items={o.items.map((i) => ({ id: i.id, size: i.size ?? '', qty: Number(i.qty) || 1 }))}
+                  order={o.pay}
                   invoiceId={o.payInvoiceId}
                   lang={lang}
                   small

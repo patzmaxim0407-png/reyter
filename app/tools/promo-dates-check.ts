@@ -1,16 +1,19 @@
 /* ============================================================
-   Перевірка: код не вмикається на сайті раніше, ніж у базі
+   Перевірка: код не живе на сайті довше, ніж у базі
    ------------------------------------------------------------
    Правила бази рахують дні за UTC, а сайт — за годинником покупця.
    Увімкнути код раніше за базу означає втратити замовлення: вона
-   відхиляє його цілком. Тож початок — пізніша з двох меж.
+   відхиляє його цілком. Тож початок — пізніша з двох меж, а кінець —
+   раніша.
 
    node --experimental-strip-types --import ./tools/ts-resolve-register.mjs tools/promo-dates-check.ts
    ============================================================ */
 
 import { promoCheck, promoMessage, type Promo } from '../lib/promo.ts';
 import { promoCard } from '../lib/account.ts';
-import { t } from '../lib/i18n.ts';
+import { t as translate } from '../lib/i18n.ts';
+
+const t = (k: string) => translate(k, 'uk');
 
 let failed = 0;
 function ok(name: string, cond: boolean, extra = '') {
@@ -50,7 +53,16 @@ console.log('\nТЕКСТИ Й КАБІНЕТ');
 {
   const early = new Date('2026-12-25T00:30:00+02:00');
   const text = promoMessage(promoCheck(xmas, cart, early), xmas, { t });
-  ok('о 00:30 називаємо саме день початку', text.includes('25 грудня 2026'), text);
+  ok('о 00:30 називаємо день і годину', /25 грудня 2026.* о 02:00$/.test(text), text);
+  const tEn = (k: string) => translate(k, 'en');
+  const en = promoMessage(promoCheck(xmas, cart, early), xmas, { t: tEn, lang: 'en' });
+  ok('англійською так само', en.endsWith('25 December 2026 at 02:00'), en);
+  const hot = promoMessage(promoCheck(july, cart, new Date('2026-07-10T00:30:00+03:00')), july, { t });
+  ok('улітку — о 03:00', hot.endsWith(' о 03:00'), hot);
+  process.env.TZ = 'America/New_York';
+  const far = promoMessage(promoCheck(xmas, cart, new Date('2026-12-24T12:00:00Z')), xmas, { t });
+  ok('де код вмикається о місцевій півночі, години немає', !/\d:\d/.test(far), far);
+  process.env.TZ = 'Europe/Kyiv';
 
   let apart = '';
   for (const p of [xmas, july]) {
@@ -79,6 +91,22 @@ for (const zone of ['Europe/Kyiv', 'Europe/Warsaw', 'UTC', 'America/New_York', '
 process.env.TZ = 'America/New_York';
 ok('на захід від Гринвіча початок лишається місцевою північчю',
    reason(xmas, '2026-12-24T23:59:00-05:00') === 'not_started' && reason(xmas, '2026-12-25T00:00:00-05:00') === 'ok');
+
+console.log('\nКІНЕЦЬ: раніша з двох меж');
+ok('Нью-Йорк, 26.12 18:59 — ще діє', reason(xmas, '2026-12-26T18:59:00-05:00') === 'ok');
+ok('Нью-Йорк, 26.12 19:30 — у бази вже 27-ме', reason(xmas, '2026-12-26T19:30:00-05:00') === 'expired');
+for (const zone of ['Europe/Kyiv', 'Europe/London', 'UTC', 'America/New_York', 'America/Los_Angeles', 'Asia/Tokyo']) {
+  process.env.TZ = zone;
+  let late = '';
+  for (const p of [xmas, july]) {
+    const end = Date.parse(p.endsAt + 'T23:59:59Z'); // та сама межа, що в promoInDateRange() і воркері
+    for (let m = 1; m < 24 * 60; m += 10) {
+      const now = new Date(end + m * 60_000);
+      if (promoCheck(p, cart, now).ok) late ||= now.toISOString();
+    }
+  }
+  ok(zone + ': після бази код не живе', !late, late);
+}
 
 if (failed) {
   console.log(`\nрозбіжностей: ${failed}`);

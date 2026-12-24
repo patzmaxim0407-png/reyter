@@ -179,6 +179,9 @@ export async function payLink(
     orderNum: string;
     items: PayLine[];
     promo?: string;
+    /** Знижка, записана в замовленні. Воркер бере її замість
+     *  власного підрахунку, якщо ключ адміністратора справжній. */
+    discount?: number;
     shipping?: number;
     email: string;
     phone?: string;
@@ -196,6 +199,7 @@ export async function payLink(
     orderNum: input.orderNum,
     items: input.items,
     promo: input.promo || '',
+    discount: input.discount,
     shipping: input.shipping || 0,
     to: input.email,
     phone: input.phone || '',

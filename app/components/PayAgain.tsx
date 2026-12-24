@@ -1,8 +1,9 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { loadNotifySettings } from '@/lib/firebase';
-import { invoiceOf, isPaid, orderPaid, payCreate, payStatus, rememberInvoice, type PayLine } from '@/lib/pay';
+import { auth, loadNotifySettings } from '@/lib/firebase';
+import { invoiceOf, isPaid, orderPaid, payCreate, payStatus, rememberInvoice } from '@/lib/pay';
+import { payAgainInput, type PayAgainOrder } from '@/lib/pay-again';
 import { t } from '@/lib/i18n';
 import type { Lang } from '@/lib/types';
 
@@ -25,22 +26,14 @@ import type { Lang } from '@/lib/types';
    ============================================================ */
 
 export default function PayAgain({
-  num,
-  items,
-  promo,
-  shipping,
-  email,
+  order,
   invoiceId,
   lang,
   small,
   closed
 }: {
-  num: string;
   /** Що саме оплачується. Цін тут немає — їх бере воркер. */
-  items: PayLine[];
-  promo?: string;
-  shipping?: number;
-  email?: string;
+  order: PayAgainOrder;
   /** Рахунок, який магазин вважає чинним (з бази). Може
    *  відрізнятися від того, що памʼятає браузер: менеджер міг
    *  виставити новий і надіслати листом. */
@@ -52,6 +45,7 @@ export default function PayAgain({
    *  нього не пропонуємо — це було б запрошенням до помилки. */
   closed?: boolean;
 }) {
+  const { num } = order;
   const [state, setState] = useState<'check' | 'pay' | 'paid' | 'back' | 'busy'>('check');
 
   /* Стан оплати міняється не в цій вкладці: покупець платить у
@@ -152,9 +146,11 @@ export default function PayAgain({
     /* Виставляємо новий — і разом із ним гасимо всі, які знаємо:
        посилання з листа інакше лишилося б робочим, і за замовлення
        можна було б заплатити двічі. */
-    const bill = await payCreate(where, {
-      orderNum: num, items, promo, shipping, email, lang, previous: list
-    });
+    /* Токен потрібен воркеру: без нього не видно ні рівня, ні
+       персонального коду, і рахунок вийшов би більший за
+       замовлення. */
+    const idToken = (await auth()?.currentUser?.getIdToken().catch(() => '')) || '';
+    const bill = await payCreate(where, payAgainInput(order, { lang, idToken, previous: list }));
     if (bill.ok && bill.pageUrl) {
       rememberInvoice(num, bill.invoiceId);
       window.location.assign(bill.pageUrl);

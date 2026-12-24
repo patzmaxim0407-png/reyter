@@ -551,6 +551,9 @@ export default function OrdersAdmin() {
         orderNum: o.num || '',
         items: (o.items ?? []).map((i) => ({ id: i.id, size: i.size ?? '', qty: Number(i.qty) || 1 })),
         promo: o.promoCode || '',
+        /* Знижка вже записана в замовленні — рахунок має бути на ту
+           саму суму, навіть якщо код відтоді закінчився. */
+        discount: o.discount == null ? undefined : Number(o.discount) || 0,
         shipping: Number(o.shipping) || 0,
         email: to,
         phone: String((o.customer as Record<string, unknown>)?.phone || ''),

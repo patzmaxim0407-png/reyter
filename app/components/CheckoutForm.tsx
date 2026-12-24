@@ -29,6 +29,7 @@ import { freeReached, quote, underwearSum, type Quote } from '@/lib/delivery';
 import { customsBlock, parcelWeight } from '@/lib/customs';
 import { orderPlaced } from '@/lib/notify';
 import PayAgain from './PayAgain';
+import { payAgainOrder, type PayAgainOrder } from '@/lib/pay-again';
 import CheckoutGoogleAuth from './CheckoutGoogleAuth';
 import { promoCheck, promoMessage, promoSaveCode, promoSavedCode, type Promo } from '@/lib/promo';
 import { metaCartParams, trackMeta } from '@/lib/meta';
@@ -202,6 +203,7 @@ export default function CheckoutForm() {
   function promoDeps(guest: boolean) {
     return {
       t,
+      lang,
       categoryTitle: (id: string) => catTitle(c, id),
       productName: (id: string) => c.products.find((x) => x.id === id)?.name ?? '',
       guest
@@ -610,13 +612,7 @@ export default function CheckoutForm() {
      сховища не бачить, і якби перший кадр у браузері вже містив
      цю панель, React вважав би розмітку розбіжною й перемальовував
      би сторінку цілком. Саме таку помилку я собі й зробив. */
-  const [pending, setPending] = useState<{
-    num: string;
-    items: { id: string; size: string; qty: number }[];
-    promo: string;
-    shipping: number;
-    email: string;
-  } | null>(null);
+  const [pending, setPending] = useState<PayAgainOrder | null>(null);
 
   useEffect(() => {
     if (lines.length) {
@@ -626,10 +622,7 @@ export default function CheckoutForm() {
     const last = (cart.getOrders() || [])[0] as
       | {
           num?: string;
-          items?: { id: string; size?: string; qty: number }[];
-          promoCode?: string;
-          shipping?: number;
-          customer?: { email?: string };
+          items?: unknown[];
           trackKey?: string;
         }
       | undefined;
@@ -653,13 +646,7 @@ export default function CheckoutForm() {
         if (!alive) return;
         const dead = !state.alive || state.status === 'cancelled' || state.status === 'done';
         if (dead) return;
-        setPending({
-          num: String(last.num),
-          items: (last.items || []).map((i) => ({ id: i.id, size: i.size ?? '', qty: Number(i.qty) || 1 })),
-          promo: last.promoCode || '',
-          shipping: Number(last.shipping) || 0,
-          email: String(last.customer?.email || '')
-        });
+        setPending(payAgainOrder(last as Record<string, unknown>));
       });
     return () => {
       alive = false;
@@ -697,14 +684,7 @@ export default function CheckoutForm() {
       <div className="empty-state checkout-empty">
         {pending ? (
           <div className="checkout-empty__pending">
-            <PayAgain
-              num={pending.num}
-              items={pending.items}
-              promo={pending.promo}
-              shipping={pending.shipping}
-              email={pending.email}
-              lang="uk"
-            />
+            <PayAgain order={pending} lang="uk" />
           </div>
         ) : null}
 

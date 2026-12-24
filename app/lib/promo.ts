@@ -174,9 +174,11 @@ export interface PromoText {
    UTC, тобто о 02:00 за Києвом узимку і о 03:00 влітку. До тієї
    хвилини база відхиляє замовлення з кодом цілком, і воно
    губиться. Тому початок — пізніша з двох меж: краще сказати «ще
-   не почався», ніж узяти код і втратити покупку. Кінець за
-   годинником покупця в Києві настає раніше, ніж у бази, — там
-   розбіжність безпечна. */
+   не почався», ніж узяти код і втратити покупку.
+
+   КІНЕЦЬ — дзеркально, раніша з двох меж. У Києві це місцева
+   північ; а на захід від Гринвіча доба бази скінчується, поки в
+   покупця ще вечір, і код там мусить згаснути разом із базою. */
 
 function startOfDay(iso: string): Date | null {
   const d = new Date(iso + 'T00:00:00');
@@ -194,7 +196,8 @@ function endOfDay(iso: string): Date | null {
   const d = new Date(iso + 'T00:00:00');
   if (Number.isNaN(d.getTime())) return null;
   d.setDate(d.getDate() + 1); // кінцевий день включно
-  return d;
+  const base = new Date(iso + 'T23:59:59Z'); // та сама мить, що й у правилах
+  return !Number.isNaN(base.getTime()) && base < d ? base : d;
 }
 
 /* ---------- Нормалізація коду ---------- */
@@ -479,7 +482,7 @@ export function promoMessage(res: PromoResult, promo: Promo | null | undefined, 
     case 'not_yours':  return t('promo.notYours').replace('{email}', res.email || '');
     case 'inactive':   return t('promo.inactive');
     case 'not_started':
-      return t('promo.notStarted').replace('{date}', promoDate(res.date ?? '', lang));
+      return t('promo.notStarted').replace('{date}', startText(res.date ?? '', t, lang));
     case 'expired':
       return t('promo.expired').replace('{date}', promoDate(res.date ?? '', lang));
     case 'exhausted':  return t('promo.exhausted');
@@ -508,6 +511,21 @@ export function promoMessage(res: PromoResult, promo: Promo | null | undefined, 
     }
     default: return t('promo.notFound');
   }
+}
+
+/** Коли код почне діяти. О місцевій півночі досить дня; якщо ж
+ *  база вмикає його пізніше, називаємо годину — інакше 25 грудня
+ *  людина читала б «почне діяти 25 грудня» і не знала, чого
+ *  чекати. */
+function startText(iso: string, t: Translate, lang: Lang): string {
+  const day = promoDate(iso, lang);
+  const from = startsFrom(iso);
+  const midnight = startOfDay(iso);
+  if (!from || !midnight || from <= midnight) return day;
+  const two = (n: number) => String(n).padStart(2, '0');
+  return t('promo.atTime')
+    .replace('{date}', day)
+    .replace('{time}', two(from.getHours()) + ':' + two(from.getMinutes()));
 }
 
 export function promoDate(iso: string, lang: Lang = 'uk'): string {
