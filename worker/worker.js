@@ -917,8 +917,11 @@ function firstImage(p) {
 }
 
 /** Рахунок за замовленням. Ціни — з каталогу, знижка — з коду,
- *  доставка — від сайту, але в межах здорового глузду. */
-async function priceOrder(d, idToken) {
+ *  доставка — від сайту, але в межах здорового глузду.
+ *
+ *  agreed — знижка, вже записана в замовленні: з нею коду й рівня
+ *  не перераховуємо. Лише для запитів із ключем адміністратора. */
+async function priceOrder(d, idToken, agreed = null) {
   const products = await catalogueNow(idToken);
   const byId = new Map(products.map((p) => [String(p.id), p]));
 
@@ -946,9 +949,9 @@ async function priceOrder(d, idToken) {
 
   const goods = lines.reduce((s, l) => s + l.price * l.qty, 0);
 
-  let off = 0;
+  let off = agreed === null ? 0 : agreed;
   const code = String(d.promo || '').trim().toUpperCase().replace(/\s+/g, '');
-  if (code) {
+  if (code && agreed === null) {
     const promo = await promoDoc(code, idToken);
     /* Рівень потрібен і промокоду: код може діяти не на всіх.
        Читаємо його раз і передаємо далі — нижче він знадобиться
@@ -969,7 +972,7 @@ async function priceOrder(d, idToken) {
      settings/public — там же, звідки їх бере сайт, тож обидва
      рахують однаково. */
   let loyalty = 0;
-  if (d.loyalty !== false && idToken) {
+  if (agreed === null && d.loyalty !== false && idToken) {
     const level = await loyaltyLevel(idToken);
     const box = (await fbGet('settings/public')) || {};
     const rules = (box.loyalty && typeof box.loyalty === 'object') ? box.loyalty : {};
@@ -1000,14 +1003,17 @@ async function priceOrder(d, idToken) {
 /* Виписка банку. Вікно не довше за 31 день — це межа самого
    Monobank, і за неї він відповідає помилкою замість даних.
    Тому питаємо місяцями й склеюємо. */
-async function monoStatement(env, days = 30) {
+async function monoStatement(env, days = 30, ms = 0) {
   const now = Math.floor(Date.now() / 1000);
   const window = 30 * 24 * 3600;
   const out = [];
   for (let back = 0; back < days * 24 * 3600; back += window) {
     const to = now - back;
     const from = Math.max(now - days * 24 * 3600, to - window);
-    const r = await monoCall(env, '/statement?from=' + from + '&to=' + to, { method: 'GET' });
+    const r = await monoCall(env, '/statement?from=' + from + '&to=' + to, {
+      method: 'GET',
+      ...(ms ? { signal: AbortSignal.timeout(ms) } : {})
+    });
     if (!r.ok) return { ok: false, error: (r.data && r.data.errText) || 'Виписка недоступна', list: out };
     out.push(...((r.data && r.data.list) || []));
     if (from <= now - days * 24 * 3600) break;
@@ -1372,6 +1378,12 @@ function tooOften(ref) {
    своїм ключем (ECDSA P-256 + SHA-256), а відкритий ключ віддає
    окремим методом. Не збігся — мовчки відмовляємо.
 
+   Підпис доводить лише те, що лист від БАНКУ. Чи рахунок наш, він
+   не каже: ключ у банку, схоже, один на всіх, тож будь-хто з
+   безкоштовним тестовим токеном міг би виставити рахунок із
+   номером нашого замовлення й адресою нашого вебхука. Тому про
+   кожні гроші перепитуємо банк своїм токеном (moneyNews).
+
    Що робить вебхук: пише в Telegram, що гроші прийшли. Статус
    замовлення він НЕ міняє навмисно — підтвердження списує товар
    зі складу, а це найтонша логіка в усьому магазині, і жити вона
@@ -1451,6 +1463,176 @@ async function signedByMono(env, body, sign) {
   } catch (e) {
     return false;
   }
+}
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/** Рахунок очима банку, нашим токеном. Повертає сам рахунок,
+ *  'foreign' — такого рахунку в нас немає, або null — банк так і
+ *  не відповів.
+ *  fits — чи вже те, на що чекаємо: банк буває, відстає від
+ *  власного листа. Не дочекались — віддаємо, що є. */
+async function ownInvoice(env, invoiceId, { pauses = [0, 500, 1500], ms = 4000, fits } = {}) {
+  let last = null;
+  for (const pause of pauses) {
+    if (pause) await sleep(pause);
+    try {
+      const r = await monoCall(env, '/invoice/status?invoiceId=' + encodeURIComponent(invoiceId), {
+        method: 'GET',
+        signal: AbortSignal.timeout(ms)
+      });
+      if (r.status === 400 || r.status === 404) return 'foreign';
+      if (r.ok && r.data && r.data.status) {
+        last = r.data;
+        if (!fits || fits(last)) return last;
+      }
+    } catch (e) {
+      // мережа або тайм-аут — пробуємо ще
+    }
+  }
+  return last;
+}
+
+/* Скільки за рахунком повернули, у копійках. Невдалі спроби банк
+   лишає в тому ж переліку — грошей вони не рухали. finalAmount є
+   не всюди: у виписці його немає, і це ще не «повернули все». */
+function refundedKop(inv) {
+  const amount = Number(inv.amount) || 0;
+  const back = (Array.isArray(inv.cancelList) ? inv.cancelList : [])
+    .filter((c) => c && c.status !== 'failure')
+    .reduce((n, c) => n + (Number(c.amount) || 0), 0);
+  const final = Number(inv.finalAmount) || 0;
+  const gone = back || (final || inv.status === 'reversed' ? amount - final : 0);
+  return Math.max(0, Math.min(amount, gone));
+}
+
+/** Скільки з платежу лишилось у магазину, копійки. */
+function netKop(inv) {
+  if (inv.status !== 'success' && inv.status !== 'reversed') return 0;
+  return (Number(inv.amount) || 0) - refundedKop(inv);
+}
+
+/* Про що вже написали. KV памʼятає між ізолятами, але щойно
+   записане бачить не одразу — тож поруч лежить памʼять самого
+   ізолята: повтор банку найчастіше приходить за секунду. */
+const TOLD = new Set();
+const TOLD_TTL = 7 * 24 * 60 * 60;
+
+/* Банк уже дістав 200 і вдруге не напише: якби здались одразу,
+   новина про гроші зникла б через секундний збій Telegram. */
+async function tgSure(env, text, entities) {
+  const sent = await tgSend(env, text, entities);
+  if (sent.ok) return sent;
+  await sleep(2000);
+  return tgSend(env, text, entities);
+}
+
+async function tellOnce(env, key, text) {
+  if (TOLD.has(key)) return;
+  if (TOLD.size > 500) TOLD.clear();
+  TOLD.add(key);
+
+  /* Сховища немає або воно впало — пишемо: краще двічі, ніж
+     жодного разу. */
+  const seen = env.CAPI_PENDING ? await env.CAPI_PENDING.get(key).catch(() => null) : null;
+  if (seen) return;
+
+  const sent = await tgSure(env, text);
+  if (!sent.ok) {
+    TOLD.delete(key);
+    console.error('mono_webhook_telegram_failed', { message: clip(sent.error, 180) });
+    return;
+  }
+  if (env.CAPI_PENDING) {
+    await env.CAPI_PENDING.put(key, '1', { expirationTtl: TOLD_TTL }).catch(() => {});
+  }
+}
+
+/** Новина про гроші: звірити з банком, написати в Telegram і,
+ *  якщо це оплата, у Meta.
+ *
+ *  Замовлення, де є сертифікат, вебхук звіряє сам, ще до «ok»:
+ *  bank — що відповів банк, gift — що сказав реєстр. Для решти
+ *  обидва порожні, і звірка — тут. */
+async function moneyNews(env, w, gift = { kind: '' }, bank) {
+  const id = clip(String(w.invoiceId || ''), 60);
+  const buy = isGiftNum(w.reference);
+  if (bank === undefined) bank = await ownInvoice(env, id);
+  /* Замовлення з доплатою банк удруге не принесе — йому скажуть
+     «ok». Тож реєстр і банк допитуємо тут, без поспіху. */
+  if (!buy && bank !== 'foreign' && (gift.unsure || (gift.down && !gift.absent))) {
+    if (gift.down) gift = await giftLedger(env, 'order', { orderNum: String(w.reference || '') }, 2);
+    if (gift.kind) {
+      if (!bank || !bankAgrees(bank, w)) {
+        bank = await ownInvoice(env, id, { pauses: [500, 1500, 3000], fits: (x) => bankAgrees(x, w) }) || bank;
+      }
+      if (!bank) gift = { ...gift, unsure: true };
+      else if (bank !== 'foreign') gift = await giftCredit(env, w, bank, gift);
+    }
+  }
+  if (bank === 'foreign') {
+    console.warn('mono_webhook_foreign_invoice', { status: w.status });
+    return;
+  }
+
+  const jobs = [];
+  /* Реєстр щось змінив — про це своє повідомлення, раз на зміну.
+     Блокування виняток: лист про повернення скаже про нього сам. */
+  const settled = !!gift.kind && !gift.down && !gift.unsure;
+  if (settled && gift.event && !(w.status === 'reversed' && gift.event === 'blocked')) {
+    jobs.push(giftAnnounce(env, String(w.reference), gift, id));
+  }
+
+  /* Лист про оплату міг запізнитись, і гроші вже повернули. Про
+     повернення банк пише окремо — «ОПЛАЧЕНО» тут збрехало б. */
+  const gone = w.status === 'success' && !!bank &&
+    (bank.status === 'reversed' || (bank.cancelList || []).length > 0) &&
+    refundedKop(bank) >= (Number(bank.amount) || 0);
+
+  /* Банк ще відстає від власного листа — віримо листу: рахунок
+     наш, і лист підписаний. Це лише слова: до реєстру сума з
+     листа не потрапляє ніколи. */
+  const inv = bank && bank.status === w.status ? { ...w, ...bank } : w;
+  /* За купівлю сертифіката «наш рахунок» — ще не «оплачено»: код
+     зʼявиться, коли банк підтвердить, а досі це не звірено. */
+  const sure = !!bank && !(buy && gift.unsure);
+  const waits = buy && (gift.unsure || gift.down);
+  const uah = (kop) => clip(String(Math.round((Number(kop) || 0) / 100)), 12);
+  /* Незвірене мусить бути видно з ПЕРШОГО рядка: на телефоні
+     читають лише його. А «банк мовчить» можна й підлаштувати —
+     загнати нас зайвими запитами в 429 і підсунути чужий лист. */
+  const title = (good, plain) => (sure ? good : '⚠️ НЕ ЗВІРЕНО З БАНКОМ: ' + plain) + ' ';
+  const tail =
+    '\nЗамовлення №' + clip(String(inv.reference || ''), 40) +
+    '\nРахунок ' + id +
+    (sure ? '' : '\nПеревірте в адмінці, перш ніж відправляти') +
+    (settled && w.status === 'reversed' ? giftAfterRefund(gift) : '') +
+    giftWarning(String(inv.reference || ''), gift, w.status);
+  /* Банк повторить лист, і тоді новина буде вже справжня: під тим
+     самим ключем вона б не пройшла. */
+  const key = (what) => 'told:' + id + ':' + what + (waits ? ':wait' : '');
+
+  if (w.status === 'success') {
+    if (!gone) {
+      if (!settled) {
+        jobs.push(tellOnce(env, key('success'), title('💳 ОПЛАЧЕНО', 'оплата') + uah(inv.amount) + ' грн' + tail));
+      }
+      if (sure || !buy) jobs.push(sendMetaPurchase(env, inv));
+    }
+  } else {
+    const amount = Number(inv.amount) || 0;
+    const back = refundedKop(inv);
+    jobs.push(tellOnce(
+      env,
+      // часткових повернень буває кілька, і про кожне треба знати
+      key('reversed:' + back),
+      title('↩️ ПОВЕРНЕНО', 'повернення') + uah(back) + ' грн' +
+        (back < amount ? ' із ' + uah(amount) + ', лишилось ' + uah(amount - back) + ' грн' : '') +
+        tail
+    ));
+  }
+  const bad = (await Promise.allSettled(jobs)).find((x) => x.status === 'rejected');
+  if (bad) throw bad.reason;
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -1885,9 +2067,13 @@ async function planList(env) {
    ------------------------------------------------------------
    Коди й залишки живуть у реєстрі (gifts.js), гроші — у банку, а
    тут — розмова між ними. Правило одне: реєстр вірить лише сумі,
-   яку назвав банк, і лише за номером замовлення. Браузер може
-   прислати будь-який кошик під будь-яким номером — на код чи
-   залишок це не впливає.
+   яку банк назвав на НАШ запит нашим токеном, і лише за номером
+   замовлення. Браузер може прислати будь-який кошик під будь-яким
+   номером — на код чи залишок це не впливає.
+
+   Вебхук — теж лише привід спитати. Підпис доводить, що писав
+   банк, а не що рахунок наш: ключ у банку один на всіх, і чужий
+   рахунок із нашим номером та нашою адресою він підпише так само.
 
    Реєстр може не відповісти. Тоді не працюють самі сертифікати, а
    звичайні оплати йдуть так, ніби його й не було.
@@ -1953,18 +2139,6 @@ function tooMany(kind, request) {
 
 /* ---------- Гроші ---------- */
 
-/** Скільки з платежу лишилось у магазину, копійки. */
-function netKop(x) {
-  const amount = Number(x.amount) || 0;
-  const back = (x.cancelList || [])
-    .filter((c) => c && c.status !== 'failure')
-    .reduce((n, c) => n + (Number(c.amount) || 0), 0);
-  if (back > 0) return Math.max(0, amount - back);
-  if (x.status !== 'success') return 0;
-  const final = Number(x.finalAmount) || 0;
-  return final > 0 ? Math.min(final, amount) : amount;
-}
-
 /** Виписка → чисті гривні за номером замовлення. Повернене повністю
  *  лишається тут нулем: «повернули» і «не видно» — різні речі. */
 function moneyByNum(list) {
@@ -1978,31 +2152,39 @@ function moneyByNum(list) {
   return kop;
 }
 
-/** Чисті гроші за номером у мить вебхука.
+/** Чи підтверджує банк те, про що написав. Після повернення стан
+ *  буває різним — головне, що воно там уже видно. */
+function bankAgrees(inv, w) {
+  if (w.status === 'reversed') return inv.status === 'reversed' || (inv.status === 'success' && refundedKop(inv) > 0);
+  return inv.status === 'success' || inv.status === 'reversed';
+}
+
+/** Чисті гроші за номером у мить вебхука: own — цей рахунок зі слів
+ *  банку, решта — з виписки. got — скільки вже знає реєстр.
+ *  null — порахувати нема з чого.
  *
- *  Самому повідомленню віримо не до кінця: воно підписане, але
- *  приходить у довільному порядку, і «success» може наздогнати нас
- *  уже після повернення. Тому питаємо банк, що з рахунком ЗАРАЗ, а
- *  решту рахунків цього номера беремо з виписки. */
-async function moneyNow(env, ref, w) {
-  const [now, seen] = await Promise.all([
-    monoCall(env, '/invoice/status?invoiceId=' + encodeURIComponent(String(w.invoiceId || '')), { method: 'GET' })
-      .catch(() => ({ ok: false, data: {} })),
-    monoStatement(env, 30).catch(() => ({ ok: false, list: [] }))
-  ]);
-  const fresh = now.ok ? now.data : {};
-  const refunded = fresh.status === 'reversed' || (fresh.cancelList || []).length > 0;
-  // банк ще не показує повернення, про яке сам же й написав, — віримо листові
-  const own = refunded || (fresh.status === 'success' && w.status === 'success') ? fresh : w;
+ *  Листи приходять у довільному порядку, і «success» може
+ *  наздогнати нас уже після повернення, — тому рахуємо те, що
+ *  банк каже ЗАРАЗ, а не те, що було в листі. */
+async function moneyNow(env, own, got) {
+  const seen = await monoStatement(env, 30, 3000).catch(() => ({ ok: false, list: [] }));
+  /* Без виписки не видно інших рахунків. Якщо грошей уже більше,
+     ніж приніс цей, — вони були, і забути їх означало б
+     заблокувати оплачений сертифікат. */
+  if (!seen.ok && got * 100 > (Number(own.amount) || 0)) return null;
   let total = netKop(own);
   for (const x of seen.list) {
-    if (String(x.reference || '') !== ref) continue;
-    if (x.status !== 'success' && x.status !== 'reversed') continue;
-    if (x.invoiceId !== w.invoiceId) total += netKop(x);
-    /* Повернення: скільки саме віддали, найточніше знає виписка.
-       Якщо вона ще не встигла його побачити (сума там повна) —
-       лишається відповідь про рахунок. */
-    else if (own.status === 'reversed' && netKop(x) < (Number(x.amount) || 0)) total += netKop(x) - netKop(own);
+    if (String(x.reference || '') !== String(own.reference)) continue;
+    if (x.invoiceId !== own.invoiceId) {
+      total += netKop(x);
+      continue;
+    }
+    /* Повернення обидва джерела бачать із запізненням, тож правий
+       той, хто назвав більше. Якщо рахунок каже «повернуто» без
+       суми, її знає лише виписка. */
+    const row = netKop(x);
+    const vague = own.status === 'reversed' && own.finalAmount == null && !(own.cancelList || []).length;
+    if (row < (Number(x.amount) || 0) && (vague || row < netKop(own))) total += row - netKop(own);
   }
   return Math.floor(total / 100);
 }
@@ -2181,17 +2363,54 @@ async function giftSettle(env, ctx, num, got, who) {
   return r;
 }
 
-async function giftWebhook(env, ref, w) {
-  const book = await giftLedger(env, 'order', { orderNum: ref }, 3);
+/** Гроші з листа — у реєстр. bank — рахунок зі слів банку; якщо
+ *  він листа ще не підтверджує або належить іншому замовленню,
+ *  реєстр не чіпаємо: unsure. */
+async function giftCredit(env, w, bank, book) {
+  const ref = String(w.reference || '');
+  if (String(bank.reference || '') !== ref) return { kind: '' };
+  if (!bankAgrees(bank, w)) return { ...book, unsure: true };
   if (book.down || !book.kind) return book;
-  const r = await giftLedger(env, 'bank', { orderNum: ref, got: await moneyNow(env, ref, w), who: 'bank' }, 3);
+  const got = await moneyNow(env, { ...bank, invoiceId: w.invoiceId }, (book.cert || book.spend).got);
+  if (got == null) return { ...book, unsure: true };
+  const r = await giftLedger(env, 'bank', { orderNum: ref, got, who: 'bank' }, 2);
   return r.down ? { ...book, down: true } : r;
 }
 
-/** Дописка до звичайного «ОПЛАЧЕНО», коли реєстр не допоміг. */
-function giftWarning(ref, gift) {
+/** Вебхук про гроші, до «ok». gift — що сказав реєстр, bank — що
+ *  сказав банк; undefined — сертифіката тут немає, і банк ще не
+ *  питали. Банк чекає на відповідь, тому спроби дві й короткі. */
+async function giftWebhook(env, w) {
+  const ref = String(w.reference || '');
+  if (!ref) return { gift: { kind: '' } };
+  const buy = isGiftNum(ref);
+  const ask = () => ownInvoice(env, clip(String(w.invoiceId || ''), 60), {
+    pauses: [0, 500], ms: 2500, fits: (x) => bankAgrees(x, w)
+  });
+  const [book, early] = await Promise.all([
+    giftLedger(env, 'order', { orderNum: ref }, buy ? 2 : 1),
+    buy ? ask() : undefined
+  ]);
+  if (!buy && !book.kind) return { gift: book };
+  const bank = buy ? early : await ask();
+  if (bank === 'foreign') return { gift: { kind: '' }, bank };
+  return { gift: bank ? await giftCredit(env, w, bank, book) : { ...book, unsure: true }, bank };
+}
+
+/** Дописка до новини про гроші, коли реєстр їх не записав. */
+function giftWarning(ref, gift, status) {
+  if (gift.unsure) {
+    if (!isGiftNum(ref)) return '\n🎁 Тут є сертифікат — його запис оновиться, щойно банк підтвердить гроші';
+    return status === 'reversed'
+      ? '\n⚠️ Сертифікат ще не заблоковано. Якщо кошти справді повернуто — заблокуйте його в адмінці'
+      : '\n⚠️ Банк не підтвердив оплату — коду ще немає. Він зʼявиться сам, щойно банк відповість';
+  }
   if (isGiftNum(ref)) {
-    if (gift.down) return '\n⚠️ Реєстр сертифікатів не відповів — коду ще немає. Відкрийте замовлення в адмінці за кілька хвилин';
+    if (gift.down) {
+      return '\n⚠️ Реєстр сертифікатів не відповів — ' + (status === 'reversed'
+        ? 'сертифікат ще не заблоковано. Перевірте його в адмінці'
+        : 'коду ще немає. Відкрийте замовлення в адмінці за кілька хвилин');
+    }
     if (!gift.kind) return '\n⚠️ Цього номера немає в реєстрі сертифікатів — код не створено';
   }
   return gift.down && !gift.absent
@@ -2240,7 +2459,7 @@ function giftBornText(c) {
 
 async function giftTell(env, cert) {
   const { text, entities } = giftBornText(cert);
-  const sent = await tgSend(env, text, entities);
+  const sent = await tgSure(env, text, entities);
   // не дійшло — скаже ще раз адмінка, коли запитає pay-map
   if (sent.ok) await giftLedger(env, 'told', { orderNum: cert.orderNum }, 2);
 }
@@ -2281,7 +2500,7 @@ function giftNewsText(num, r, invoiceId) {
 
 async function giftAnnounce(env, num, r, invoiceId) {
   if (r.tell) return giftTell(env, r.cert);
-  if (r.event) await tgSend(env, giftNewsText(clip(num, 40), r, invoiceId));
+  if (r.event) await tgSure(env, giftNewsText(clip(num, 40), r, invoiceId));
 }
 
 /* ---------- Адмінка ---------- */
@@ -2398,43 +2617,23 @@ export default {
 
          Telegram і CAPI не тримають відповідь банку відкритою:
          Cloudflare дочекається їх через waitUntil уже після «ok». */
-      const background = [];
-      const ref = String(w.reference || '');
-      const aboutMoney = w.status === 'success' || w.status === 'reversed';
-      /* А от реєстр сертифікатів — тримає: код мусить народитись
-         до «ok», інакше збій тут уже ніхто не повторить. */
-      const gift = aboutMoney && ref ? await giftWebhook(env, ref, w) : { kind: '' };
-
-      if (w.status === 'success') {
-        if (gift.kind && !gift.down) {
-          background.push(giftAnnounce(env, ref, gift, w.invoiceId));
-        } else {
-          background.push(tgSend(
-            env,
-            '💳 ОПЛАЧЕНО ' + clip(String(Math.round((Number(w.amount) || 0) / 100)), 12) + ' грн\n' +
-              'Замовлення №' + clip(ref, 40) + '\n' +
-              'Рахунок ' + clip(String(w.invoiceId || ''), 60) + giftWarning(ref, gift)
-          ));
-        }
-        background.push(sendMetaPurchase(env, w));
-      }
-      if (w.status === 'reversed') {
-        background.push(tgSend(
-          env,
-          '↩️ ПОВЕРНЕНО ' + clip(String(Math.round((Number(w.amount) || 0) / 100)), 12) + ' грн\n' +
-            'Замовлення №' + clip(ref, 40) + giftAfterRefund(gift) + giftWarning(ref, gift)
-        ));
-      }
-      if (background.length) {
-        ctx.waitUntil(Promise.allSettled(background).then((results) => {
-          const failed = results.filter((result) => result.status === 'rejected').length;
-          if (failed) console.error('mono_webhook_background_failed', { failed });
+      if (w && (w.status === 'success' || w.status === 'reversed')) {
+        /* А от сертифікат — тримає: код мусить народитись до «ok»,
+           інакше збій тут уже ніхто не повторить. */
+        const { gift, bank } = await giftWebhook(env, w);
+        ctx.waitUntil(moneyNews(env, w, gift, bank).catch((e) => {
+          console.error('mono_webhook_background_failed', {
+            message: clip(e && e.message ? e.message : String(e || ''), 180)
+          });
         }));
+        /* Купівлю сертифіката не звірено або не записано — кажемо
+           банкові «не прийняв», і він повторить за хвилину й за
+           десять. Для решти замовлень реєстр не вирішальний: гроші
+           там видно й без нього. */
+        if (isGiftNum(w.reference) && (gift.unsure || (gift.down && bank !== 'foreign'))) {
+          return new Response('retry', { status: 500 });
+        }
       }
-      /* Купівлю сертифіката не записано — кажемо банкові «не
-         прийняв», і він повторить. Для решти замовлень реєстр не
-         вирішальний: гроші там видно й без нього. */
-      if (gift.down && isGiftNum(ref)) return new Response('retry', { status: 500 });
       // банк чекає лише «прийняв»
       return new Response('ok');
     }
@@ -3155,13 +3354,15 @@ export default {
         }
         /* Резервний повтор CAPI: якщо Meta була недоступна саме
            під час webhook, сторінка подяки дає ще одну спробу.
-           KV і event_id не дозволяють порахувати покупку двічі. */
+           Вона запасна, тож пропускає webhook уперед: рушивши
+           разом, обидва не побачили б позначки sentAt і надіслали б
+           ту саму покупку двічі. */
         if (paid - back > 0 && latestPaid) {
-          ctx.waitUntil(sendMetaPurchase(env, {
+          ctx.waitUntil(sleep(5000).then(() => sendMetaPurchase(env, {
             ...latestPaid,
             amount: paid - back,
             reference: want
-          }));
+          })));
         }
         /* Другий шлях активації: вебхук міг не дійти. */
         if (paid > 0 && book.kind) {
@@ -3506,7 +3707,15 @@ export default {
 
       /* Рахунок для покупця. Ціни бере з каталогу сам воркер —
          від сайту приймається лише перелік товарів. */
-      const bill = isBuy ? giftBill(own.cert, d.lang) : await priceOrder(d, clip(d.idToken, 4000)).catch(silent);
+
+      /* Посилання з адмінки — на суму ЗАМОВЛЕННЯ. Рахувати знижку
+         заново не можна: рівня без токена покупця не видно, а код
+         міг закінчитись, і людина дістала б рахунок більший за
+         обіцяний. Віримо лише справжньому ключу: без заданого
+         ADMIN_KEY сюди потрапляє будь-хто. */
+      const fromAdmin = type === 'pay-link' && !!env.ADMIN_KEY && d.key === env.ADMIN_KEY;
+      const agreed = fromAdmin && Number.isFinite(d.discount) && d.discount >= 0 ? Math.round(d.discount) : null;
+      const bill = isBuy ? giftBill(own.cert, d.lang) : await priceOrder(d, clip(d.idToken, 4000), agreed).catch(silent);
       if (bill.error) return refuse({ error: bill.error }, 400);
 
       /* Сертифікат — це оплата, а не знижка: він закриває те, що

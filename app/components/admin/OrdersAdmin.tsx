@@ -602,6 +602,9 @@ export default function OrdersAdmin() {
           ? []
           : (o.items ?? []).map((i) => ({ id: i.id, size: i.size ?? '', qty: Number(i.qty) || 1 })),
         promo: buying ? '' : o.promoCode || '',
+        /* Знижка вже записана в замовленні — рахунок має бути на ту
+           саму суму, навіть якщо код відтоді закінчився. */
+        discount: o.discount,
         shipping: buying ? 0 : Number(o.shipping) || 0,
         ...(code ? { gift: code } : {}),
         email: to,
