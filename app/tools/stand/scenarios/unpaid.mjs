@@ -44,6 +44,7 @@ export default {
 
     await page.open('/checkout');
     await page.waitText('Оплату отримано');
+    t.ok('видно, яке замовлення оплачено', await page.has('Оплату отримано №' + num), await page.text('.checkout-empty__pending'));
     t.ok('платити вдруге не пропонує', !(await page.has('Оплатити замовлення')));
   }
 };

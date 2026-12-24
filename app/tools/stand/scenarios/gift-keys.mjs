@@ -10,6 +10,21 @@ const at = (page) => page.eval(`(() => {
   const says = (e.getAttribute('aria-describedby') || '').split(' ').filter(Boolean).map((x) => document.getElementById(x)?.innerText || '?').join(' ');
   return JSON.stringify({ id: e.id || e.tagName, pay: e.matches('${PAY}'), says, bad: e.getAttribute('aria-invalid') });
 })()`).then(JSON.parse);
+/** Що оголосить читач екрана у формі: кожна поява чи зміна тексту в
+ *  живій області, а не лише те, що видно наприкінці. */
+const listen = (page) => page.eval(`(() => {
+  const was = new Map(), heard = window.__heard = [];
+  const look = (first) => {
+    for (const e of document.querySelectorAll('.gift-form [role=alert], .gift-form [role=status]')) {
+      const text = e.innerText.trim();
+      if (!first && text && was.get(e) !== text) heard.push(text);
+      was.set(e, text);
+    }
+  };
+  look(true);
+  new MutationObserver(() => look()).observe(document.querySelector('.gift-form'), { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['role'] });
+})()`);
+const heard = async (page) => JSON.parse(await page.eval('JSON.stringify(window.__heard)'));
 const enter = (page) => page.eval(`(() => { const e = document.querySelector('${PAY}'); e.focus(); e.click(); })()`);
 
 export default {
@@ -19,12 +34,27 @@ export default {
     const { page, db } = s;
     await page.open('/gift');
     for (let i = 0; i < 100 && !(await page.eval(ALIVE)); i++) await sleep(100);
+    await listen(page);
     await enter(page);
     await sleep(500);
     const first = await at(page);
     t.eq('порожня форма: фокус на сумі', first.id, 'giftAmount');
     t.ok('помилка читається разом із полем', first.bad === 'true' && first.says.length > 5, JSON.stringify(first));
-    t.eq('оголошень немає', await page.eval("document.querySelectorAll('.gift-form [role=alert]').length"), 0);
+    t.eq('порожня форма: поля мовчать', (await heard(page)).join(' | '), '');
+
+    // «300» — і далі: фокус уже в іншому полі, скаже лише оголошення
+    await page.open('/gift');
+    await listen(page);
+    await page.fill('#giftAmount', '300');
+    await page.eval("document.querySelector('#giftToName').focus()");
+    await sleep(500);
+    const low = await heard(page);
+    t.ok('«300» і вихід із поля: рівно одне оголошення', low.length === 1 && low[0].includes('550'), JSON.stringify(low));
+    await enter(page);
+    await sleep(500);
+    const more = (await heard(page)).slice(low.length);
+    t.eq('далі кнопка: поля мовчать', more.join(' | '), '');
+    t.eq('і фокус знову на сумі', (await at(page)).id, 'giftAmount');
 
     await fillGift(s, { amount: 1000, toName: 'Олена', buyer: BUYER, shipNow: false, address: false });
     await enter(page);

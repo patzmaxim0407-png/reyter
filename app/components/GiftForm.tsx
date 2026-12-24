@@ -118,20 +118,24 @@ const REASON: Readonly<Record<GiftCreateReason, string>> = {
 };
 
 /* Підпис, поле, підказка й помилка — завжди в тому самому порядку
-   і привʼязані одне до одного для читалок екрана. Без role=alert:
-   фокус іде в перше хибне поле, і разом із ним читається помилка, а
-   шість оголошень поспіль перебили б і підпис. */
+   і привʼязані одне до одного для читалок екрана. live —
+   людина ще тільки заповнює: фокус уже в наступному полі, і про «від
+   550 грн» їй скаже лише оголошення. Після «Оплатити» фокус сам іде в
+   перше хибне поле, помилка читається разом із ним, а шість оголошень
+   поспіль перебили б і її. */
 function Field({
   id,
   label,
   hint,
   error,
+  live,
   children
 }: {
   id: string;
   label: string;
   hint?: string;
   error?: string;
+  live?: boolean;
   children(a11y: { id: string; className?: string; 'aria-invalid': boolean; 'aria-describedby'?: string }): ReactNode;
 }) {
   return (
@@ -144,9 +148,10 @@ function Field({
         'aria-describedby': error ? id + 'Err' : hint ? id + 'Hint' : undefined
       })}
       {error ? (
-        <p className="gift-err" id={id + 'Err'}>{error}</p>
+        // key: інакше React перепише підказку, а не вставить оголошення
+        <p key="err" className="gift-err" id={id + 'Err'} role={live ? 'alert' : undefined}>{error}</p>
       ) : hint ? (
-        <p className="field__hint" id={id + 'Hint'}>{hint}</p>
+        <p key="hint" className="field__hint" id={id + 'Hint'}>{hint}</p>
       ) : null}
     </div>
   );
@@ -582,7 +587,7 @@ export default function GiftForm() {
               ]}
             />
 
-            <Field id="giftAmount" label={t('gift.amount')} hint={say('gift.amountHint')} error={err('amount')}>
+            <Field id="giftAmount" label={t('gift.amount')} hint={say('gift.amountHint')} error={err('amount')} live={!tried}>
               {(a) => (
                 <div className="gift-amount">
                   <input
@@ -614,6 +619,7 @@ export default function GiftForm() {
               label={t('gift.toName')}
               hint={t(f.kind === 'print' ? 'gift.toNameHint' : 'gift.toNameHintOnline')}
               error={err('toName')}
+              live={!tried}
             >
               {(a) => (
                 <input
@@ -632,12 +638,12 @@ export default function GiftForm() {
         <section className="cosec">
           <h2 className="cosec__head"><span className="cosec__num">2</span>{t('gift.step2')}</h2>
           <div className="cosec__body form-grid">
-            <Field id="giftName" label={t('gift.buyerName')} error={err('name')}>
+            <Field id="giftName" label={t('gift.buyerName')} error={err('name')} live={!tried}>
               {(a) => (
                 <input {...a} autoComplete="name" value={f.name} onChange={(e) => set({ name: e.target.value })} />
               )}
             </Field>
-            <Field id="giftPhone" label={t('cart.phone')} error={err('phone')}>
+            <Field id="giftPhone" label={t('cart.phone')} error={err('phone')} live={!tried}>
               {(a) => (
                 <input
                   {...a}
@@ -655,6 +661,7 @@ export default function GiftForm() {
               label={t('cart.email')}
               hint={user?.email ? t('cart.emailLocked') : undefined}
               error={err('email')}
+              live={!tried}
             >
               {(a) => (
                 <input
@@ -690,7 +697,7 @@ export default function GiftForm() {
               <>
                 {f.who === 'other' ? (
                   <>
-                    <Field id="giftReceiverName" label={t('gift.receiverName')} error={err('receiverName')}>
+                    <Field id="giftReceiverName" label={t('gift.receiverName')} error={err('receiverName')} live={!tried}>
                       {(a) => (
                         <input
                           {...a}
@@ -701,7 +708,7 @@ export default function GiftForm() {
                         />
                       )}
                     </Field>
-                    <Field id="giftReceiverPhone" label={t('gift.receiverPhone')} error={err('receiverPhone')}>
+                    <Field id="giftReceiverPhone" label={t('gift.receiverPhone')} error={err('receiverPhone')} live={!tried}>
                       {(a) => (
                         <input
                           {...a}
@@ -776,6 +783,7 @@ export default function GiftForm() {
                     id="giftAtPhone"
                     label={t(f.via === 'telegram' ? 'gift.atTelegram' : 'gift.atPhone')}
                     error={err('atPhone')}
+                    live={!tried}
                   >
                     {(a) => (
                       <input
@@ -792,7 +800,7 @@ export default function GiftForm() {
                     )}
                   </Field>
                 ) : (
-                  <Field key="email" id="giftAtEmail" label={t('gift.atEmail')} error={err('atEmail')}>
+                  <Field key="email" id="giftAtEmail" label={t('gift.atEmail')} error={err('atEmail')} live={!tried}>
                     {(a) => (
                       <input
                         {...a}

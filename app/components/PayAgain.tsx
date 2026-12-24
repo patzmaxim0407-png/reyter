@@ -220,11 +220,26 @@ export default function PayAgain({
   /* Оплачено або повернуто — платити більше нема за що, але
      мовчати теж не можна: покупець приходить у кабінет саме щоб
      побачити, що з його грошима. */
+  /* Поза кабінетом картки з номером поруч немає: плашка сама каже, про
+     яке замовлення мова. */
+  const about = <span className="paytag__num">{t('pay.num', lang).replace('{n}', num)}</span>;
   if (state === 'paid') {
-    return <span className="paytag paytag--ok">✓ {t(byGift ? 'giftpay.paid' : 'pay.done', lang)}</span>;
+    const paid = '✓ ' + t(byGift ? 'giftpay.paid' : 'pay.done', lang);
+    if (small) return <span className="paytag paytag--ok">{paid}</span>;
+    return (
+      <span className="paytag paytag--ok paytag--num">
+        <span>{paid}</span> {about}
+      </span>
+    );
   }
   if (state === 'back') {
-    return <span className="paytag paytag--back">{t('pay.back', lang)}</span>;
+    if (small) return <span className="paytag paytag--back">{t('pay.back', lang)}</span>;
+    const [before, after] = t('pay.backNum', lang).split('{num}');
+    return (
+      <span className="paytag paytag--back paytag--num">
+        <span>{before}{about}{after}</span>
+      </span>
+    );
   }
 
   // скасоване: гроші показали вище, кнопки тут бути не може
