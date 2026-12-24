@@ -508,7 +508,7 @@ export default function OrderCard({
                 говорить із людиною по телефону саме зараз, і це
                 єдина мить, коли ця цифра ще може щось змінити. */}
             {!ship && (!free.reached || isGift) && !o.pickup && !isIntl && !online ? (
-              <div className={'ao-sumline is-onhim' + (later ? ' gf-later' : '')}>
+              <div className="ao-sumline is-onhim">
                 <span>Доставка</span>
                 <span>
                   {later || 'за тарифом перевізника — платить отримувач'}
