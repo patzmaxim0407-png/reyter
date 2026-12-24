@@ -767,9 +767,35 @@ async function catalogueNow(idToken) {
   return open.concat(mine);
 }
 
+/* Документ промокоду. Публічний код правила бази віддають усім,
+   персональний (поле email) — лише власникові тієї пошти. Спершу
+   питаємо БЕЗ токена: із простроченим база відмовила б і в
+   публічному. Не віддала — пробуємо правами самого покупця. */
+async function promoDoc(code, idToken) {
+  const path = 'promos/' + encodeURIComponent(code);
+  const open = await fbGet(path);
+  return open || !idToken ? open : fbGet(path, idToken);
+}
+
+/* Усі категорії товару: він може стояти в кількох одразу, і код
+   на будь-яку з них має спрацювати — як productCats() на сайті. */
+function productCats(p) {
+  const list = Array.isArray(p.categories) ? p.categories.filter(Boolean).map(String) : [];
+  const main = String(p.category || '');
+  if (main && !list.includes(main)) list.unshift(main);
+  return list;
+}
+
 /* Знижка за промокодом — ті самі правила, що й на сайті. Код тут
    не для зручності, а для безпеки: якщо повірити знижці з
-   браузера, у ній можна написати будь-що. */
+   браузера, у ній можна написати будь-що.
+
+   Двійник promoCheck() з app/lib/promo.ts; що обидва дають одне
+   число, стежить app/tools/promo-parity-check.ts.
+
+   perUser тут немає навмисно: лічильник зростає вже після першого
+   рахунку, і повторний рахунок за те саме замовлення втратив би
+   знижку, яку покупець уже отримав. */
 function promoOff(promo, lines, email, level) {
   if (!promo || promo.active === false) return 0;
 
@@ -797,11 +823,19 @@ function promoOff(promo, lines, email, level) {
   const min = Number(promo.minTotal) || 0;
   if (min > 0 && goods < min) return 0;
 
-  const list = Array.isArray(promo.list) ? promo.list.map(String) : [];
-  const fits = (l) =>
-    promo.scope === 'products' ? list.includes(l.id)
-    : promo.scope === 'categories' ? list.includes(String(l.category || ''))
-    : true;
+  /* Адмінка пише products і categories. Поле list не писав ніхто
+     з нинішнього коду — лишається запасним для дуже старих кодів. */
+  const picked = (own) =>
+    (Array.isArray(own) ? own : Array.isArray(promo.list) ? promo.list : []).map(String);
+  const fits = (l) => {
+    if (promo.excludeSale && l.sale) return false;
+    if (promo.scope === 'products') return picked(promo.products).includes(l.id);
+    if (promo.scope === 'categories') {
+      const want = picked(promo.categories);
+      return productCats(l).some((c) => want.includes(c));
+    }
+    return true;
+  };
   const base = lines.filter(fits).reduce((s, l) => s + l.price * l.qty, 0);
   if (base <= 0) return 0;
 
@@ -833,9 +867,10 @@ async function priceOrder(d, idToken) {
       id: String(p.id),
       name: String(p.name || p.id),
       category: String(p.category || ''),
+      categories: productCats(p),
       size: clip(raw.size, 12),
       price: Math.max(0, Math.round(Number(p.price) || 0)),
-      sale: p.sale === true,
+      sale: !!p.sale,
       qty: qty,
       /* Фото для сторінки оплати. Банк показує кошик, і без
          картинок там сірі заглушки — людина бачить рахунок на
@@ -848,14 +883,16 @@ async function priceOrder(d, idToken) {
   const goods = lines.reduce((s, l) => s + l.price * l.qty, 0);
 
   let off = 0;
-  const code = String(d.promo || '').trim().toUpperCase();
+  const code = String(d.promo || '').trim().toUpperCase().replace(/\s+/g, '');
   if (code) {
-    const promo = await fbGet('promos/' + encodeURIComponent(code));
+    const promo = await promoDoc(code, idToken);
     /* Рівень потрібен і промокоду: код може діяти не на всіх.
        Читаємо його раз і передаємо далі — нижче він знадобиться
        ще й для власної знижки за рівнем. */
     const lvl = idToken ? await loyaltyLevel(idToken) : 0;
-    off = promoOff(promo, lines, d.to || d.email || '', lvl);
+    /* Персональний код сайт звіряє з поштою АКАУНТА — тож і тут
+       вона перша, а пошта із запиту лишається для гостя. */
+    off = promoOff(promo, lines, emailFromToken(idToken) || d.to || d.email || '', lvl);
   }
 
   /* Доставку рахує перевізник на сайті, і підробити її в бік
