@@ -22,7 +22,7 @@ import {
   saveInstagram,
   type MemberDoc
 } from '@/lib/admin/loyalty-db';
-import { orderMoved, orderTotals, sortMyPromos } from '@/lib/account';
+import { orderMoved, orderTotals, sortMyPromos, type OrderFate } from '@/lib/account';
 import { promoLive, type Promo } from '@/lib/promo';
 import { uah, type Catalogue } from '@/lib/catalog';
 import { walletCount } from '@/lib/wallet';
@@ -103,9 +103,10 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
   /* Оформлені вдруге під іншим номером — так само: їх видно і в
      картці, і в лічильнику шапки. */
   const [gone, setGone] = useState<Record<string, true>>({});
+  const [fate, setFate] = useState<Record<string, OrderFate | undefined>>({});
   const rows = useMemo(
-    () => loaded?.map((o) => ({ ...withPaid(o, paid), moved: orderMoved(o, gone) })) ?? null,
-    [loaded, paid, gone]
+    () => loaded?.map((o) => ({ ...withPaid(o, paid), moved: orderMoved(o, gone), fate: fate[o.num] })) ?? null,
+    [loaded, paid, gone, fate]
   );
   const [mode, setMode] = useState<OrdersMode>('local');
   const [promos, setPromos] = useState<Promo[] | null>(null);
@@ -497,6 +498,7 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
                 void wallet.retry();
               }}
               onGone={(num) => setGone((v) => (v[num] ? v : { ...v, [num]: true }))}
+              onFate={(num, now) => setFate((v) => (v[num] === now ? v : { ...v, [num]: now }))}
             />
           )}
         </section>

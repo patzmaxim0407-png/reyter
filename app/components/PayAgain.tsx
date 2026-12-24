@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type { OrderFate } from '@/lib/account';
 import { auth, loadNotifySettings } from '@/lib/firebase';
 import { getOrders } from '@/lib/cart';
 import { invoiceOf, isPaid, orderPaid, payCreate, payStatus, rememberInvoice } from '@/lib/pay';
@@ -35,7 +36,8 @@ export default function PayAgain({
   small,
   closed,
   onPaid,
-  onGone
+  onGone,
+  onFate
 }: {
   /** Що саме оплачується. Цін тут немає — їх бере воркер. */
   order: PayAgainOrder;
@@ -54,6 +56,8 @@ export default function PayAgain({
   onPaid?: (sum: { off: number; due: number }) => void;
   /** Те саме вже оформлено під іншим номером. */
   onGone?: () => void;
+  /** Що з грошима; без відповіді — напевно не знаємо. */
+  onFate?: (fate?: OrderFate) => void;
 }) {
   const { num, gift, buy } = order;
   /** Карткою платити нічого: лишилось списати з сертифіката. */
@@ -105,6 +109,7 @@ export default function PayAgain({
   /** Скільки з чого взято — власникові картки. */
   const done = (sum?: { off: number; due: number }) => {
     setState('paid');
+    onFate?.('paid');
     giftTryPaid(num);
     if (sum) onPaid?.(sum);
   };
@@ -165,10 +170,13 @@ export default function PayAgain({
       }
       if (byOrder.ok && byOrder.refunded) {
         setState('back');
+        onFate?.('back');
         return;
       }
 
       let returned = false;
+      /** Точно не сплачено: відповіли всі, і грошей у дорозі немає. */
+      let owed = byOrder.ok;
       for (const one of list) {
         const r = await payStatus(url, one);
         if (!alive) return;
@@ -179,6 +187,7 @@ export default function PayAgain({
         // повернення памʼятаємо, але шукаємо далі: за замовлення
         // могли платити двічі, і друга оплата може бути живою
         if (r.ok && r.state === 'reversed') returned = true;
+        if (!r.ok || r.state === 'processing') owed = false;
       }
       // стан невідомий: ні списувати, ні казати «не списалось» не можна
       if (covered && !returned && !byOrder.ok) {
@@ -200,6 +209,7 @@ export default function PayAgain({
         return;
       }
       setState(returned ? 'back' : 'pay');
+      onFate?.(returned ? 'back' : owed ? 'owed' : undefined);
     })();
     return () => {
       alive = false;

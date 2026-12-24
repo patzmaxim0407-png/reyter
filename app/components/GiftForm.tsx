@@ -118,7 +118,9 @@ const REASON: Readonly<Record<GiftCreateReason, string>> = {
 };
 
 /* Підпис, поле, підказка й помилка — завжди в тому самому порядку
-   і привʼязані одне до одного для читалок екрана. */
+   і привʼязані одне до одного для читалок екрана. Без role=alert:
+   фокус іде в перше хибне поле, і разом із ним читається помилка, а
+   шість оголошень поспіль перебили б і підпис. */
 function Field({
   id,
   label,
@@ -142,7 +144,7 @@ function Field({
         'aria-describedby': error ? id + 'Err' : hint ? id + 'Hint' : undefined
       })}
       {error ? (
-        <p className="gift-err" id={id + 'Err'} role="alert">{error}</p>
+        <p className="gift-err" id={id + 'Err'}>{error}</p>
       ) : hint ? (
         <p className="field__hint" id={id + 'Hint'}>{hint}</p>
       ) : null}
@@ -505,6 +507,25 @@ export default function GiftForm() {
     }
   }
 
+  /* Поки надсилали, кнопка була вимкнена, і браузер зняв із неї фокус:
+     Enter нічого не робив, а Tab вів у підвал. Повертаємо, якщо фокус
+     не пішов у хибне поле. */
+  const payRef = useRef<HTMLButtonElement>(null);
+  const sent = useRef(false);
+  useEffect(() => {
+    if (sending) {
+      sent.current = true;
+      return;
+    }
+    if (!sent.current) return;
+    sent.current = false;
+    const frame = requestAnimationFrame(() => {
+      const at = document.activeElement;
+      if (!at || at === document.body) payRef.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [sending]);
+
   /* ---------- Поле суми ----------
      Пробіли тисяч зсувають курсор, і React ставив би його в кінець:
      повертаємо за тою ж кількістю знаків ліворуч. Без залежностей
@@ -705,8 +726,9 @@ export default function GiftForm() {
                     v={addr}
                     set={setAddr}
                     invalid={err('city') ? 'city' : err('branch') ? 'branch' : null}
+                    errorId="giftAddrErr"
                   />
-                  {addrErr ? <p className="gift-err" role="alert">{addrErr}</p> : null}
+                  {addrErr ? <p className="gift-err" id="giftAddrErr">{addrErr}</p> : null}
                 </div>
 
                 {f.who === 'self' ? (
@@ -842,6 +864,7 @@ export default function GiftForm() {
 
         <div className="checkout-go">
           <button
+            ref={payRef}
             className="btn btn--primary btn--order"
             type="submit"
             disabled={!ready || sending || gate === 'wait' || gate === 'tariff'}
