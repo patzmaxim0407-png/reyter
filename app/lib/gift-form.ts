@@ -127,6 +127,14 @@ export function giftAmountTyped(prev: string, raw: string): string {
   return pasted.error === 'empty' || !pasted.value ? prev : fmt(pasted.value);
 }
 
+/** Delete перед пробілом тисяч: браузер стер лише пробіл, а він одразу
+ *  повернувся б — і сума не мінялась би, скільки не тисни. Стираємо
+ *  цифру, що за ним. at — де курсор після натискання. */
+export function giftAmountDelete(prev: string, raw: string, at: number): string {
+  const bare = (s: string) => s.replace(/\s/g, '');
+  return raw.length < prev.length && bare(raw) === bare(prev) ? raw.slice(0, at) + raw.slice(at + 1) : raw;
+}
+
 /** Пішли з поля: «1.000» і «1000,00» стають «1 000». */
 export function giftAmountLeft(raw: string): string {
   const { value, error } = giftNominal(raw);
@@ -336,8 +344,9 @@ export function giftOrder(input: {
   });
   if (input.invoiceId) order.payInvoiceId = input.invoiceId;
   /* Доставку людина платитиме у відділенні: скільки приблизно —
-     скажуть лист, сторінка подяки й кабінет. */
-  if (f.kind === 'print' && !giftShipNow(f) && input.tariff.state === 'ok') order.customer.shipLater = input.tariff.cost;
+     скажуть лист, сторінка подяки й кабінет. true — ціни ще не
+     знаємо, але платити однаково доведеться. */
+  if (f.kind === 'print' && !giftShipNow(f)) order.customer.shipLater = input.tariff.state === 'ok' ? input.tariff.cost : true;
   return order;
 }
 

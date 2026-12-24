@@ -13,6 +13,7 @@ import { giftBuyOf } from '../lib/gift.ts';
 import { shipLaterLine } from '../lib/gift-checkout.ts';
 import * as F from '../lib/gift-form.ts';
 import { LANGS, t as ui, UI } from '../lib/i18n.ts';
+import { workerBody } from '../lib/notify.ts';
 import { orderDoc } from '../lib/order-doc.ts';
 
 let failed = 0;
@@ -218,6 +219,47 @@ same('поки питали, вписали нового отримувача: �
 same('а решта від першого — ні', [kept.amount, kept.comment, kept.theirs, kept.atPhone], ['', '', EMPTY_FORM, '']);
 const renamed = F.giftForget({ ...gone, toName: 'Ігор', amount: '2 000' }, gone);
 same('змінили лише імʼя й суму: отримувача першого немає', [renamed.toName, renamed.amount, renamed.who, renamed.atPhone], ['Ігор', '2 000', 'self', '']);
+
+/* ---------- Наступний подарунок, початий до оплати першого ---------- */
+
+const memory = new Map<string, string>();
+Object.defineProperty(globalThis, 'sessionStorage', {
+  configurable: true,
+  value: { getItem: (k: string) => memory.get(k) ?? null, setItem: (k: string, v: string) => memory.set(k, v), removeItem: (k: string) => memory.delete(k) }
+});
+const D = await import('../lib/gift-draft.ts');
+const bank = { stamp: 's', num: 'G-1', invoiceId: 'i', pageUrl: 'u', at: 1, form: gone };
+const second: F.GiftForm = { ...gone, amount: '2 000', toName: 'Ігор', receiverName: 'Ігор Коваль', receiverPhone: '0501112233', comment: 'запакуйте окремо' };
+D.saveLast(bank);
+D.saveDraft(second);
+D.giftBought('G-1');
+same('оплатили перший: вписаний другий лишився', [D.readDraft().amount, D.readDraft().toName, D.readDraft().receiverName, D.readDraft().comment], ['2 000', 'Ігор', 'Ігор Коваль', 'запакуйте окремо']);
+D.saveLast(bank);
+D.saveDraft(gone);
+D.giftBought('G-1');
+same('нічого не змінили: подарунок забуто', [D.readDraft().amount, D.readDraft().toName, D.readDraft().who], ['', '', 'self']);
+D.saveLast({ ...bank, form: undefined });
+D.saveDraft(gone);
+D.giftBought('G-1');
+same('памʼять без форми (попередня версія сайту): теж забуто', D.readDraft().toName, '');
+
+/* ---------- Delete перед пробілом тисяч ---------- */
+
+const del = (prev: string, raw: string, at: number) => F.giftAmountTyped(prev, F.giftAmountDelete(prev, raw, at));
+same('1| 500 → 100', plain(del('1 500', '1500', 1)), '100');
+same('1| 500,00 → 100,00', plain(del('1 500,00', '1500,00', 1)), '100,00');
+same('12| 500 → 1 200', plain(del('12 500', '12500', 2)), '1 200');
+same('Delete перед цифрою — як було', plain(del('1 500', '1 00', 2)), '100');
+
+/* ---------- Доставка при отриманні без ціни ---------- */
+
+for (const [name, tariff, want] of [
+  ['ціну знаємо', { state: 'ok', cost: 94, estimate: false }, 94], ['ще рахуємо', { state: 'wait' }, true], ['Нова Пошта мовчить', { state: 'failed' }, true]
+] as const) {
+  const o = F.giftOrder({ f: { ...BASE, kind: 'print', who: 'self', payShip: 'later', mine: KYIV }, num: 'G-1', tariff: tariff as F.GiftTariff, fee: 100, invoiceId: '', now: new Date(0), lang: 'uk', t });
+  same(`при отриманні, ${name}`, o.customer.shipLater, want);
+  same(`лист, ${name}`, plain(String(workerBody(o, 'uk', t).shipLater)), want === true ? 'true' : '≈94 грн');
+}
 
 /* ---------- Кабінет після оплати ---------- */
 

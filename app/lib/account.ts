@@ -267,3 +267,21 @@ export function sortMyPromos(list: Promo[]): Promo[] {
     .slice()
     .sort((a, b) => String(a.endsAt || '').localeCompare(String(b.endsAt || '')));
 }
+
+/* ---------- З чого склалась сума ---------- */
+
+/** Рядки над «Разом» у картці замовлення. Нулі — показувати нема
+ *  чого: замовлення заводили і руками, і старим сайтом, тож частина
+ *  полів буває порожня, а рядки, що не сходяться з «Разом», гірші за
+ *  їх відсутність. */
+export function orderSums(o: Record<string, unknown>): { goods: number; promo: number; loyalty: number; shipping: number } {
+  const num = (v: unknown) => Math.max(0, Number(v) || 0);
+  const items = Array.isArray(o.items) ? (o.items as ({ price?: unknown; qty?: unknown } | null)[]) : [];
+  const goods = num(o.subtotal) || items.reduce((s, i) => s + num(i?.price) * num(i?.qty), 0);
+  const discount = num(o.discount);
+  const shipping = num(o.shipping);
+  const right = goods > 0 && Math.abs(Math.max(0, goods - discount) + shipping - num(o.total)) < 0.5;
+  if (!right) return { goods: 0, promo: 0, loyalty: 0, shipping: 0 };
+  const loyalty = Math.min(num(o.loyaltyOff), discount);
+  return { goods, promo: discount - loyalty, loyalty, shipping };
+}

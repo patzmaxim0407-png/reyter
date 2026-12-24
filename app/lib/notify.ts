@@ -70,11 +70,13 @@ function giftBody(order: Order, lang: Lang, left?: number) {
   };
 }
 
-/** Доставка, яку платять при отриманні: «≈94 грн». */
+/** Доставка, яку платять при отриманні: «≈94 грн»; true — ціни не
+ *  знали, і лист каже те саме без числа. */
 function shipLater(order: Order, lang: Lang) {
-  const sum = giftMoney(order.customer.shipLater);
-  if (!sum || order.shipping || !(giftPayOf(order) || isGiftBuy(order))) return {};
-  return { shipLater: '≈' + uah(sum, lang) };
+  const raw = order.customer.shipLater;
+  const sum = giftMoney(raw);
+  if (!(sum || raw === true) || order.shipping || !(giftPayOf(order) || isGiftBuy(order))) return {};
+  return { shipLater: sum ? '≈' + uah(sum, lang) : true };
 }
 
 export function workerBody(order: Order, lang: Lang, t: (k: string) => string, giftLeft?: number) {
