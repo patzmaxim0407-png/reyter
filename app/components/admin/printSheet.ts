@@ -39,7 +39,7 @@ export function printSheet(list: PrintOrder[]): string {
           (i.category ? ` <span class="muted">${esc(i.category)}</span>` : '') +
           (i.size ? ` · <b>${esc(i.size)}</b>` : '') +
           (i.parts.length ? `<div class="parts">${i.parts.map(esc).join('<br>')}</div>` : '') +
-          `</td><td class="n">${i.qty}</td><td class="n">${fmt(i.sum)} грн</td></tr>`
+          `</td><td class="n">${esc(i.qty)}</td><td class="n">${fmt(i.sum)} грн</td></tr>`
       )
       .join('');
 

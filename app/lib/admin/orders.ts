@@ -1925,7 +1925,8 @@ export function printOrders(
         category: itemCat(c, i),
         size: i.size || '',
         parts: (i.parts || []).map((x) => partLine(c, x)),
-        qty: i.qty,
+        // з бази може прийти що завгодно, а на аркуш іде розмітка
+        qty: Number(i.qty) || 0,
         sum: i.price * i.qty
       }))
     };

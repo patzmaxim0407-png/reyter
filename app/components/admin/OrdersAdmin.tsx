@@ -794,6 +794,7 @@ export default function OrdersAdmin() {
         /* Знижка вже записана в замовленні — рахунок має бути на ту
            саму суму, навіть якщо код відтоді закінчився. */
         discount: o.discount,
+        subtotal: o.subtotal,
         shipping: buying ? 0 : Number(o.shipping) || 0,
         ...(code ? { gift: code } : {}),
         email: to,
