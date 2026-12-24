@@ -553,7 +553,7 @@ export default function OrdersAdmin() {
         promo: o.promoCode || '',
         /* Знижка вже записана в замовленні — рахунок має бути на ту
            саму суму, навіть якщо код відтоді закінчився. */
-        discount: o.discount == null ? undefined : Number(o.discount) || 0,
+        discount: o.discount,
         shipping: Number(o.shipping) || 0,
         email: to,
         phone: String((o.customer as Record<string, unknown>)?.phone || ''),

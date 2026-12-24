@@ -199,7 +199,9 @@ export async function payLink(
     orderNum: input.orderNum,
     items: input.items,
     promo: input.promo || '',
-    discount: input.discount,
+    /* Лише справжнє число. Давнє замовлення без цього поля — не
+       «знижка 0»: його воркер рахує сам, як і раніше. */
+    discount: Number.isFinite(input.discount) ? input.discount : undefined,
     shipping: input.shipping || 0,
     to: input.email,
     phone: input.phone || '',
