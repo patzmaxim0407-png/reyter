@@ -512,6 +512,8 @@ export interface GiftMapSpend {
   state: GiftSpendState;
   /** Останні цифри телефону, з якого платили; '' — невідомо. */
   tail: string;
+  /** Номер, на який покупець замінив це замовлення: почав спочатку. */
+  gone?: string;
 }
 
 export interface GiftMap {
@@ -583,7 +585,8 @@ function giftMap(v: unknown): GiftMap | null {
       returned: giftMoney(s.returned),
       due: giftMoney(s.due),
       state: spendState(s.state),
-      tail: String(s.tail || '').replace(/\D/g, '')
+      tail: String(s.tail || '').replace(/\D/g, ''),
+      ...(s.gone ? { gone: String(s.gone) } : {})
     }))
   };
 }
