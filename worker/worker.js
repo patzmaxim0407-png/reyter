@@ -767,9 +767,35 @@ async function catalogueNow(idToken) {
   return open.concat(mine);
 }
 
+/* Документ промокоду. Публічний код правила бази віддають усім,
+   персональний (поле email) — лише власникові тієї пошти. Спершу
+   питаємо БЕЗ токена: із простроченим база відмовила б і в
+   публічному. Не віддала — пробуємо правами самого покупця. */
+async function promoDoc(code, idToken) {
+  const path = 'promos/' + encodeURIComponent(code);
+  const open = await fbGet(path);
+  return open || !idToken ? open : fbGet(path, idToken);
+}
+
+/* Усі категорії товару: він може стояти в кількох одразу, і код
+   на будь-яку з них має спрацювати — як productCats() на сайті. */
+function productCats(p) {
+  const list = Array.isArray(p.categories) ? p.categories.filter(Boolean).map(String) : [];
+  const main = String(p.category || '');
+  if (main && !list.includes(main)) list.unshift(main);
+  return list;
+}
+
 /* Знижка за промокодом — ті самі правила, що й на сайті. Код тут
    не для зручності, а для безпеки: якщо повірити знижці з
-   браузера, у ній можна написати будь-що. */
+   браузера, у ній можна написати будь-що.
+
+   Двійник promoCheck() з app/lib/promo.ts; що обидва дають одне
+   число, стежить app/tools/promo-parity-check.ts.
+
+   perUser тут немає навмисно: лічильник зростає вже після першого
+   рахунку, і повторний рахунок за те саме замовлення втратив би
+   знижку, яку покупець уже отримав. */
 function promoOff(promo, lines, email, level) {
   if (!promo || promo.active === false) return 0;
 
@@ -797,11 +823,19 @@ function promoOff(promo, lines, email, level) {
   const min = Number(promo.minTotal) || 0;
   if (min > 0 && goods < min) return 0;
 
-  const list = Array.isArray(promo.list) ? promo.list.map(String) : [];
-  const fits = (l) =>
-    promo.scope === 'products' ? list.includes(l.id)
-    : promo.scope === 'categories' ? list.includes(String(l.category || ''))
-    : true;
+  /* Адмінка пише products і categories. Поле list не писав ніхто
+     з нинішнього коду — лишається запасним для дуже старих кодів. */
+  const picked = (own) =>
+    (Array.isArray(own) ? own : Array.isArray(promo.list) ? promo.list : []).map(String);
+  const fits = (l) => {
+    if (promo.excludeSale && l.sale) return false;
+    if (promo.scope === 'products') return picked(promo.products).includes(l.id);
+    if (promo.scope === 'categories') {
+      const want = picked(promo.categories);
+      return productCats(l).some((c) => want.includes(c));
+    }
+    return true;
+  };
   const base = lines.filter(fits).reduce((s, l) => s + l.price * l.qty, 0);
   if (base <= 0) return 0;
 
@@ -833,9 +867,10 @@ async function priceOrder(d, idToken) {
       id: String(p.id),
       name: String(p.name || p.id),
       category: String(p.category || ''),
+      categories: productCats(p),
       size: clip(raw.size, 12),
       price: Math.max(0, Math.round(Number(p.price) || 0)),
-      sale: p.sale === true,
+      sale: !!p.sale,
       qty: qty,
       /* Фото для сторінки оплати. Банк показує кошик, і без
          картинок там сірі заглушки — людина бачить рахунок на
@@ -848,14 +883,16 @@ async function priceOrder(d, idToken) {
   const goods = lines.reduce((s, l) => s + l.price * l.qty, 0);
 
   let off = 0;
-  const code = String(d.promo || '').trim().toUpperCase();
+  const code = String(d.promo || '').trim().toUpperCase().replace(/\s+/g, '');
   if (code) {
-    const promo = await fbGet('promos/' + encodeURIComponent(code));
+    const promo = await promoDoc(code, idToken);
     /* Рівень потрібен і промокоду: код може діяти не на всіх.
        Читаємо його раз і передаємо далі — нижче він знадобиться
        ще й для власної знижки за рівнем. */
     const lvl = idToken ? await loyaltyLevel(idToken) : 0;
-    off = promoOff(promo, lines, d.to || d.email || '', lvl);
+    /* Персональний код сайт звіряє з поштою АКАУНТА — тож і тут
+       вона перша, а пошта із запиту лишається для гостя. */
+    off = promoOff(promo, lines, emailFromToken(idToken) || d.to || d.email || '', lvl);
   }
 
   /* Доставку рахує перевізник на сайті, і підробити її в бік
@@ -1268,9 +1305,12 @@ function tooOften(ref) {
    ============================================================ */
 
 let PUBKEY = null;
+/* Коли востаннє перечитували ключ через підпис, що не зійшовся. */
+let PUBKEY_RETRY_AT = 0;
+const PUBKEY_RETRY_MS = 60_000;
 
-async function monoPubKey(env) {
-  if (PUBKEY) return PUBKEY;
+async function monoPubKey(env, fresh) {
+  if (PUBKEY && !fresh) return PUBKEY;
   const r = await monoCall(env, '/pubkey', { method: 'GET' });
   const raw = r.data && r.data.key;
   if (!raw) return null;
@@ -1284,18 +1324,55 @@ async function monoPubKey(env) {
   return PUBKEY;
 }
 
+/* Банк підписує у форматі ASN.1 DER: 30 len 02 len r 02 len s, а
+   WebCrypto розуміє лише сирі r і s, по 32 байти кожне. Без цього
+   перетворення КОЖЕН справжній вебхук діставав 403.
+
+   Числа в DER змінної довжини: спереду буває нуль (коли старший
+   біт одиниця), а малі числа коротші за 32 байти. Довжини звіряємо
+   суворо; усе, що не сходиться, — null, тобто «не підпис». */
+function rawSignature(sig) {
+  if (sig.length === 64) return sig;
+  if (sig.length < 8 || sig[0] !== 0x30 || sig[1] !== sig.length - 2) return null;
+
+  const out = new Uint8Array(64);
+  let at = 2;
+  for (const end of [32, 64]) {
+    const len = sig[at + 1];
+    const from = at + 2;
+    if (sig[at] !== 0x02 || !(len >= 1 && len <= 33) || from + len > sig.length) return null;
+    if (sig[from] & 0x80) return null; // відʼємне число
+    if (len > 1 && sig[from] === 0 && !(sig[from + 1] & 0x80)) return null; // зайвий нуль
+    const num = sig.subarray(sig[from] === 0 ? from + 1 : from, from + len);
+    if (num.length > 32) return null;
+    out.set(num, end - num.length);
+    at = from + len;
+  }
+  return at === sig.length ? out : null;
+}
+
 async function signedByMono(env, body, sign) {
   if (!sign) return false;
   try {
+    const sig = rawSignature(Uint8Array.from(atob(sign), (c) => c.charCodeAt(0)));
+    if (!sig) return false;
+    const data = new TextEncoder().encode(body);
+    const fits = (key) => crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, sig, data);
+
+    const cached = !!PUBKEY;
     const key = await monoPubKey(env);
     if (!key) return false;
-    const sig = Uint8Array.from(atob(sign), (c) => c.charCodeAt(0));
-    return await crypto.subtle.verify(
-      { name: 'ECDSA', hash: 'SHA-256' },
-      key,
-      sig,
-      new TextEncoder().encode(body)
-    );
+    if (await fits(key)) return true;
+
+    /* Не зійшлось — можливо, банк змінив ключ, а в нас старий.
+       Перечитуємо раз, і не частіше ніж раз на хвилину: інакше
+       чужими підписами можна було б засипати банк запитами. Ключ,
+       щойно взятий у банку, перечитувати немає чого. */
+    const now = Date.now();
+    if (!cached || now - PUBKEY_RETRY_AT < PUBKEY_RETRY_MS) return false;
+    PUBKEY_RETRY_AT = now;
+    const next = await monoPubKey(env, true);
+    return !!next && await fits(next);
   } catch (e) {
     return false;
   }

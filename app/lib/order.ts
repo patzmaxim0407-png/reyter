@@ -355,6 +355,23 @@ export function buildOrder(input: {
   return order;
 }
 
+/** Те саме замовлення без доставки в сумі — для повторного запису,
+ *  коли база відхилила перший.
+ *
+ *  Суму перераховуємо разом із полем: правила вимагають, щоб вона
+ *  дорівнювала «товари − знижка» (або те саме плюс доставка), і
+ *  сама лише shipping = 0 гарантовано давала б другу відмову. */
+export function withoutShipping(order: Order, note: string, t: (k: string) => string): Order {
+  const out: Order = {
+    ...order,
+    shipping: 0,
+    shippingNote: note,
+    total: Math.max(0, order.subtotal - order.discount)
+  };
+  out.message = buildMessage(out, t);
+  return out;
+}
+
 /* ---------- Перевірка полів ---------- */
 
 export const PHONE_RE = /^[+\d][\d\s()-]{8,}$/;
