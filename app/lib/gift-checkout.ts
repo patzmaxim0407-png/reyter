@@ -65,9 +65,11 @@ export function giftTakeRefusal(r: { reason: string; error: string }, lang: Lang
   return ui(REASONS.includes(r.reason) ? 'giftpay.' + r.reason : r.reason === 'off' ? 'giftpay.offline' : 'giftpay.notNow', lang);
 }
 
-/* Причину цих відмов воркер каже лише словами. */
+/* Причину цих відмов воркер каже лише словами; що слова ті самі,
+   стежить tools/gift-pay-check.ts. */
 const HELD = /тримає інше замовлення/i;
-const OFTEN = /хвилин/i;
+const OFTEN = /вже виставляли кілька рахунків/i;
+const MINUTE = /спробуйте (?:за (?:кілька )?хвилин|ще раз|трохи згодом)|зачекайте хвилину/i;
 const NO_GOODS = /жодного товару/i;
 
 /** Чому воркер відмовив — його словами: «нічого не лишилось» і
@@ -84,6 +86,7 @@ export function giftRefusal(bill: Pick<PayInvoice, 'reason' | 'error' | 'lost'>,
     : REASONS.includes(bill.reason || '') ? giftReasonKey(bill.reason)
     : NO_GOODS.test(bill.error) ? 'giftpay.noGoods'
     : OFTEN.test(bill.error) ? 'giftpay.often'
+    : MINUTE.test(bill.error) ? 'giftpay.minute'
     : 'giftpay.refused';
   return ui(key, lang);
 }
