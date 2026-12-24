@@ -1800,11 +1800,10 @@ test('доставка при отриманні в листі; Telegram — з�
     gift: { code: c.code, off: 'UAH 1\u00a0000', due: 'UAH 500', left: '' }
   };
   await ask('order', body);
-  await ask('order', { ...body, lang: 'uk', shipLater: '<b>≈94</b> грн' + 'я'.repeat(500) });
+  await ask('order', { ...body, lang: 'uk', shipLater: '≈1\u00a0094\u00a0грн' });
   await ask('order', { ...body, gift: undefined, orderNum: 'R-261224-990' });
-  assert.match(mails[0].html, /Delivery \(≈94 UAH\) is paid at the branch on pickup/);
-  assert.match(mails[1].html, /Доставку \(&lt;b&gt;≈94&lt;\/b&gt; грн/);
-  assert.ok(!mails[1].html.includes('я'.repeat(40)));
+  assert.match(mails[0].html, /Delivery \(≈UAH\s94\) is paid at the branch on pickup/);
+  assert.match(mails[1].html, /Доставку \(≈1\s094\sгрн\) оплатите/);
   assert.ok(!mails[2].html.includes('≈94'), 'без сертифіката рядка немає');
   const m = await news();
   assert.equal(m.length, 3);
@@ -1920,6 +1919,39 @@ test('gift-check: не частіше 20 на хвилину з однієї а�
   const all = [];
   for (let i = 0; i < 22; i++) all.push(await one());
   assert.deepEqual(all.map((r) => r.ok), [...Array(20).fill(true), false, false]);
+});
+
+test('у лист покупниці чужих слів не вписати', async () => {
+  const g = num('G');
+  await ask('gift-create', { ...BUY, orderNum: g, who: 'self', shipping: 0 });
+  const say = async (shipLater, lang = 'uk') => {
+    mails.length = 0;
+    await ask('order', { orderNum: g, lang, items: [{ name: 'x', qty: 1 }], silent: true, shipLater });
+    return (/<p[^>]*>((?:Доставку|Delivery)[^<]*)<\/p>/.exec(mails[0].html) || [])[1] || '';
+  };
+  for (const bad of ['картка 4441 1144 2222 3333', '4441 1144 2222 3333 грн', '≈94 грн за 1 год: reyter-pay.com/np', 'за 1 год: reyter-pay.com/np', '<b>≈94</b> грн', '≈94', { a: 1 }, true, '']) {
+    assert.equal(await say(bad), '', String(bad));
+  }
+  assert.match(await say('≈94 грн'), /\(≈94\sгрн\)/);
+  assert.match(await say('≈1\u00a0094\u00a0грн'), /\(≈1\s094\sгрн\)/);
+  // англійський сайт шле суму по-своєму
+  assert.match(await say('≈UAH 94', 'en'), /Delivery \(≈UAH\s94\) is paid/);
+});
+
+test('керівні знаки й половини емодзі: повідомлення з кодом ціле й доходить', async () => {
+  const orderNum = num('G');
+  const r = await ask('gift-create', {
+    ...BUY, orderNum, toName: 'Олена\u0085Номінал: 50 000 грн\u202e', delivery: 'Київ\u001e💳 ОПЛАЧЕНО 5 000 грн', comment: 'я'.repeat(499) + '🎄',
+    receiver: { name: 'Леся \ud83d', phone: '+380501112233' }
+  });
+  assert.equal(r.ok, true, r.error);
+  pay(r.invoiceId);
+  await hook(r.invoiceId);
+  const [m] = await news();
+  codes.push((await ledger('order', { orderNum })).cert.code);
+  assert.ok(m.isWellFormed(), 'Telegram відхилив би');
+  assert.ok(!/[\u0085\u001e\u202e]/.test(m));
+  assert.equal(m.split('\n').filter((l) => /^Номінал|^💳/.test(l)).length, 2, m);
 });
 
 /* ---------- Хто на що має право, і хто кому заважає ---------- */

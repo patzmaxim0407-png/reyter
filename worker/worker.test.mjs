@@ -12,7 +12,9 @@ const exposed = source + `\nexport const __metaTestForNode = {
   metaCookie,
   metaEventId,
   rememberMetaPurchase,
-  sendMetaPurchase
+  sendMetaPurchase,
+  flat,
+  clip
 };\n`;
 const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(exposed).toString('base64');
 const { __metaTestForNode: __metaTest } = await import(moduleUrl);
@@ -528,4 +530,22 @@ try {
     globalThis.setTimeout = realTimer;
     globalThis.fetch = originalFetch;
   }
+}
+
+/* Чистка рядка — двічі: worker.js живе без import. Розійдуться —
+   знак, який прибирає один, домалює рядок у повідомленні другого. */
+{
+  const { flat, clip } = __metaTest;
+  const { line } = await import('./gifts.js');
+  const cases = [
+    'Олена\u0085Номінал: 50 000 грн', 'а\u001eб', '\u202e00055\u202c', '\u2066x\u2069', 'а\u2028б\u2029в', 'а\r\n\t б', '  а  ',
+    '1\u00a0500\u00a0грн', '\u00a0\u00a0', 'родина 👨‍👩‍👧', 'половина \ud83d', '\ude00 інша', 'а\u0000б', null, undefined, 42, 'я'.repeat(600)
+  ];
+  for (const s of cases) assert.equal(flat(s, 500), line(s, 500), JSON.stringify(s));
+  assert.equal(flat(cases[0], 100), 'Олена Номінал: 50 000 грн');
+  assert.equal(flat('\u202eа\u2066б', 9), 'а б');
+  assert.equal(flat('1\u00a0500 грн', 9), '1\u00a0500 грн');
+  assert.equal(flat('👨‍👩‍👧', 20), '👨‍👩‍👧');
+  for (let n = 1; n < 8; n++) for (const f of [flat, line, clip]) assert.ok(f('аб🎄🎄в', n).isWellFormed(), f.name + ' ' + n);
+  console.log('✓ Чистка рядків: однакова у воркері й реєстрі');
 }

@@ -103,7 +103,10 @@ const whole = (v) => {
   const n = typeof v === 'number' ? v : typeof v === 'string' && /^\d+$/.test(v.trim()) ? Number(v) : NaN;
   return Number.isSafeInteger(n) && n >= 0 ? n : -1;
 };
-const line = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max);
+/** Одним рядком і без знаків, якими в повідомленні домальовують
+ *  чуже. Двійник — flat у worker.js. */
+const DIRT = /(?:[^\S\u00a0\u202f]|[\p{Cc}\p{Cs}\p{Bidi_Control}])+/gu;
+export const line = (v, max) => String(v == null ? '' : v).replace(DIRT, ' ').trim().slice(0, max).replace(/[\ud800-\udbff]$/, '');
 /* 067… і +38067… — та сама людина. */
 const phoneTail = (v) => String(v == null ? '' : v).replace(/\D/g, '').slice(-9);
 const no = (reason, error, more) => ({ ok: false, reason, error, ...more });

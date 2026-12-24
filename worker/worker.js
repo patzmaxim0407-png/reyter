@@ -48,14 +48,27 @@ function esc(s) {
 
 /* Обрізаємо все, що приходить ззовні, щоб лист не роздували */
 function clip(s, max) {
-  return String(s == null ? '' : s).slice(0, max);
+  /* Емодзі — це два знаки. Половину Telegram не приймає зовсім, і
+     новина з кодом не дійшла б ніколи. */
+  return String(s == null ? '' : s).slice(0, max).replace(/[\ud800-\udbff]$/, '');
 }
 
 /* Те саме, але одним рядком. У повідомленні магазину рядки — це
    наші слова: з переносом покупець домалював би в ньому своє
-   «сплачено». Нерозривний пробіл у «1 500 грн» лишаємо. */
+   «сплачено». Тому геть і керівні знаки, і ті, що перевертають
+   напрям письма, і половини емодзі. Нерозривний пробіл у «1 500 грн»
+   лишаємо. Двійник — line у gifts.js, однаковість стереже
+   worker.test.mjs. */
+const DIRT = /(?:[^\S\u00a0\u202f]|[\p{Cc}\p{Cs}\p{Bidi_Control}])+/gu;
 function flat(s, max) {
-  return clip(s, max * 4).replace(/(?:[^\S\u00a0\u202f]|\u0085)+/g, ' ').trim().slice(0, max);
+  return clip(clip(s, max * 4).replace(DIRT, ' ').trim(), max);
+}
+/** «≈94 грн» із сайту → 94. Лист про купівлю йде справжній покупниці,
+ *  а надіслати цей запит може кожен, хто вгадав номер: у наші слова
+ *  пускаємо число, а не чужий рядок із «реквізитами». */
+function laterSum(s) {
+  const m = /^≈\s?(?:UAH\s(\d[\d\s]{0,4})|(\d[\d\s]{0,4})\sгрн\.?)$/.exec(flat(s, 30));
+  return m ? Number((m[1] || m[2]).replace(/\s/g, '')) : 0;
 }
 const quoted = (comment) => '💬 Коментар покупця: «' + flat(comment, 500) + '»';
 
@@ -69,7 +82,7 @@ function letterHTML(d) {
     goods: 'Items', discount: 'Discount', shippingCost: 'Shipping',
     next: 'Our manager will contact you shortly to confirm the order. You can track its status in your account.',
     confirm: 'We will contact you via',
-    later: (sum) => 'Delivery (' + sum.replace(/\s*грн\.?/, ' UAH') + ') is paid at the branch on pickup',
+    later: (sum) => 'Delivery (≈' + sum + ') is paid at the branch on pickup',
     gift: 'Gift card', due: 'To pay', left: 'Left on the gift card',
     giftGot: 'We have received your gift card order — thank you 💙',
     giftNext: 'As soon as the payment goes through, we will prepare the gift card and our manager will send it.',
@@ -82,7 +95,7 @@ function letterHTML(d) {
     goods: 'Товари', discount: 'Знижка', shippingCost: 'Доставка',
     next: 'Найближчим часом менеджер звʼяжеться з вами для підтвердження. Статус замовлення можна відстежувати у своєму кабінеті.',
     confirm: 'Звʼяжемось із вами через',
-    later: (sum) => 'Доставку (' + sum + ') оплатите у відділенні при отриманні',
+    later: (sum) => 'Доставку (≈' + sum + ') оплатите у відділенні при отриманні',
     gift: 'Сертифікат', due: 'До сплати', left: 'На сертифікаті лишиться',
     giftGot: 'Ми отримали ваше замовлення на подарунковий сертифікат — дякуємо 💙',
     giftNext: 'Щойно оплата пройде, ми оформимо сертифікат, і менеджер його надішле.',
@@ -96,7 +109,7 @@ function letterHTML(d) {
   const gift = !buy && d.gift && typeof d.gift === 'object' ? d.gift : null;
   /* «До сплати 0 грн» обіцяє більше, ніж є, коли доставку людина ще
      платитиме сама. */
-  const later = !d.shipping && (gift || (buy && buy.kind === 'print')) ? flat(d.shipLater, 30) : '';
+  const later = !d.shipping && (gift || (buy && buy.kind === 'print')) ? laterSum(d.shipLater) : 0;
 
   const siteUrl = 'https://reyter.men/' + (en ? '?lang=en' : '');
 
@@ -188,7 +201,7 @@ function letterHTML(d) {
             sums +
           '</table>' +
           (later
-            ? '<p style="margin:12px 0 0;font-size:14px;line-height:1.6;color:#6e6a5e">' + esc(T.later(later)) + '</p>'
+            ? '<p style="margin:12px 0 0;font-size:14px;line-height:1.6;color:#6e6a5e">' + esc(T.later(uah(later, d.lang))) + '</p>'
             : '') +
           (d.note
             ? '<p style="margin:12px 0 0;font-size:14px;line-height:1.6;color:#6e6a5e">' + esc(clip(d.note, 200)) + '</p>'
@@ -544,7 +557,7 @@ function orderText(d, warn) {
   if (d.comment) L.push('', quoted(d.comment));
 
   const text = L.join('\n');
-  return text.length > TG_LIMIT ? text.slice(0, TG_LIMIT) + '\n…' : text;
+  return text.length > TG_LIMIT ? clip(text, TG_LIMIT) + '\n…' : text;
 }
 
 async function tgSendOne(token, chatId, text, entities) {
