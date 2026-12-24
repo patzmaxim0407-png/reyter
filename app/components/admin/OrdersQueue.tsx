@@ -5,6 +5,7 @@ import OrderCard from './OrderCard';
 import OrderRow from './OrderRow';
 import {
   BANDS,
+  nextStepOf,
   queue,
   statusInfo,
   type AdminOrder,
@@ -14,7 +15,9 @@ import {
 } from '@/lib/admin/orders';
 import type { Catalogue } from '@/lib/catalog';
 import { shortLabel, alarm, parcelState, type Parcel } from '@/lib/admin/np';
-import { payLabel, payTone, type PaySum, type PayStatus } from '@/lib/pay';
+import { giftBadge, noParcel, orderMoney } from '@/lib/admin/gifts';
+import { isGiftBuy } from '@/lib/gift';
+import { payLabel, payTone, type GiftMap, type PaySum, type PayStatus } from '@/lib/pay';
 
 /* ============================================================
    Черга справ
@@ -52,6 +55,10 @@ export default function OrdersQueue({
   payMoney,
   onRefundExtra,
   onFindPay,
+  gifts,
+  giftBusy,
+  onGiftBack,
+  onGiftApply,
   onStatus,
   onEdit,
   onField,
@@ -78,6 +85,12 @@ export default function OrdersQueue({
   payMoney?(o: AdminOrder): PaySum | undefined;
   onRefundExtra?(o: AdminOrder): void;
   onFindPay?(o: AdminOrder): void;
+  /** Що каже про сертифікати реєстр. null — не відповів. */
+  gifts?: GiftMap | null;
+  /** Дія із сертифікатом у дорозі: кнопки чекають. */
+  giftBusy?: boolean;
+  onGiftBack?(o: AdminOrder, amount?: number): void;
+  onGiftApply?(o: AdminOrder): void;
   onStatus(o: AdminOrder, next: string): void | Promise<void>;
   onEdit?(o: AdminOrder): void;
   onField?(o: AdminOrder, field: 'ttn' | 'note', value: string): void;
@@ -159,6 +172,9 @@ export default function OrdersQueue({
                     : undefined;
                 })()}
                 pay={(() => {
+                  // поки перша відповідь у дорозі, тривогу не піднімаємо
+                  const mark = gifts === undefined ? null : giftBadge(orderMoney(order, gifts));
+                  if (mark) return mark;
                   const r = payOf?.(order);
                   return r ? { text: payLabel(r.state), tone: payTone(r.state) } : undefined;
                 })()}
@@ -170,7 +186,7 @@ export default function OrdersQueue({
                 action={
                   band.action
                     ? {
-                        label: sending === order._id ? 'Хвилинку…' : band.action,
+                        label: sending === order._id ? 'Хвилинку…' : actionOf(order, band),
                         busy: sending === order._id,
                         onClick: async () => {
                           if (sending) return;
@@ -207,6 +223,10 @@ export default function OrdersQueue({
                     payMoney={payMoney ? payMoney(order) : undefined}
                     onRefundExtra={onRefundExtra ? () => onRefundExtra(order) : undefined}
                     onFindPay={onFindPay ? () => onFindPay(order) : undefined}
+                    gifts={gifts}
+                    giftBusy={giftBusy}
+                    onGiftBack={onGiftBack ? (n) => onGiftBack(order, n) : undefined}
+                    onGiftApply={onGiftApply ? () => onGiftApply(order) : undefined}
                     onStatus={(next) => onStatus(order, next)}
                     onEdit={onEdit ? () => onEdit(order) : undefined}
                     onField={onField ? (f, v) => onField(order, f, v) : undefined}
@@ -248,13 +268,22 @@ async function runBandAction(
   expand: () => void
 ) {
   if (band.id === 'confirm') return onStatus(o, 'confirmed');
-  if (band.id === 'pack') return onStatus(o, 'shipped');
+  if (band.id === 'pack') return onStatus(o, noParcel(o) ? 'done' : 'shipped');
   if (band.id === 'close') return onStatus(o, 'done');
   expand();
 }
 
+/** Підпис кнопки. Сертифікат не «збирають»: друкований друкують і
+ *  відправляють, електронний — надсилають. */
+function actionOf(o: AdminOrder, band: Band): string {
+  if (band.id !== 'pack' || !isGiftBuy(o)) return band.action;
+  if (noParcel(o)) return nextStepOf(o)?.label ?? band.action;
+  return o.status === 'packing' ? band.action : 'Надрукувати й відправити';
+}
+
 /** Куди їде — одним рядком. */
-function placeOf(o: AdminOrder): string {
+export function placeOf(o: AdminOrder): string {
+  if (noParcel(o)) return 'Електронний сертифікат';
   const c = (o.customer ?? {}) as Record<string, unknown>;
   return [c.city, c.branch].filter(Boolean).join(', ');
 }

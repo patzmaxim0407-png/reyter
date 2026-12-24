@@ -1,0 +1,470 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { GiftCode, GiftContact } from './GiftBlock';
+import { useAsk } from './AskProvider';
+import { useToast } from '../Toasts';
+import { fmt } from '@/lib/catalog';
+import { db } from '@/lib/firebase';
+import { giftList, giftSet, type GiftCert, type GiftOp, type GiftSpend, type GiftTotals } from '@/lib/gift-api';
+import {
+  CERT_GROUPS,
+  askedSum,
+  certGroup,
+  findCerts,
+  listTrouble,
+  patchCerts,
+  type CertGroup
+} from '@/lib/admin/gifts';
+import { PAGE_SIZE, logGift, type GiftLogEntry } from '@/lib/admin/orders';
+import { KEY_WORKER, loadAdminSettings } from '@/lib/admin/settings';
+
+/* ============================================================
+   Сертифікати
+   ------------------------------------------------------------
+   Усе тут — слова реєстру воркера. Замовлення в базі для цього
+   екрана не джерело: залишок, порахований із них, розійшовся б
+   із тим, що справді можна витратити.
+   ============================================================ */
+
+type Load =
+  | { kind: 'wait' }
+  | { kind: 'nokey' }
+  | { kind: 'nourl' }
+  | { kind: 'error'; text: string }
+  | { kind: 'ok'; certs: GiftCert[]; totals: GiftTotals };
+
+export default function GiftsAdmin({ by }: { by: string }) {
+  const [load, setLoad] = useState<Load>({ kind: 'wait' });
+  const [access, setAccess] = useState<{ url: string; key: string } | null>(null);
+
+  useEffect(() => {
+    const d = db();
+    if (!d) {
+      setLoad({ kind: 'error', text: 'Немає звʼязку з базою' });
+      return;
+    }
+    let alive = true;
+    void loadAdminSettings(d).then((s) => {
+      if (!alive) return;
+      const set = (s || {}) as Record<string, string>;
+      let own = '';
+      try {
+        own = localStorage.getItem(KEY_WORKER) || '';
+      } catch {
+        /* приватне вікно — лишається спільний ключ */
+      }
+      setAccess({ url: String(set.workerUrl || ''), key: own || String(set.adminKey || '') });
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const refresh = useCallback(async () => {
+    if (!access) return;
+    if (!access.url) return setLoad({ kind: 'nourl' });
+    if (!access.key) return setLoad({ kind: 'nokey' });
+    const r = await giftList(access.url, access.key);
+    setLoad(
+      r.ok
+        ? { kind: 'ok', certs: r.certs, totals: r.totals }
+        : { kind: 'error', text: listTrouble(r.error) }
+    );
+  }, [access]);
+
+  useEffect(() => {
+    void refresh();
+    const wake = () => {
+      if (!document.hidden) void refresh();
+    };
+    document.addEventListener('visibilitychange', wake);
+    return () => document.removeEventListener('visibilitychange', wake);
+  }, [refresh]);
+
+  const act = useCallback(
+    async (op: GiftOp) => {
+      if (!access) return { ok: false, error: 'Немає доступу до воркера' };
+      const r = await giftSet(access.url, access.key, op);
+      /* Суми — з відповіді, одразу: список міг би й не дійти, а
+         стара сума поруч із живою кнопкою просить натиснути ще. */
+      if (r.ok) setLoad((l) => (l.kind === 'ok' ? { ...l, certs: patchCerts(l.certs, r.cert, r.spend) } : l));
+      return { ok: r.ok, error: r.error };
+    },
+    [access]
+  );
+
+  const log = useCallback(
+    async (num: string, op: GiftLogEntry['op'], amount: number) => {
+      const d = db();
+      if (d) await logGift(d, num, { op, amount, by });
+    },
+    [by]
+  );
+
+  return <GiftsView load={load} onRefresh={refresh} act={act} log={log} />;
+}
+
+/** Сам екран — окремо від того, звідки беруться дані. */
+export function GiftsView({
+  load,
+  onRefresh,
+  act,
+  log
+}: {
+  load: Load;
+  onRefresh(): void | Promise<void>;
+  act(op: GiftOp): Promise<{ ok: boolean; error: string }>;
+  log(num: string, op: GiftLogEntry['op'], amount: number): Promise<void>;
+}) {
+  const ask = useAsk();
+  const toast = useToast();
+  const [search, setSearch] = useState('');
+  const [group, setGroup] = useState<CertGroup | 'all'>('all');
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  /* Поки одна дія йде, решту блокуємо: друге натискання повернуло
+     б ті самі гроші вдруге. */
+  const [busy, setBusy] = useState(false);
+  const lock = useRef(false);
+
+  const certs = load.kind === 'ok' ? load.certs : null;
+  const found = useMemo(
+    () =>
+      findCerts(certs ?? [], search).filter((c) => group === 'all' || certGroup(c) === group),
+    [certs, search, group]
+  );
+  const shown = found.slice(0, limit);
+
+  async function run(op: GiftOp, amount: number, done: string) {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    try {
+      const r = await act(op);
+      if (!r.ok) {
+        toast('Не вийшло. ' + r.error);
+        return;
+      }
+      toast(done, 'success');
+      await log(op.orderNum, op.op, amount).catch(() =>
+        toast('Зроблено, але запис в історію замовлення не ліг')
+      );
+      await onRefresh();
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function onBack(c: GiftCert, s: GiftSpend) {
+    const max = Math.max(0, s.amount - s.returned);
+    const answer = await ask({
+      title: 'Повернути гроші на ' + c.code + '?',
+      text:
+        'За замовлення №' + s.orderNum + ' списано ' + fmt(max) + ' грн. Порожнє поле — повернути всі ' +
+        fmt(max) + ' грн; щоб повернути частину, впишіть суму.',
+      okText: 'Повернути',
+      danger: true,
+      input: '',
+      label: 'Сума, грн',
+      placeholder: String(max)
+    });
+    if (typeof answer !== 'string') return;
+    const part = answer.trim() ? askedSum(answer, max) : max;
+    if (!part) return toast('Впишіть цілу суму від 1 до ' + fmt(max) + ' грн');
+    await run(
+      { op: 'back', orderNum: s.orderNum, ...(part < max ? { amount: part } : {}) },
+      part,
+      fmt(part) + ' грн повернуто на ' + c.code + ' ✓'
+    );
+  }
+
+  async function onBlock(c: GiftCert) {
+    const answer = await ask({
+      title: 'Заблокувати ' + c.code + '?',
+      text:
+        'На ньому ' + fmt(c.left) + ' грн із ' + fmt(c.nominal) +
+        '. Розрахуватись ним не вийде, поки не розблокуєте. Гроші покупцеві це не повертає.',
+      okText: 'Заблокувати ' + fmt(c.left) + ' грн',
+      danger: true,
+      input: '',
+      label: 'Причина (необовʼязково)',
+      placeholder: 'напр.: загубили, код побачив хтось інший'
+    });
+    if (typeof answer !== 'string') return;
+    await run({ op: 'block', orderNum: c.orderNum, note: answer.trim() }, 0, c.code + ' заблоковано ✓');
+  }
+
+  async function onUnblock(c: GiftCert) {
+    const yes = await ask({
+      title: 'Розблокувати сертифікат?',
+      text:
+        'Ним знову можна буде розрахуватись: на балансі ' + fmt(c.left) + ' грн.' +
+        (c.note ? '\n\nЗаблоковано через: ' + c.note + '.' : '') +
+        '\n\nЯкщо гроші за нього вже повернули покупцеві — не розблоковуйте.',
+      okText: 'Розблокувати ' + fmt(c.left) + ' грн',
+      danger: true
+    });
+    if (yes !== true) return;
+    await run({ op: 'unblock', orderNum: c.orderNum, note: '' }, 0, 'Сертифікат знову діє ✓');
+  }
+
+  if (load.kind === 'wait') {
+    return <div className="a-empty">Питаємо реєстр сертифікатів…</div>;
+  }
+  if (load.kind === 'nourl' || load.kind === 'nokey') {
+    return (
+      <div className="a-empty">
+        {load.kind === 'nourl'
+          ? 'Не вказано адресу воркера. Впишіть її в налаштуваннях — сертифікати живуть там.'
+          : 'Не вписано ключ адміністратора. Додайте його в налаштуваннях: коди сертифікатів без ключа воркер не віддає.'}
+      </div>
+    );
+  }
+  if (load.kind === 'error') {
+    return (
+      <div className="a-empty gf-trouble">
+        <p>Сертифікати не завантажились. {load.text}</p>
+        <button className="btn btn--ghost btn--sm" type="button" onClick={() => void onRefresh()}>
+          Спробувати ще раз
+        </button>
+      </div>
+    );
+  }
+
+  const { totals } = load;
+  return (
+    <>
+      <div className="ao-stats">
+        <div className="ao-stat">
+          <b>{fmt(totals.sold)} грн</b>
+          <span>продано · {totals.count} шт</span>
+        </div>
+        <div className="ao-stat">
+          <b>{fmt(totals.spent)} грн</b>
+          <span>використано</span>
+        </div>
+        <div className="ao-stat">
+          <b>{fmt(totals.left)} грн</b>
+          <span>на балансах — ще прийдуть товаром</span>
+        </div>
+        <div className="ao-stat">
+          <b>{fmt(totals.waiting)}</b>
+          <span>не оплачено</span>
+        </div>
+      </div>
+
+      {load.certs.length ? (
+        <>
+          <div className="gf-bar">
+            <input
+              className="ao-search"
+              type="search"
+              aria-label="Пошук сертифіката"
+              placeholder="Код, імʼя, телефон або номер замовлення"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setLimit(PAGE_SIZE);
+              }}
+            />
+            <select
+              className="gf-bar__state"
+              aria-label="Стан"
+              value={group}
+              onChange={(e) => {
+                setGroup(e.target.value as CertGroup | 'all');
+                setLimit(PAGE_SIZE);
+              }}
+            >
+              <option value="all">Усі стани</option>
+              {(Object.keys(CERT_GROUPS) as CertGroup[]).map((id) => (
+                <option value={id} key={id}>
+                  {CERT_GROUPS[id].title} ({load.certs.filter((c) => certGroup(c) === id).length})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="ao-list">
+            {shown.map((c) => (
+              <CertCard
+                key={c.orderNum}
+                c={c}
+                busy={busy}
+                onBack={(s) => void onBack(c, s)}
+                onBlock={() => void onBlock(c)}
+                onUnblock={() => void onUnblock(c)}
+              />
+            ))}
+            {!shown.length ? (
+              <div className="a-empty">
+                Нічого не знайдено. Перевірте код або виберіть «Усі стани».
+              </div>
+            ) : null}
+            {found.length > shown.length ? (
+              <button
+                className="btn btn--ghost ao-more"
+                type="button"
+                onClick={() => setLimit((n) => n + PAGE_SIZE)}
+              >
+                Показати ще {Math.min(PAGE_SIZE, found.length - shown.length)} із{' '}
+                {found.length - shown.length}
+              </button>
+            ) : null}
+          </div>
+        </>
+      ) : (
+        <div className="a-empty">
+          Сертифікатів ще не купували. Щойно хтось оформить перший, він зʼявиться тут, а код —
+          після оплати.
+        </div>
+      )}
+    </>
+  );
+}
+
+const orderHref = (num: string) => '/admin/orders?q=' + encodeURIComponent(num);
+
+/* Нерозривний пробіл: інакше «р.» лишається саме в рядку. */
+function dayOf(iso: string): string {
+  const d = new Date(iso);
+  return iso && !Number.isNaN(d.getTime())
+    ? d.toLocaleDateString('uk-UA', { day: 'numeric', month: 'short', year: 'numeric' }).replace(/ (?=р\.)/, '\u00a0')
+    : '';
+}
+
+function CertCard({
+  c,
+  busy,
+  onBack,
+  onBlock,
+  onUnblock
+}: {
+  c: GiftCert;
+  busy: boolean;
+  onBack(s: GiftSpend): void;
+  onBlock(): void;
+  onUnblock(): void;
+}) {
+  const group = CERT_GROUPS[certGroup(c)];
+  const online = c.kind === 'online';
+  const { info } = c;
+  const ready = c.state === 'active';
+
+  return (
+    <article className={'ao-card a-promo gf-card ' + group.cls}>
+      <div className="gf-card__top">
+        {/* Заблокований показуємо без кнопки «Копіювати»: код
+            потрібен, щоб упізнати його, а не щоб роздати. */}
+        {ready && c.code ? (
+          <GiftCode code={c.code} />
+        ) : (
+          <span className="gf-code">
+            <b className={c.code ? 'is-dead' : 'is-none'}>{c.code || 'Код — після оплати'}</b>
+          </span>
+        )}
+        <i className={'gf-state ' + group.cls}>{group.title}</i>
+        <span className="gf-card__sum">
+          <b>{fmt(c.left)} грн</b>
+          <i>із {fmt(c.nominal)}</i>
+        </span>
+      </div>
+
+      {c.held ? (
+        <p className="ao-note">
+          Ще {fmt(c.held)} грн відкладено під замовлення, які чекають доплати.
+        </p>
+      ) : null}
+      {c.note ? <p className="ao-note">Примітка: {c.note}</p> : null}
+
+      <dl className="gf-facts">
+        <dt>На імʼя</dt>
+        <dd>
+          <b>{c.toName || '—'}</b>
+        </dd>
+        <dt>{online ? 'Електронний' : 'Друкований'}</dt>
+        <dd>
+          {online ? (
+            <GiftContact via={info.via} at={info.at} />
+          ) : (
+            <>
+              {info.delivery || '—'}
+              {info.receiver
+                ? ' · отримувач ' + [info.receiver.name, info.receiver.phone].filter(Boolean).join(', ')
+                : ''}
+            </>
+          )}
+        </dd>
+        <dt>Покупець</dt>
+        <dd>
+          {info.buyer.name || '—'}
+          {info.buyer.phone ? (
+            <>
+              {' · '}
+              <a href={'tel:' + info.buyer.phone.replace(/[^\d+]/g, '')}>{info.buyer.phone}</a>
+            </>
+          ) : null}
+        </dd>
+        <dt>Замовлення</dt>
+        <dd>
+          <a href={orderHref(c.orderNum)}>№{c.orderNum}</a>
+          {dayOf(c.paid || c.made) ? ' · ' + (c.paid ? 'оплачено ' : 'оформлено ') + dayOf(c.paid || c.made) : ''}
+        </dd>
+      </dl>
+
+      {c.spends.length ? (
+        <ul className="gf-spends" aria-label="Історія списань">
+          {c.spends.map((s) => {
+            const net = Math.max(0, s.amount - s.returned);
+            return (
+              <li key={s.orderNum}>
+                <a href={orderHref(s.orderNum)}>№{s.orderNum}</a>
+                <span>
+                  {s.state === 'held'
+                    ? 'чекає доплати ' + fmt(s.due) + ' грн'
+                    : s.state === 'back' || !net
+                      ? 'повернуто'
+                      : s.returned
+                        ? 'списано, ' + fmt(s.returned) + ' грн повернуто'
+                        : 'списано'}
+                  {dayOf(s.changed || s.made) ? ' · ' + dayOf(s.changed || s.made) : ''}
+                </span>
+                <b>{fmt(s.state === 'back' ? s.amount : net)} грн</b>
+                {s.state === 'spent' && net > 0 ? (
+                  <button
+                    className="btn btn--ghost btn--sm"
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onBack(s)}
+                  >
+                    Повернути
+                  </button>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+
+      {c.state !== 'waiting' ? (
+        <div className="ao-card__actions">
+          {ready ? (
+            <button
+              className="btn btn--ghost btn--sm ao-danger"
+              type="button"
+              disabled={busy}
+              onClick={onBlock}
+            >
+              Заблокувати
+            </button>
+          ) : (
+            <button className="btn btn--ghost btn--sm" type="button" disabled={busy} onClick={onUnblock}>
+              Розблокувати
+            </button>
+          )}
+        </div>
+      ) : null}
+    </article>
+  );
+}

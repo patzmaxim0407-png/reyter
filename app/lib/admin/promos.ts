@@ -37,6 +37,7 @@ import { fmt } from '../catalog';
 // параметр db у функціях запису зайнятий самим зʼєднанням
 import { db as firestore } from '../firebase';
 import { EMAIL_RE } from '../order';
+import { looksLikeGiftCode } from './gifts';
 import { promoCheck, promoNormalize } from '../promo';
 import type { Promo, PromoItem, PromoResult, PromoScope, PromoType } from '../promo';
 import type { Category, Product } from '../types';
@@ -404,6 +405,12 @@ export function planPromoSave(input: PromoSaveInput): PromoSaveResult {
      символів вузький навмисно. */
   if (!/^[A-Z0-9_-]{3,24}$/.test(p.code ?? '')) {
     return err('Код: 3–24 символи, лише латиниця, цифри, дефіс або підкреслення');
+  }
+  /* Поле в кошику одне на промокод і сертифікат, а RG- — початок
+     коду сертифіката. Створений раніше лишаємо редагованим: його
+     ще треба мати змогу вимкнути. */
+  if (!input.editingCode && looksLikeGiftCode(p.code ?? '')) {
+    return err('З RG починаються коди сертифікатів — такий промокод у кошику не спрацює. Оберіть інший');
   }
   if (!p.value || p.value <= 0) return err('Вкажіть розмір знижки');
   if (p.type === 'percent' && p.value > 100) return err('Відсоток не може бути більшим за 100');

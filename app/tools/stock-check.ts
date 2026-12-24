@@ -54,6 +54,7 @@ import {
   type Restock,
   type StockState
 } from '../lib/admin/stock.ts';
+import { giftItems } from '../lib/gift.ts';
 import type { Product, Stock } from '../lib/types.ts';
 
 let failed = 0;
@@ -628,6 +629,13 @@ for (const type of [...new Set(asked)]) {
 
   const row = stockRow(st, piece);
   ok('у рядку складу немає розмірних клітинок', row.cells.length === 0, String(row.cells.length));
+}
+
+/* ---------- Сертифікат ---------- */
+{
+  const order = { num: 'G-1', items: giftItems(1000, 'print') } as never;
+  ok('сертифікат нічого не списує', stockUnits(order).length === 0, String(stockUnits(order).length));
+  ok('і нестачі не дає', stockShortage(s, order).length === 0, stockShortage(s, order).join('; '));
 }
 
 console.log('\n' + (failed ? `розбіжностей: ${failed}` : 'усе зійшлося'));

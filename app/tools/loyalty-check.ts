@@ -32,6 +32,7 @@ import {
   type LevelNo,
   type Member
 } from '../lib/loyalty.ts';
+import { giftItems } from '../lib/gift.ts';
 import { paidForGoods, planStatusChange, type AdminOrder } from '../lib/admin/orders.ts';
 import {
   findMembers,
@@ -625,6 +626,36 @@ console.log('\nПРАВИЛА БАЗИ');
   ok('сьогоднішній термін — це нуль днів', daysLeft('2026-08-16', now) === 0, String(daysLeft('2026-08-16', now)));
   ok('минулий термін відʼємний', (daysLeft('2026-08-01', now) ?? 0) < 0);
   ok('без терміну немає й числа', daysLeft(null, now) === null);
+}
+
+/* ---------- Сертифікат ----------
+   Бали — за товар, і один раз: купівля сертифіката їх не дає,
+   замовлення, оплачене ним, дає повністю. */
+console.log('\nСЕРТИФІКАТ');
+{
+  const buying = {
+    num: 'G-260915-10001', email: 'petro@ukr.net', status: 'done', date: '2026-09-15T10:00:00Z',
+    subtotal: 1100, discount: 0, shipping: 80, total: 1180, items: giftItems(1000, 'print'),
+    customer: { giftBuy: { nominal: 1000, fee: 100, kind: 'print', toName: 'Олена', who: 'self' } }
+  };
+  const goods = {
+    num: 'R-9', email: 'petro@ukr.net', status: 'done', date: '2026-09-16T10:00:00Z',
+    subtotal: 1000, discount: 0, shipping: 80, total: 1080, items: [{ id: 'A', qty: 1, price: 1000 }],
+    customer: { gift: { code: 'RG-23456-789AC', off: 1000 } }
+  };
+  ok('купівля сертифіката балів не дає', paidForGoods(buying as never) === 0, String(paidForGoods(buying as never)));
+  ok('товар за сертифікат дає повні бали', paidForGoods(goods as never) === 1000, String(paidForGoods(goods as never)));
+
+  const m = {
+    who: 'petro@ukr.net', points: 0, level: 1, cycleStart: null, joinedAt: '2026-08-10T00:00:00Z', historyPending: true
+  } as unknown as MemberDoc;
+  const both = planHistoryDone(m, [buying, goods] as never, 'x');
+  ok('минулі замовлення: ті самі гривні зараховано раз', both.plan!.member.points === 1000, String(both.plan!.member.points));
+
+  const only = planHistoryDone(m, [buying] as never, 'x');
+  ok('сама купівля — не «замовлення без суми»: з черги знято',
+     only.scan.empty === 0 && only.plan?.member.historyPending === false, String(only.scan.empty));
+  ok('і причину нуля названо', /сертифікат/.test(only.plan?.move.note || ''), only.plan?.move.note || '');
 }
 
 console.log('\n' + (failed ? `розбіжностей: ${failed}` : 'усе зійшлося'));

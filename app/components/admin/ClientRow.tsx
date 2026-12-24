@@ -99,7 +99,11 @@ export default function ClientRow({
 
         <span className="cl-row__money">
           <b>{money(x.spent)} грн</b>
-          <span>{x.bought ? x.bought + ' пок. · сер. ' + money(x.avg) : 'покупок немає'}</span>
+          <span>{x.bought
+              ? x.bought + ' пок. · сер. ' + money(x.avg)
+              : x.gifts
+                ? 'купував сертифікат'
+                : 'покупок немає'}</span>
         </span>
 
         <span className="cl-row__when">
@@ -220,6 +224,12 @@ export default function ClientRow({
                         {money(x.saved)} грн
                         {x.spent ? ` · ${Math.round((x.saved / (x.spent + x.saved)) * 100)}% від покупок` : ''}
                       </dd>
+                    </>
+                  ) : null}
+                  {x.gifts ? (
+                    <>
+                      <dt>Купив сертифікатів</dt>
+                      <dd>{x.gifts} шт — у витрачене не входять</dd>
                     </>
                   ) : null}
                   {x.promos.length ? (

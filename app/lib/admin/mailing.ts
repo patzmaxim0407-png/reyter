@@ -27,6 +27,7 @@ import {
   setDoc,
   type Firestore
 } from 'firebase/firestore';
+import { isGiftBuy } from '../gift';
 import { paidGoods } from './loyalty-db';
 import { dateOf, keyOfBuyer } from './insights';
 import type { AdminOrder } from './orders';
@@ -440,7 +441,7 @@ export function reportOf(run: MailRun, orders: AdminOrder[], now = new Date()): 
   const before = new Map<string, { n: number; sum: number }>();
 
   for (const o of orders) {
-    if (o.status !== 'done') continue;
+    if (o.status !== 'done' || isGiftBuy(o)) continue;
     const key = keyOfBuyer(o);
     if (!to.has(key)) continue;
     const t = dateOf(o).getTime();

@@ -49,6 +49,7 @@ import {
 } from 'firebase/firestore';
 
 import { ALL_SIZES, LOW_STOCK_AT, isSet } from '../catalog';
+import { GIFT_CARD_ID, GIFT_FEE_ID } from '../gift';
 import type { OrderItem, OrderStatus, Product, Stock, StockEntry } from '../types';
 
 /* Колекції. Назви лежать поруч, бо один і той самий документ
@@ -64,8 +65,11 @@ export const ALERTS_COL = 'stock_alerts';
    вартість доставки. Тепер доставка має окреме поле shipping і
    фізичною одиницею складу не є. Старі замовлення з EFJ-1209 ще
    можуть лишатися в базі, тому відсікаємо її на спільному вході
-   до списання, повернення й перевірки нестачі. */
-const NON_STOCK_IDS = new Set(['EFJ-1209']);
+   до списання, повернення й перевірки нестачі.
+
+   Сертифікат і послуга за нього — так само не товар: на полиці
+   їх немає, і мінус у залишках був би вигадкою. */
+const NON_STOCK_IDS = new Set(['EFJ-1209', GIFT_CARD_ID, GIFT_FEE_ID]);
 
 export function tracksStock(id: string | null | undefined): boolean {
   return !!id && !NON_STOCK_IDS.has(id);

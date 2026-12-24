@@ -6,6 +6,8 @@ import { useToast } from '../Toasts';
 import { npCities, npWarehouses } from '@/lib/address';
 import { createWaybill, type Cabinet } from '@/lib/admin/np';
 import { freeShipOf, paidForGoods, type AdminOrder } from '@/lib/admin/orders';
+import { receiverOf } from '@/lib/admin/gifts';
+import { GIFT_DECLARED, isGiftBuy } from '@/lib/gift';
 import type { Catalogue } from '@/lib/catalog';
 
 /* ============================================================
@@ -83,16 +85,26 @@ export default function TtnCreate({
      виправити: перевізник заводить отримувача як приватну особу
      й вимагає щонайменше прізвище та імʼя. Покупець же в кошику
      часто пише «Костя» — і накладна не створюється зовсім. */
-  const [name, setName] = useState(String(c.name || '').trim());
-  const [phone, setPhone] = useState(String(c.phone || '').trim());
+  /* Сертифікат у подарунок їде не покупцеві: на пошту прийде той,
+     кого він вписав отримувачем. */
+  const isGift = isGiftBuy(order);
+  const to = receiverOf(order);
+  const [name, setName] = useState(to.name.trim());
+  const [phone, setPhone] = useState(to.phone.trim());
   const [weightText, setWeight] = useState(String(weight || 0.5));
-  const [descr, setDesc] = useState(description || 'Чоловіча білизна');
+  const [descr, setDesc] = useState(
+    isGift ? 'Подарунковий сертифікат' : description || 'Чоловіча білизна'
+  );
   /* Оголошена вартість — це ціна вкладення, а не сума до сплати.
      Доставка в неї не входить: за неї перевізник відповідає й
      так, а страхує він те, що всередині коробки. Коли покупець
      оплатив доставку разом із замовленням, різниця саме на неї —
      і платити з неї страховий відсоток нема за що. */
-  const [declared, setDeclared] = useState(String(paidForGoods(order) || order.total || 0));
+  const [declared, setDeclared] = useState(
+    /* Сертифікат: папір, а не гроші. Загублений друкуємо заново, і
+       страхувати номінал нема за що. */
+    String(isGift ? GIFT_DECLARED : paidForGoods(order) || order.total || 0)
+  );
   /* Хто платить перевізникові.
   
      Коли доставка сидить у сумі замовлення, покупець уже заплатив
@@ -110,7 +122,7 @@ export default function TtnCreate({
      не можна. */
   const paidShipping = Math.round(Number(order.shipping) || 0) > 0;
   const free = freeShipOf(order, catalogue);
-  const freeOnUs = !paidShipping && free.reached;
+  const freeOnUs = !paidShipping && free.reached && !isGift;
   const [payer, setPayer] = useState<'Sender' | 'Recipient'>(
     paidShipping || freeOnUs ? 'Sender' : 'Recipient'
   );
@@ -321,7 +333,7 @@ export default function TtnCreate({
             {!paidShipping && !freeOnUs && payer === 'Recipient' ? (
               <span className="field__hint">
                 доставку платить отримувач у відділенні
-                {free.need > 0 ? ` · до безкоштовної бракує ${Math.round(free.need)} грн` : ''}
+                {free.need > 0 && !isGift ? ` · до безкоштовної бракує ${Math.round(free.need)} грн` : ''}
               </span>
             ) : null}
             {(paidShipping || freeOnUs) && payer === 'Recipient' ? (

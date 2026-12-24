@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { PAGE_SIZE } from '@/lib/admin/orders';
 import PublishControl from './PublishControl';
 import SettingsDialog from './SettingsDialog';
+import GiftsAdmin from './GiftsAdmin';
 import PromoCard from './PromoCard';
 import PromoEditor from './PromoEditor';
 import { useAdminUser } from './AdminGate';
@@ -39,6 +40,8 @@ import type { Promo } from '@/lib/promo';
    довіряти йому як єдиному джерелу не можна.
    ============================================================ */
 
+const KEY_TAB = 'reyter:admin-promos-tab';
+
 export default function PromosAdmin() {
   const user = useAdminUser();
   const ask = useAsk();
@@ -50,6 +53,25 @@ export default function PromosAdmin() {
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [editing, setEditing] = useState<{ promo: Promo | null } | null>(null);
   const [error, setError] = useState('');
+  /* Промокод і сертифікат для покупця — одне поле, тож і тут вони
+     поруч. Вибір памʼятаємо: хто працює із сертифікатами, той
+     заходить сюди саме по них. */
+  const [tab, setTab] = useState<'promos' | 'gifts'>('promos');
+  useEffect(() => {
+    try {
+      if (localStorage.getItem(KEY_TAB) === 'gifts') setTab('gifts');
+    } catch {
+      /* приватне вікно — починаємо з промокодів */
+    }
+  }, []);
+  const pick = (v: 'promos' | 'gifts') => {
+    setTab(v);
+    try {
+      localStorage.setItem(KEY_TAB, v);
+    } catch {
+      /* не запамʼяталось — не біда */
+    }
+  };
   /* Порціями, як усюди в адмінці. Персональних кодів з часом
      набираються сотні: кожному учасникові свій — і малювати їх
      усі при кожній зміні стану ні до чого. */
@@ -121,21 +143,50 @@ export default function PromosAdmin() {
       <div className="a-page">
         <div className="a-page__head a-page__head--row">
           <div>
-            <h2>Промокоди</h2>
+            <h2>{tab === 'gifts' ? 'Сертифікати' : 'Промокоди'}</h2>
             <p>
-              Знижки для клієнтів: на весь кошик, на окремі категорії або конкретні товари.
-              Покупець вводить код у кошику й одразу бачить суму знижки.
+              {tab === 'gifts'
+                ? 'Продані сертифікати: код, залишок і де ним розрахувались. Код зʼявляється сам, щойно пройде оплата.'
+                : 'Знижки для клієнтів: на весь кошик, на окремі категорії або конкретні товари. Покупець вводить код у кошику й одразу бачить суму знижки.'}
             </p>
           </div>
-          <button
-            className="btn btn--primary"
-            type="button"
-            onClick={() => setEditing({ promo: null })}
-          >
-            + Новий промокод
-          </button>
+          {tab === 'promos' ? (
+            <button
+              className="btn btn--primary"
+              type="button"
+              onClick={() => setEditing({ promo: null })}
+            >
+              + Новий промокод
+            </button>
+          ) : null}
         </div>
 
+        <div className="a-sticky">
+          <div className="ao-tabs">
+            <button
+              type="button"
+              className={'ao-tab' + (tab === 'promos' ? ' is-on' : '')}
+              aria-pressed={tab === 'promos'}
+              onClick={() => pick('promos')}
+            >
+              Промокоди
+            </button>
+            <button
+              type="button"
+              className={'ao-tab' + (tab === 'gifts' ? ' is-on' : '')}
+              aria-pressed={tab === 'gifts'}
+              onClick={() => pick('gifts')}
+            >
+              Сертифікати
+            </button>
+          </div>
+        </div>
+
+        {tab === 'gifts' ? (
+          <div className="a-orders a-orders--page">
+            <GiftsAdmin by={user.email ?? ''} />
+          </div>
+        ) : (
         <div className="a-orders a-orders--page">
           <div className="ao-stats">
             <div className="ao-stat">
@@ -245,6 +296,7 @@ export default function PromosAdmin() {
           ) : null}
           </div>
         </div>
+        )}
       </div>
 
       <PromoEditor

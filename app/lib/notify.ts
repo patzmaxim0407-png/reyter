@@ -204,7 +204,7 @@ export async function sendTtn(
     return {
       ok: false,
       error: /порожнє замовлення/i.test(err)
-        ? 'воркер сповіщень ще не оновлено — скопіюйте worker/worker.js у Cloudflare і натисніть Deploy'
+        ? 'воркер сповіщень ще не оновлено — викладіть його командою npx wrangler deploy із теки worker'
         : err
     };
   } catch {

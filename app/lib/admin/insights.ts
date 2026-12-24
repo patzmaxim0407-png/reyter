@@ -39,6 +39,7 @@
    без жодної на те причини.
    ============================================================ */
 
+import { GIFT_CARD_ID, GIFT_FEE_ID, isGiftBuy } from '../gift';
 import type { AdminOrder } from './orders';
 import type { Catalogue } from '../catalog';
 import type { Product } from '../types';
@@ -70,6 +71,13 @@ export interface Kpi extends Money {
    *  заробіток. */
   pending: number;
   pendingSum: number;
+  /** Продані сертифікати — поза виручкою: це гроші наперед, і
+   *  виручкою вони стануть разом із товаром. */
+  gifts: number;
+  /** Сума номіналів. */
+  giftSum: number;
+  /** Плата за друк і оформлення. */
+  giftFee: number;
   /** Частка виручки, покрита собівартістю: наскільки маржі
    *  взагалі можна вірити. */
   covered: number;
@@ -200,9 +208,13 @@ function catalogueIndex(c: Catalogue): Map<string, Product> {
   return new Map((c.products || []).map((p) => [String(p.id), p]));
 }
 
-/** Замовлення періоду, які вважаються продажем. */
+/** Замовлення періоду, які вважаються продажем.
+ *
+ *  Купівля сертифіката — ні: товар за нього ще не взяли. Коли
+ *  візьмуть, те замовлення увійде сюди на повну ціну, і гривні
+ *  порахуються один раз. */
 export function soldOrders(orders: AdminOrder[], from: Date, to: Date): AdminOrder[] {
-  return orders.filter((o) => o.status === SOLD && within(o, from, to));
+  return orders.filter((o) => o.status === SOLD && !isGiftBuy(o) && within(o, from, to));
 }
 
 function within(o: AdminOrder, from: Date, to: Date): boolean {
@@ -250,12 +262,24 @@ export function kpiOf(orders: AdminOrder[], c: Catalogue, from: Date, to: Date):
     if (who) buyers.set(who, (buyers.get(who) || 0) + 1);
   }
 
-  const dead = orders.filter((o) => o.status === 'cancelled' && within(o, from, to));
+  const goods = orders.filter((o) => !isGiftBuy(o));
+  const cards = orders.filter((o) => o.status === SOLD && isGiftBuy(o) && within(o, from, to));
+  const priceOf = (id: string) =>
+    cards.reduce(
+      (s, o) =>
+        s +
+        (o.items || [])
+          .filter((i) => i.id === id)
+          .reduce((n, i) => n + (Number(i.price) || 0) * (Number(i.qty) || 0), 0),
+      0
+    );
+
+  const dead = goods.filter((o) => o.status === 'cancelled' && within(o, from, to));
   /* Замовлення в дорозі. Без цього числа екран не пояснював
      найчастішого питання до себе: чому тут виручка менша, ніж в
      архіві. Тепер різницю видно на місці, а не вираховують її,
      перемикаючись між вкладками. */
-  const busy = orders.filter(
+  const busy = goods.filter(
     (o) => o.status !== SOLD && o.status !== 'cancelled' && within(o, from, to)
   );
 
@@ -270,6 +294,9 @@ export function kpiOf(orders: AdminOrder[], c: Catalogue, from: Date, to: Date):
     cancelledSum: dead.reduce((s, o) => s + Math.max(0, Math.round(Number(o.total) || 0)), 0),
     pending: busy.length,
     pendingSum: busy.reduce((s, o) => s + Math.max(0, Math.round(Number(o.total) || 0)), 0),
+    gifts: cards.length,
+    giftSum: Math.round(priceOf(GIFT_CARD_ID)),
+    giftFee: Math.round(priceOf(GIFT_FEE_ID)),
     covered: revenue > 0 ? withCost / revenue : 0,
     buyers: buyers.size,
     repeat: [...buyers.values()].filter((n) => n > 1).length

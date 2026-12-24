@@ -50,13 +50,15 @@ export function printSheet(list: PrintOrder[]): string {
        <p><b>${esc(o.name)}</b> · ${esc(o.phone)}${o.email ? ' · ' + esc(o.email) : ''}</p>
        ${o.address ? `<p>🚚 ${esc(o.address)}</p>` : ''}
        ${o.ttn ? `<p>📦 ТТН: <b>${esc(o.ttn)}</b></p>` : ''}
+       ${o.gift ? `<p>🎁 ${esc(o.gift)}</p>` : ''}
        ${o.confirm ? `<p class="muted">☎️ ${esc(o.confirm)}</p>` : ''}
        ${o.comment ? `<p class="muted">💬 ${esc(o.comment)}</p>` : ''}
        <table>
          <thead><tr><th>Товар</th><th class="n">К-сть</th><th class="n">Сума</th></tr></thead>
          <tbody>${rows(o)}</tbody>
        </table>
-       <div class="total">До сплати: ${fmt(o.total)} грн</div>
+       ${o.giftOff ? `<div class="muted" style="text-align:right">Разом ${fmt(o.total)} грн, сертифікатом сплачено ${fmt(o.giftOff)} грн</div>` : ''}
+       <div class="total">До сплати: ${fmt(o.due)} грн</div>
      </article>`;
 
   return `<!doctype html><html lang="uk"><head><meta charset="utf-8">

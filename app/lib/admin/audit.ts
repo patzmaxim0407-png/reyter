@@ -30,8 +30,10 @@ import {
   isSized,
   moveDate,
   sizeQty,
+  stockUnits,
   totalQty,
   type Move,
+  type StockOrder,
   type StockState
 } from './stock';
 
@@ -219,7 +221,10 @@ export function checkOrders(orders: SoldOrder[], moves: Move[]): OrderCheck[] {
     const ref = String(o.num || '');
     if (!ref) continue;
 
-    const want = (o.items || []).reduce((n, i) => n + num(i.qty), 0);
+    /* І кількість — тим самим кодом: сертифікат складу не чіпає, а
+       комплект списує складники, тож проста сума позицій кричала
+       б на здорові замовлення. */
+    const want = stockUnits(o as StockOrder).reduce((n, u) => n + num(u.qty), 0);
     const got = byRef.get(ref) ?? 0;
     out.push({ num: ref, want, got, diff: want + got });
   }

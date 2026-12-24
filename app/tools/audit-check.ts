@@ -10,6 +10,7 @@
    ============================================================ */
 
 import { checkOrders, reconcile } from '../lib/admin/audit.ts';
+import { giftItems } from '../lib/gift.ts';
 import type { Move, StockState } from '../lib/admin/stock.ts';
 
 let failed = 0;
@@ -188,6 +189,24 @@ console.log('\nЗАМОВЛЕННЯ ПРОТИ ЖУРНАЛУ');
   const bad = checkOrders(orders, moves);
   ok('повернення від покупця видно як різницю', bad.length === 1 && bad[0].diff === 1,
      bad.length ? String(bad[0].diff) : 'немає');
+}
+
+console.log('\nНЕ ТОВАР І КОМПЛЕКТИ');
+{
+  const cards = [{ num: 'G-260801-10001', status: 'done', items: giftItems(1000, 'print') }];
+  ok('купівля сертифіката складу не чіпає — і не розбіжність', checkOrders(cards as never, []).length === 0);
+
+  /* Комплект списує складники. Проста сума позицій дала б один
+     рядок проти двох рухів — і тривогу на здоровому замовленні. */
+  const set = [{
+    num: 'R-700', status: 'done',
+    items: [{ id: 'CM-1', name: 'Комплект', qty: 1, parts: [{ id: 'A-001', size: 'M' }, { id: 'A-002', size: 'M' }] }]
+  }];
+  const one = move('A-001', 'M', -1, 'order', 1, 'R-700');
+  const two = move('A-002', 'M', -1, 'order', 1, 'R-700');
+  ok('комплект звіряється за складниками', checkOrders(set as never, [one, two]).length === 0);
+  const bad = checkOrders(set as never, [one]);
+  ok('несписаний складник видно', bad.length === 1 && Math.abs(bad[0].diff) === 1, bad.length ? String(bad[0].diff) : 'немає');
 }
 
 console.log('\n' + (failed ? `розбіжностей: ${failed}` : 'усе зійшлося'));

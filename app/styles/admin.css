@@ -7595,3 +7595,74 @@ label.a-promo-product i {
 
 .st-hist__add input[type='date'] { flex: 0 0 auto; }
 .st-hist__add input[type='number'] { width: 110px; }
+
+/* Позиція, якої немає в каталозі: сертифікат або знятий із
+   продажу товар. Вибирати тут нічого, але бачити її треба. */
+.a-norow__kept { display: grid; gap: 2px; padding: 6px 0; min-width: 0; }
+.a-norow__kept b { font-size: 14px; color: var(--c-blue-ink); overflow-wrap: anywhere; }
+.a-norow__kept i { font-style: normal; font-size: 12px; color: var(--c-muted); }
+
+/* ---------- Подарунковий сертифікат ----------
+   Код — головне в цих блоках: його переписують на макет, тож він
+   моноширинний, великий і ніколи не переноситься посередині. */
+.gf-block {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+  border: 1px solid rgba(1, 74, 173, 0.22);
+  border-radius: 12px;
+  background: rgba(1, 74, 173, 0.04);
+}
+.gf-block__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.gf-block__head b { color: var(--c-blue-ink); }
+.gf-block__head i { font-style: normal; }
+.gf-block__wait { margin: 0; font-size: 0.9rem; color: var(--c-muted); }
+
+.gf-code { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; }
+.gf-code b,
+.gf-inline {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.gf-code b { font-size: 1.15rem; letter-spacing: 0.04em; color: var(--c-blue-ink); }
+.gf-code b.is-dead { color: var(--c-muted); text-decoration: line-through; }
+.gf-code b.is-none { font-family: inherit; font-size: 0.95rem; letter-spacing: 0; color: var(--c-muted); }
+
+.gf-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 16px; margin: 0; font-size: 0.88rem; }
+.gf-facts dt { color: var(--c-muted); }
+.gf-facts dd { margin: 0; overflow-wrap: anywhere; }
+.gf-facts a,
+.gf-spends a { color: var(--c-blue); text-decoration: underline; text-underline-offset: 2px; }
+
+.gf-bar { display: flex; flex-wrap: wrap; gap: 8px; }
+.gf-bar__state { min-height: 44px; padding: 0 12px; border: 1.5px solid var(--c-line); border-radius: 999px; background: var(--c-paper); font: inherit; font-size: 0.85rem; }
+.gf-bar .ao-search { min-height: 44px; }
+
+.gf-card { display: grid; gap: 12px; }
+.gf-card.is-bad { border-left-color: var(--c-red); }
+.gf-card__top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.gf-card__sum { margin-left: auto; display: flex; align-items: baseline; gap: 6px; font-variant-numeric: tabular-nums; }
+.gf-card__sum b { font-size: 1.1rem; color: var(--c-blue-ink); }
+.gf-card__sum i { font-style: normal; font-size: 0.82rem; color: var(--c-muted); }
+
+.gf-state { font-style: normal; font-size: 0.74rem; font-weight: 700; padding: 3px 10px; border-radius: 999px; white-space: nowrap; color: var(--c-muted); background: rgba(23, 27, 38, 0.07); }
+.gf-state.is-on { color: var(--c-green); background: var(--c-green-soft); }
+.gf-state.is-soon { color: var(--c-amber); background: rgba(180, 83, 9, 0.1); }
+.gf-state.is-bad { color: var(--c-red); background: rgba(200, 30, 30, 0.08); }
+
+.gf-spends { display: grid; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--c-line); font-size: 0.86rem; }
+.gf-spends li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 44px; padding: 5px 0; border-bottom: 1px solid var(--c-line); }
+.gf-spends span { flex: 1 1 160px; color: var(--c-muted); }
+.gf-spends b { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.gf-trouble { display: grid; justify-items: center; gap: 12px; }
+.gf-trouble p { margin: 0; }
+
+@media (max-width: 640px) {
+  .gf-block .btn,
+  .gf-card .btn { min-height: 44px; }
+  .gf-facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .gf-facts dd { margin-bottom: 8px; }
+  .gf-card__sum { margin-left: 0; width: 100%; }
+}
