@@ -89,7 +89,7 @@ function letterHTML(d, say) {
     giftNext: 'As soon as the payment goes through, we will prepare the gift card and our manager will send it.',
     giftPaid: 'Payment received. Our manager will send the gift card.',
     buyCheck: 'Our manager will confirm the amount and the recipient’s details.',
-    giftCheck: 'We are checking the gift card. The final amount will be in your account.',
+    giftCheck: 'We are checking the gift card. Our manager will confirm the amount due.',
     giftNominal: 'Amount', giftName: 'Made out to', giftTo: 'Where to',
     track: 'Track my order', slogan: 'Character is REYTER!'
   } : {
@@ -105,7 +105,7 @@ function letterHTML(d, say) {
     giftNext: 'Щойно оплата пройде, ми оформимо сертифікат, і менеджер його надішле.',
     giftPaid: 'Оплату отримано, менеджер надішле сертифікат.',
     buyCheck: 'Суму й дані отримувача підтвердить менеджер.',
-    giftCheck: 'Сертифікат перевіряємо, остаточна сума буде в кабінеті.',
+    giftCheck: 'Сертифікат перевіряємо, суму до сплати підтвердить менеджер.',
     giftNominal: 'Номінал', giftName: 'На імʼя', giftTo: 'Куди',
     track: 'Відстежити замовлення', slogan: 'Характер — це REYTER!'
   };
@@ -523,9 +523,11 @@ function giftOrderText(d, warn, unpaid) {
 }
 
 /* Магазин читає українською, хоч би якою мовою оформлювали: суми з
-   англійського сайту приходять як «UAH 1 500». */
+   англійського сайту приходять як «UAH 1 500». А перед «грн» сайт
+   ставить звичайний пробіл, і рядок рвався б саме там. */
 function shopWords(d) {
-  const hrn = (v) => flat(v, 60).replace(/^([−-]?)\s*UAH\s*([\d\s]+)$/, (_, sign, n) => sign + uah(n.replace(/\s/g, '')));
+  const hrn = (v) => flat(v, 60).replace(/^([−-]?)\s*UAH\s*([\d\s]+)$/, (_, sign, n) => sign + uah(n.replace(/\s/g, '')))
+    .replace(/(\d)\s+(?=(?:\d{3}\s+)*грн)/g, '$1\u00a0');
   return {
     ...d, total: hrn(d.total), subtotal: hrn(d.subtotal), discount: hrn(d.discount), shipping: hrn(d.shipping),
     items: (Array.isArray(d.items) ? d.items : []).map((i) => ({ ...i, sum: hrn(i && i.sum) }))
@@ -2709,8 +2711,15 @@ function giftNewsText(n) {
     }
     if (n.event === 'extra') return paid + '\n⚠️ Сертифікат ' + c.code + ' уже був оплачений — перевірте, чи не заплатили двічі';
     if (n.event === 'refused') {
-      return '⚠️ Банк ВІДХИЛИВ повернення: гроші лишились у магазину\nЗамовлення №' + num + '\nСертифікат ' + c.code +
-        (shut ? ' закрито' : '') + '. Розблокуйте його або поверніть кошти ще раз';
+      const part = n.got < c.nominal;
+      const rest = part ? 'у магазину лишилось ' + uah(n.got) + ' із ' + uah(n.took) : 'гроші лишились у магазину';
+      if (n.human && shut) {
+        return '⚠️ Банк ВІДХИЛИВ повернення, код лишається закритим' + (n.note ? ': ' + n.note : '') +
+          '\nЗамовлення №' + num + '\nСертифікат ' + c.code + ', ' + rest;
+      }
+      return '⚠️ Банк ВІДХИЛИВ повернення: ' + rest + '\nЗамовлення №' + num + '\nСертифікат ' + c.code +
+        (shut ? ' закрито' : '') + (part ? '. Поверніть решту ще раз' + (shut ? ' або розблокуйте його' : '')
+          : '. Розблокуйте його або поверніть кошти ще раз');
     }
     return '⛔️ Сертифікат ' + c.code + ' заблоковано\nЗамовлення №' + num + '\n' + n.note;
   }
@@ -2728,8 +2737,8 @@ function giftNewsText(n) {
     return paid + (n.due > 0 ? '\n⚠️ Доплату за цим замовленням уже отримано' : '\n⚠️ Доплати тут не чекали: сертифікат закрив усе') + over;
   }
   if (n.returned > 0) {
-    return '🚨 ' + paid + '\nЗамовлення скасовано, гроші повернуто на сертифікат ' + n.code + '. Поверніть ' + uah(n.came) +
-      ' на картку або звʼяжіться з покупцем';
+    return '🚨 ' + paid + '\nСписання із сертифіката ' + n.code + ' за цим замовленням скасовано, ' + uah(n.returned) +
+      ' повернуто на нього. Перевірте, чи замовлення чинне: якщо ні — поверніть ' + uah(n.came) + ' на картку';
   }
   return '🚨 ' + paid + '\nЦе доплата до сертифіката ' + n.code + ', але ' + uah(n.off || n.due) +
     ' за цим замовленням уже не списані: на балансі ' + uah(n.left) +
@@ -2848,9 +2857,10 @@ function giftShow(book, buy, d) {
   const tail = phone9(d.phone);
   /* Номер чужого замовлення можна вгадати. Тому сходитись має все:
      скільки списано, скільки доплатити, разом і телефон, з яким
-     просили списання. Без телефону — теж ні: сайт шле його завжди. */
+     просили списання. Без телефону — теж ні: сайт шле його завжди. А
+     списане руками телефону не має, і нового замовлення за ним не буває. */
   const fits = !!s && s.state !== 'back' && Number(digits(d.gift.off)) === off && Number(digits(d.gift.due)) === s.due &&
-    Number(digits(d.total)) === off + s.due && !!tail && (!s.tail || s.tail === tail);
+    Number(digits(d.total)) === off + s.due && !!s.tail && s.tail === tail;
   if (!fits) return { d: { ...d, gift: null }, warn: bad, mail: true, say: book.down ? 'giftCheck' : '' };
   return {
     d: {
@@ -2885,8 +2895,9 @@ async function giftSync(env, ctx, d, list) {
 
 async function giftSetNow(env, ctx, d) {
   const op = String(d.op || '');
-  if (!['back', 'apply', 'take', 'block', 'unblock'].includes(op)) return { ok: false, error: 'Невідома дія' };
+  if (!['back', 'apply', 'take', 'block', 'unblock', 'price'].includes(op)) return { ok: false, error: 'Невідома дія' };
   const num = clip(d.orderNum, 40).trim();
+  if (op === 'price') return giftPrice(env, ctx, { orderNum: num, total: d.total, shipping: d.shipping });
   if (op === 'take') {
     const r = await giftLedger(env, ctx, 'take', { orderNum: num, admin: true }, { tries: 2 });
     if (r.down) return r;
@@ -2945,6 +2956,23 @@ async function giftSetNow(env, ctx, d) {
     : { ...giftNoApply(r), ...(r.reason === 'stale' && op === 'back' ? { reason: 'stale' } : {}) };
 }
 
+/** Менеджер зберіг змінене замовлення: доплата йде за новою сумою.
+ *  Рахунок на стару спершу гасимо — інакше заплатять її. */
+async function giftPrice(env, ctx, ask) {
+  const fail = (reason, error) => ({ ok: false, reason, error });
+  for (let i = 0; i < 3; i++) {
+    const r = await giftLedger(env, ctx, 'price', ask, { tries: 2 });
+    if (r.down) return fail('off', GIFT_OFF);
+    if (r.ok) return { ok: true, changed: r.changed, ...(r.spend ? { spend: r.spend } : {}) };
+    if (r.reason !== 'busy') return fail(r.reason, r.error);
+    const state = await killInvoice(env, r.invoice);
+    if (PAYING.includes(state)) break;
+    if (state) return fail('bank', BANK_SILENT);
+    ask.dead = r.invoice;
+  }
+  return fail('paying', 'Покупець саме платить за старою сумою. Зачекайте хвилину й збережіть ще раз');
+}
+
 /** Списати руками. Решту грошей можуть тримати покинуті замовлення —
  *  звільняємо їх так само, як на сайті. */
 async function giftApply(env, ctx, ask) {
@@ -2962,8 +2990,8 @@ const giftNoApply = (r) => ({
   error: r.reason === 'busy' ? TRY_AGAIN : r.error
 });
 
-export default {
-  async fetch(request, env, ctx) {
+const routes = {
+  async answer(request, env, ctx, stay) {
     /* Сайт і адмінка живуть на різних доменах, тож дозволених
        origin кілька. Браузер приймає в заголовку рівно один —
        віддаємо той, з якого прийшов запит, якщо він у списку. */
@@ -3053,6 +3081,7 @@ export default {
     }
 
     const type = String(d.type || 'order');
+    if (/^(pay|gift)-/.test(type)) stay();
 
     /* --- Службові запити з адмінки --- */
 
@@ -3693,7 +3722,7 @@ export default {
          ADMIN_KEY тут зачинено: за цими дверима самі коди. */
       if (!giftAdmin(env, d)) {
         return reply({
-          ok: false,
+          ok: false, reason: 'key',
           error: env.ADMIN_KEY
             ? 'Невірний ключ адміністратора (ADMIN_KEY)'
             : 'Сертифікати відкриваються лише з ключем: задайте у воркері ADMIN_KEY (Settings → Variables and Secrets)'
@@ -3980,24 +4009,32 @@ export default {
         /* Скільки за цим рахунком ще можна повернути. Банк на
            спробу повернути більше відповідає «wrong cancel amount
            or ccy» — правильна відповідь, але зрозуміти з неї
-           нічого не можна. Тому дивимось у виписку самі: там видно
-           і суму платежу, і все, що вже повернуто. */
-        const seen = await monoStatement(env, 30);
-        let bill = seen.list.find((x) => x.invoiceId === inv);
-        if (!bill) {
-          // старіший за місяць або виписка мовчить — питаємо про сам рахунок
-          const own = await ownInvoice(env, inv, { pauses: [0, 500] });
-          if (own && own !== 'foreign') bill = own;
+           нічого не можна. Тому питаємо банк самі: там видно
+           і суму платежу, і все, що вже повернуто.
+
+           Спершу — сам рахунок: повернень, які банк ще обробляє, у
+           виписці немає, і решту порахували б разом із ними. */
+        const whole = d.amount == null || d.amount === '';
+        const uahs = whole ? 0 : typeof d.amount === 'number' || typeof d.amount === 'string' ? Number(d.amount) : NaN;
+        /* Без суми банк повертає ВСЕ, тож хибне число — це відмова, а
+           не «без суми». */
+        if (!Number.isFinite(uahs) || uahs < 0 || (uahs > 0 && Math.round(uahs) === 0)) {
+          return reply({ ok: false, error: 'Хибна сума повернення. Кошти не повернуто' }, 200, cors);
+        }
+        const own = await ownInvoice(env, inv, { pauses: [0, 500] });
+        let bill = own && own !== 'foreign' ? own : null;
+        if (!bill || !payOf(bill).paid) {
+          bill = (await monoStatement(env, 30)).list.find((x) => x.invoiceId === inv) || bill;
         }
         const pay = bill ? payOf({ ...bill, invoiceId: inv }) : null;
-        const kop = Math.max(0, Math.round(Number(d.amount) || 0)) * 100;
+        const kop = Math.round(uahs) * 100;
         if (pay && pay.paid) {
           const left = pay.paid - pay.back - pay.wait;
           const going = pay.wait ? ' Ще ' + Math.round(pay.wait / 100) + ' грн банк обробляє.' : '';
           if (left <= 0) {
             return reply({
               ok: false,
-              error: 'За цим рахунком уже повернуто все (' + Math.round(pay.back / 100) + ' грн). Повертати більше нічого.' + going
+              error: !pay.back ? 'Повернення всієї суми вже йде:' + going.replace(' Ще', '') : 'За цим рахунком уже повернуто все (' + Math.round(pay.back / 100) + ' грн). Повертати більше нічого.' + going
             }, 200, cors);
           }
           if (kop > left) {
@@ -4083,7 +4120,7 @@ export default {
       /* Просили сертифікат — кожна відмова про це каже. Інакше сайт
          не відрізнив би її від старого воркера, який про
          сертифікати не чув. */
-      let slot = { free() {} };
+      let slot = { bill() {}, free() {} };
       const refuse = (body, status = 200) => {
         slot.free();
         return reply({
@@ -4131,22 +4168,24 @@ export default {
       const pays = paysByNum(seen.list);
       if (!fromShop && isBuy && (own.kind || own.down)) known('num', request);
 
-      /* Посилання з адмінки за замовленням, яке вже закрив сертифікат, а
-         потім до нього додали річ. Без цього «платити нічого» — і
-         різницю дарує магазин. */
-      const dearer = fromShop && !!env.ADMIN_KEY && d.key === env.ADMIN_KEY && !!book && book.state === 'spent' &&
-        book.took === 0 && Number.isInteger(d.total) && d.total > book.amount - book.returned;
+      /* Посилання з адмінки за замовленням, яке змінили після списання.
+         Без цього рахунок був би на стару доплату: додали річ — різницю
+         дарує магазин, прибрали — її переплачує покупець. */
+      const fresh = { orderNum: num, total: d.total, shipping: Math.max(0, Math.min(5000, Math.round(Number(d.shipping) || 0))) };
+      const next = fromShop && giftAdmin(env, d) && !!book && book.state === 'spent' && book.got === 0 && Number.isInteger(d.total)
+        ? await giftLedger(env, ctx, 'price', { ...fresh, dry: true }, { tries: 2 }) : {};
+      if (next.down) return refuse({ giftError: true, reason: 'off', error: LATER });
+      const changed = !!next.changed;
+      const covered = () => refuse({
+        paidAlready: true, status: 'success', amount: 0,
+        error: 'Замовлення №' + num + ' уже сплачено сертифікатом. Рахунок не потрібен.'
+      });
 
       /* Сертифікат уже закрив усе. Відповідь могла загубитись
          дорогою — тоді повтор мусить почути те саме, а не
          списати вдруге. */
-      if (book && book.state === 'spent' && book.due === 0 && !dearer) {
-        if (!wantsGift) {
-          return refuse({
-            paidAlready: true, status: 'success', amount: 0,
-            error: 'Замовлення №' + num + ' уже сплачено сертифікатом. Рахунок не потрібен.'
-          });
-        }
+      if (book && book.state === 'spent' && book.due === 0 && !changed) {
+        if (!wantsGift) return covered();
         const same = await giftLedger(env, ctx, 'hold', { orderNum: num, code, want: 0 }, { tries: 2 });
         if (!same.ok) return refuse(giftWhy(same));
         /* Розклад суми — лише коли кошик той самий, за який списано:
@@ -4183,7 +4222,7 @@ export default {
       if (isBuy && own.cert.state === 'blocked') {
         return refuse({ reason: 'blocked', error: 'Це замовлення закрито. Напишіть нам — розберемось.' });
       }
-      if ((isBuy && own.cert.state !== 'waiting') || (book && book.state === 'spent' && book.got >= book.due && !dearer)) return already();
+      if ((isBuy && own.cert.state !== 'waiting') || (book && book.state === 'spent' && book.got >= book.due && !changed)) return already();
       /* Виписка не прийшла. За цим номером могли вже заплатити за
          посиланням, про яке браузер не знає, — і другий рахунок узяв би
          гроші вдруге. Відмову банку сюди не рахуємо: він живий, просто
@@ -4237,10 +4276,12 @@ export default {
          відмовляти тому, за кого вже заплатили, немає сенсу, — але до
          того, як гасити старий: чужий запит не має лишати людину без
          жодного. З тієї ж причини тут і кошик. */
-      slot = tooOften(num, fromOf(request));
+      /* Менеджер із ключем лічильника не займає й на ньому не спиняється:
+         його посилання не має залежати від того, хто ще просить. */
+      if (!(fromShop && giftAdmin(env, d))) slot = tooOften(num, fromOf(request));
       if (slot.error) {
         const { error } = slot;
-        slot = { free() {} };
+        slot = { bill() {}, free() {} };
         return refuse({ error, ...(isBuy ? { reason: 'often' } : {}) }, 429);
       }
 
@@ -4287,16 +4328,17 @@ export default {
         if (state) return refuse({ reason: 'off', error: BANK_SILENT });
       }
       const dead = own.invoice || '';
-      if (dearer) {
-        if (d.total - (book.amount - book.returned) > bill.goods - bill.discount + bill.shipping) {
+      if (changed) {
+        if (next.due > bill.goods - bill.discount + bill.shipping) {
           return refuse({ reason: 'num', error: 'Сума замовлення більша за товари й доставку. Перевірте його й спробуйте ще раз.' });
         }
-        const now = await giftLedger(env, ctx, 'price', { orderNum: num, total: d.total, dead }, { tries: 2 });
+        const now = await giftLedger(env, ctx, 'price', { ...fresh, dead }, { tries: 2 });
         if (!now.ok) return refuse({ giftError: true, reason: 'off', error: now.down ? LATER : TRY_AGAIN });
         if (now.spend) {
           book = now.spend;
           own.rev = now.rev;
         }
+        if (book.due === 0 && !wantsGift) return covered();
       }
 
       /* Сертифікат — це оплата, а не знижка: він закриває те, що
@@ -4429,6 +4471,19 @@ export default {
     const sent = sayOrder(env, ctx, d);
     ctx.waitUntil(sent.catch(() => {}));
     return reply(await sent, 200, cors);
+  }
+};
+
+/* Браузер пішов — Cloudflare обриває все, чого не віддали в
+   waitUntil. Для листа чи складу це байдуже, а гроші між двома
+   кроками лишати не можна: банк уже повернув, а реєстр не почув;
+   рахунок погашено, а суму не змінено. Тому запит про гроші (stay)
+   доводимо до кінця, хоч би хто на нього вже не чекав. */
+export default {
+  fetch(request, env, ctx) {
+    const stay = () => ctx.waitUntil(work.catch(() => {}));
+    const work = routes.answer(request, env, ctx, stay);
+    return work;
   }
 };
 
