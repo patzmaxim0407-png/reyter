@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { loadNotifySettings } from '@/lib/firebase';
+import { auth, loadNotifySettings } from '@/lib/firebase';
 import { invoiceOf, isPaid, orderPaid, payCreate, payStatus, rememberInvoice, type PayLine } from '@/lib/pay';
 import { t } from '@/lib/i18n';
 import type { Lang } from '@/lib/types';
@@ -30,6 +30,7 @@ export default function PayAgain({
   promo,
   shipping,
   email,
+  loyalty,
   invoiceId,
   lang,
   small,
@@ -41,6 +42,9 @@ export default function PayAgain({
   promo?: string;
   shipping?: number;
   email?: string;
+  /** Чи була в замовленні знижка за рівнем. Відмовився покупець
+   *  від неї в кошику — не нав'язуємо й тут. */
+  loyalty?: boolean;
   /** Рахунок, який магазин вважає чинним (з бази). Може
    *  відрізнятися від того, що памʼятає браузер: менеджер міг
    *  виставити новий і надіслати листом. */
@@ -53,6 +57,7 @@ export default function PayAgain({
   closed?: boolean;
 }) {
   const [state, setState] = useState<'check' | 'pay' | 'paid' | 'back' | 'busy'>('check');
+  const [error, setError] = useState('');
 
   /* Стан оплати міняється не в цій вкладці: покупець платить у
      банку в сусідньому вікні, менеджер повертає кошти зі своєї
@@ -134,6 +139,7 @@ export default function PayAgain({
 
   const go = async () => {
     setState('busy');
+    setError('');
     const settings = (await loadNotifySettings()) as { workerUrl?: string } | null;
     const where = String(settings?.workerUrl || '');
 
@@ -152,8 +158,12 @@ export default function PayAgain({
     /* Виставляємо новий — і разом із ним гасимо всі, які знаємо:
        посилання з листа інакше лишилося б робочим, і за замовлення
        можна було б заплатити двічі. */
+    /* Без токена воркер не бачить рівня покупця й рахує повну
+       ціну: у кабінеті одна сума, у банку — більша. */
+    const idToken = (await auth()?.currentUser?.getIdToken().catch(() => '')) || '';
     const bill = await payCreate(where, {
-      orderNum: num, items, promo, shipping, email, lang, previous: list
+      orderNum: num, items, promo, shipping, email, lang, previous: list,
+      idToken, loyalty: !!loyalty
     });
     if (bill.ok && bill.pageUrl) {
       rememberInvoice(num, bill.invoiceId);
@@ -168,6 +178,8 @@ export default function PayAgain({
       setState('paid');
       return;
     }
+    /* Кнопка, яка мовчки повернулась на місце, виглядає як зламана */
+    setError(t('pay.notOpened', lang));
     setState('pay');
   };
 
@@ -185,13 +197,20 @@ export default function PayAgain({
   // скасоване: гроші показали вище, кнопки тут бути не може
   if (closed) return null;
 
-  if (small) return button;
+  const trouble = error ? (
+    <p className="payagain__error" role="alert">
+      {error}
+    </p>
+  ) : null;
+
+  if (small) return <>{button}{trouble}</>;
 
   return (
     <div className="payagain">
       <b>{t('pay.pendingTitle', lang).replace('{n}', num)}</b>
       <span>{t('pay.pendingText', lang)}</span>
       {button}
+      {trouble}
     </div>
   );
 }

@@ -616,6 +616,7 @@ export default function CheckoutForm() {
     promo: string;
     shipping: number;
     email: string;
+    loyalty: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -629,6 +630,7 @@ export default function CheckoutForm() {
           items?: { id: string; size?: string; qty: number }[];
           promoCode?: string;
           shipping?: number;
+          loyaltyOff?: number;
           customer?: { email?: string };
           trackKey?: string;
         }
@@ -658,7 +660,8 @@ export default function CheckoutForm() {
           items: (last.items || []).map((i) => ({ id: i.id, size: i.size ?? '', qty: Number(i.qty) || 1 })),
           promo: last.promoCode || '',
           shipping: Number(last.shipping) || 0,
-          email: String(last.customer?.email || '')
+          email: String(last.customer?.email || ''),
+          loyalty: !!Number(last.loyaltyOff)
         });
       });
     return () => {
@@ -703,6 +706,7 @@ export default function CheckoutForm() {
               promo={pending.promo}
               shipping={pending.shipping}
               email={pending.email}
+              loyalty={pending.loyalty}
               lang="uk"
             />
           </div>

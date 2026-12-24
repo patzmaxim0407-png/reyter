@@ -35,6 +35,11 @@ export interface Row extends OrderView {
   message?: string;
   /** Чинний рахунок Monobank, як його бачить магазин. */
   payInvoiceId?: string;
+  /* Без цих трьох повторний рахунок виходив на іншу суму, ніж
+     стоїть у замовленні. */
+  promoCode?: string;
+  shipping?: number;
+  loyaltyOff?: number;
 }
 
 export type OrdersMode = 'cloud' | 'local' | 'down';
@@ -51,7 +56,10 @@ export function toRow(o: Record<string, unknown>): Row {
     /* Рахунок, який магазин вважає чинним. Саме його гасить нова
        спроба оплати — інакше посилання з листа лишалося б живим
        поруч із новим, і заплатити можна було б двічі. */
-    payInvoiceId: typeof o.payInvoiceId === 'string' ? o.payInvoiceId : ''
+    payInvoiceId: typeof o.payInvoiceId === 'string' ? o.payInvoiceId : '',
+    promoCode: typeof o.promoCode === 'string' ? o.promoCode : '',
+    shipping: Number(o.shipping) || 0,
+    loyaltyOff: Number(o.loyaltyOff) || 0
   };
 }
 
@@ -170,6 +178,9 @@ export default function OrdersTab({
                 <PayAgain
                   num={o.num}
                   items={o.items.map((i) => ({ id: i.id, size: i.size ?? '', qty: Number(i.qty) || 1 }))}
+                  promo={o.promoCode}
+                  shipping={o.shipping}
+                  loyalty={!!o.loyaltyOff}
                   invoiceId={o.payInvoiceId}
                   lang={lang}
                   small
