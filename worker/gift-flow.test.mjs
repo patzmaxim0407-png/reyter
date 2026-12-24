@@ -2997,6 +2997,22 @@ test('кабінет: чужим не назватись', async () => {
   assert.equal((await ask('gift-keep', { code: c.code })).reason, 'auth');
 });
 
+test('кабінет: куплений подарунок від уведеного коду своїм не стає', async () => {
+  const buyer = fresh();
+  const c = await born(1000, { ...SELF, buyer, toName: 'Олена' });
+  const keep = async (idToken) => {
+    const r = await ask('gift-keep', { idToken, code: c.code });
+    const seen = (await ask('gift-mine', { idToken })).certs.map((x) => x.mine);
+    return [r.ok, r.had, r.cert && r.cert.mine, seen];
+  };
+  const him = token('uid-kb', buyer.email);
+  assert.deepEqual(await keep(him), [true, true, false, [false]]);
+  // та сама пошта без підтвердження під іншим входом — звичайний код
+  assert.deepEqual(await keep(token('uid-kx', buyer.email, { email_verified: false })), [true, false, true, [true]]);
+  assert.deepEqual(await keep(token('uid-bro', fresh().email)), [true, false, true, [true]]);
+  assert.deepEqual(await keep(him), [true, true, false, [false]]);
+});
+
 test('кабінет: подарунок видно, щойно надіслано; пошту змінює менеджер', async () => {
   const at = fresh().email;
   const buyer = fresh();

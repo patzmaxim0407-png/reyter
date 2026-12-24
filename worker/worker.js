@@ -2612,10 +2612,10 @@ async function giftKeep(env, ctx, request, d) {
   if (who.often) return often;
   if (who.bad) return fail('auth', SIGN_IN);
   if (who.down) return fail('off', BASE_SILENT);
-  const r = await giftLedger(env, ctx, 'keep', { uid: who.uid, code: clip(d.code, 60) }, { tries: 2 });
+  const r = await giftLedger(env, ctx, 'keep', { uid: who.uid, mail: who.verified ? who.mail : '', code: clip(d.code, 60) }, { tries: 2 });
   // той самий лічильник, що й у gift-check: інакше вгадували б тут
   if (['shape', 'missing'].includes(r.reason) && tooMany('check', request)) return often;
-  if (r.ok) return { ok: true, cert: r.cert };
+  if (r.ok) return { ok: true, had: r.had, cert: r.cert };
   return fail(r.down ? 'off' : r.reason, r.down ? GIFT_OFF : r.error);
 }
 

@@ -601,12 +601,19 @@ export class GiftLedger {
   }
 
   /** Додати в кабінет код, який людина ввела. Уже доданий віддаємо й
-   *  витраченим: запит могли повторити. */
+   *  витраченим: запит могли повторити.
+   *
+   *  Куплене в подарунок своїм від цього не стає: людина лише глянула
+   *  залишок чи витратила частину сама, а гроші — братові. mail —
+   *  підтверджена пошта; had — код і так був у кабінеті. */
   keep(d) {
     if (!UID_RE.test(d.uid || '')) return no('auth', 'Увійдіть у кабінет ще раз');
     const code = giftNormalize(d.code);
     const row = code ? this.certByCode(code) : null;
     const had = row && this.one('SELECT at FROM keeps WHERE uid = ? AND code = ?', d.uid, code);
+    const mail = mailOf(d.mail);
+    const here = !!row && row.given > 0 && this.shown(row) && (row.uid === d.uid || (!!mail && row.mail === mail));
+    if (here && !had && !this.meant(row)) return { ok: true, had: true, cert: this.walletView(row, false) };
     if (!had || !this.shown(row)) {
       const found = this.look(d);
       if (!found.ok) return found;
@@ -617,7 +624,7 @@ export class GiftLedger {
         (SELECT code FROM keeps WHERE uid = ? AND code <> ? ORDER BY at DESC, rowid DESC LIMIT ?)`,
       d.uid, code, d.uid, code, MINE_TOP - 1
     );
-    return { ok: true, cert: this.walletView(row, true) };
+    return { ok: true, had: !!had || here, cert: this.walletView(row, true) };
   }
 
   /** Менеджер змінив пошту власника. Кабінет, привʼязаний під час

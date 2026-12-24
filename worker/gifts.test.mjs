@@ -1069,9 +1069,10 @@ check('кабінет: мій чи куплений у подарунок', () =
   const u = ledger();
   const c = bought(u, 1, { ...SELF, toName: 'Олена' });
   assert.equal(u.run('wallet', { phone: buyer.phone, email: buyer.email }).hint, '', 'про чужий подарунок не нагадуємо');
-  // увів код сам — значить, його
-  u.run('keep', { uid: 'u1', code: c.code });
-  assert.equal(u.run('wallet', { uid: 'u1', mail: buyer.email }).certs[0].mine, true);
+  // увів код, щоб глянути залишок, — подарунок лишається подарунком
+  const k = u.run('keep', { uid: 'u1', mail: buyer.email, code: c.code });
+  assert.deepEqual([k.ok, k.had, k.cert.mine], [true, true, false]);
+  assert.equal(u.run('wallet', { uid: 'u1', mail: buyer.email }).certs[0].mine, false);
   const v = ledger();
   bought(v, 1, SELF);
   assert.equal(v.run('wallet', { phone: buyer.phone }).hint, 'phone');
@@ -1164,6 +1165,62 @@ check('додати код у кабінет', () => {
   // а за поштою їх буває й більше — у відповіді однаково тридцять
   w.all("UPDATE certs SET mail = 'o@x.ua', given = 1");
   assert.deepEqual(seen(w, { mail: 'o@x.ua' }), codes.slice(2).reverse());
+});
+
+check('куплений подарунок від уведеного коду своїм не стає', () => {
+  // купив собі, на сертифікаті — брат; uid — купував, увійшовши
+  const make = (over = {}, uid = '') => {
+    const t = ledger();
+    const r = t.run('create', { ...BUY, ...SELF, toName: 'Олена', orderNum: G(1), ...over });
+    t.run('invoice', { orderNum: G(1), invoiceId: 'I1', rev: r.rev });
+    if (uid) t.run('own', { orderNum: G(1), invoice: 'I1', uid });
+    const { code } = bank(t, G(1), 'I1', 5000).cert;
+    const keep = (who) => { const k = t.run('keep', { code, ...who }); return [k.ok, k.had, k.cert && k.cert.mine]; };
+    return { t, code, keep, kept: () => t.all('SELECT * FROM keeps').length, mine: (who) => t.run('wallet', who).certs.map((c) => c.mine) };
+  };
+  const noMail = { buyer: { ...buyer, email: '' } };
+  const him = { uid: 'u1', mail: buyer.email };
+
+  // за входом під час купівлі й за підтвердженою поштою; повтор — те саме
+  for (const [x, who] of [[make(noMail, 'u1'), { uid: 'u1', mail: '' }], [make(), { ...him, mail: ' T@Example.com ' }]]) {
+    for (let i = 0; i < 2; i++) assert.deepEqual(x.keep(who), [true, true, false]);
+    assert.deepEqual([x.kept(), x.mine(who)], [0, [false]]);
+    // брат увів той самий код у себе: у нього — його, у покупця — подарунок
+    const bro = { uid: 'u2', mail: 'bro@x.ua' };
+    assert.deepEqual([x.keep(bro), x.keep(bro)], [[true, false, true], [true, true, true]]);
+    assert.deepEqual([x.keep(who), x.mine(bro), x.mine(who), x.kept()], [[true, true, false], [true], [false], 1]);
+  }
+  // пошти не підтвердив — воркер її не каже, і це звичайний уведений код
+  const a = make();
+  assert.deepEqual([a.keep({ uid: 'u1', mail: '' }), a.mine({ uid: 'u1' })], [[true, false, true], [true]]);
+  assert.deepEqual([a.keep(him), a.mine(him)], [[true, true, true], [true]], 'уже доданий лишається доданим');
+  // купівля без пошти не належить кожному, хто без пошти
+  const b = make(noMail);
+  assert.deepEqual(b.keep({ uid: 'u1', mail: '' }), [true, false, true]);
+
+  // менеджер віддав сертифікат братові: покупцеві це вже чужий код
+  const c = make({}, 'u1');
+  c.t.run('mail', { orderNum: G(1), mail: 'bro@x.ua' });
+  assert.deepEqual([c.keep({ uid: 'u2', mail: 'bro@x.ua' }), c.keep(him)], [[true, true, true], [true, false, true]]);
+  assert.equal(c.kept(), 2);
+
+  // витрачений і закритий він однаково бачить у кабінеті, повернений — ні
+  const d = make();
+  d.t.run('hold', { orderNum: 'R-1', code: d.code, want: 1000, shipping: 0 });
+  d.t.run('take', { orderNum: 'R-1', code: d.code });
+  assert.deepEqual([d.keep(him), d.t.run('keep', { ...him, code: d.code }).cert.left], [[true, true, false], 0]);
+  const e = make();
+  e.t.run('block', { orderNum: G(1) });
+  assert.deepEqual([e.keep(him), e.t.run('keep', { ...him, code: e.code }).cert.state], [[true, true, false], 'blocked']);
+  bank(e.t, G(1), 'I1', 5000, 5000);
+  assert.deepEqual([e.t.run('keep', { ...him, code: e.code }).reason, e.kept()], ['blocked', 0]);
+
+  // на своє імʼя — його, як і було; подарунок, що ще їде, у кабінеті не був
+  const f = make({ toName: 'Тарас' });
+  assert.deepEqual([f.keep(him), f.kept()], [[true, true, true], 1]);
+  const g = make({ ...MAIL, who: 'other' });
+  const her = { uid: 'u3', mail: 'olena@x.ua' };
+  assert.deepEqual([g.keep(her), g.mine(her)], [[true, false, true], [true]]);
 });
 
 check('менеджер змінює пошту', () => {
