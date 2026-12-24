@@ -121,6 +121,7 @@ export default function OrderCard({
   onGiftDrop,
   onGiftWrite,
   onGiftPrice,
+  onGiftMail,
   embedded,
   onSendTtn,
   onMakeTtn,
@@ -185,6 +186,8 @@ export default function OrderCard({
   onGiftWrite?(): void;
   /** Сказати реєстрові нову суму замовлення. */
   onGiftPrice?(): void;
+  /** Привʼязати куплений сертифікат до іншої пошти. */
+  onGiftMail?(): void;
   /** Картка стоїть під рядком черги, який уже сказав номер,
    *  імʼя, адресу й суму. Повторювати це вдруге — не «докладно»,
    *  а шум; та й розкривати вдруге те, що вже розкрито, нікому
@@ -416,7 +419,16 @@ export default function OrderCard({
               {a.text}
             </p>
           ))}
-          {buy ? <GiftBlock o={trustedOrder(o, gifts)} buy={buy} offline={!gifts} /> : null}
+          {buy ? (
+            <GiftBlock
+              o={trustedOrder(o, gifts)}
+              buy={buy}
+              cert={gifts?.certs[String(o.num || '')]}
+              offline={!gifts}
+              busy={moneyBusy}
+              onMail={onGiftMail}
+            />
+          ) : null}
 
           <div className="ao-card__items">
             {(o.items ?? []).map((i, n) => (

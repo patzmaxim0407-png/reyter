@@ -25,6 +25,8 @@ import {
   type GiftVia
 } from '../gift';
 import { CARRIERS, addressLine, type Address } from '../address';
+import { EMAIL_RE } from '../order';
+import { parcelState } from './np';
 import type { GiftCert, GiftRow, GiftSpend } from '../gift-api';
 import type { GiftMap, GiftMapCert, GiftMapSpend, PaySum, RefundGift } from '../pay';
 import { telegramOf } from '../site-config';
@@ -764,7 +766,10 @@ export function mergeRow(map: GiftMap | null | undefined, num: string, row: Gift
         buyer: { name: info.buyer.name, phone: info.buyer.phone },
         ...(info.receiver ? { receiver: info.receiver } : {})
       },
-      delivery: info.delivery, email: info.buyer.email, comment: info.comment, paid: Date.parse(c.paid) || 0
+      delivery: info.delivery, email: info.buyer.email, comment: info.comment, paid: Date.parse(c.paid) || 0,
+      ...(c.mail !== undefined ? { mail: c.mail } : {}),
+      ...(c.given !== undefined ? { given: c.given } : {}),
+      ...(c.kept !== undefined ? { kept: c.kept } : {})
     };
   }
   if (s) {
@@ -903,6 +908,12 @@ export function priceMoved(was: GiftOrder, now: GiftOrder, gifts: GiftMap | null
   return a.total !== b.total || a.shipping !== b.shipping;
 }
 
+/** Старий воркер нової дії не знає й каже про це по-своєму. */
+const workerSaid = (error: string) =>
+  error === 'Невідома дія'
+    ? 'Воркер старий — викладіть його командою npx wrangler deploy із теки worker.'
+    : error;
+
 /** Що сказати про доплату. Порожньо — нічого: реєстр змін не
  *  потребував. byHand — натиснули «Оновити доплату». */
 export function priceText(
@@ -913,9 +924,7 @@ export function priceText(
   if (!r.ok) {
     const why = r.lost
       ? 'Відповідь не дійшла.'
-      : r.error === 'Невідома дія'
-        ? 'Воркер старий — викладіть його командою npx wrangler deploy із теки worker.'
-        : r.error;
+      : workerSaid(r.error);
     return (
       (byHand ? 'Доплату не оновлено.' : 'Замовлення збережено, а доплата в реєстрі лишилась старою.') +
       ' ' + why + (/[.!?]$/.test(why) ? '' : '.') + ' Повторити — кнопкою «Оновити доплату» в картці'
@@ -949,6 +958,100 @@ export function refundSaidText(
     ? (r.lost ? 'Відповідь не дійшла.' : r.error) +
         ' Перевірте в банку, чи повернення вже пройшло, перш ніж повторювати.'
     : 'Не вдалося: ' + r.error;
+}
+
+/* ============================================================
+   Кабінет отримувача
+   ------------------------------------------------------------
+   Подарунок видно в кабінеті лише тоді, коли він уже в людини:
+   раніше кабінет виказав би сюрприз. Реєстр цієї миті не знає —
+   її знають статус і перевізник, тож каже адмінка.
+   ============================================================ */
+
+/** Купівлі, про які реєстрові час сказати «вже в отримувача». */
+export function givenNums(
+  orders: (GiftOrder & { ttn?: string })[],
+  gifts: GiftMap | null | undefined,
+  parcels: ReadonlyMap<string, { code?: string | null }>
+): string[] {
+  const out = new Set<string>();
+  for (const o of orders) {
+    const num = String(o.num || '');
+    const cert = gifts?.certs[num];
+    // старий воркер given не має: йому й казати нема чого
+    if (!cert || cert.given !== 0 || cert.state === 'waiting') continue;
+    // під номером два документи — котрий справді вручили, невідомо
+    if (!isGiftBuy(o) || o.status === 'cancelled' || gifts?.shared?.has(num)) continue;
+    const ttn = cert.kind === 'print' ? String(o.ttn || '').replace(/\D/g, '') : '';
+    if (o.status === 'done' || (ttn && parcelState(parcels.get(ttn)?.code) === 'received')) out.add(num);
+  }
+  return [...out];
+}
+
+type Cabinet = Pick<GiftMapCert, 'kind' | 'state' | 'mail' | 'given' | 'kept'>;
+
+const inCabinets = (n: number) => 'в ' + n + (n % 10 === 1 && n % 100 !== 11 ? ' кабінеті' : ' кабінетах');
+
+/** Рядок «Кабінет». null — воркер старий і про кабінети не знає. */
+export function cabinetLine(c: Cabinet & { who?: 'self' | 'other' }): { mail: string; say: string; kept: string } | null {
+  if (c.mail === undefined) return null;
+  return {
+    mail: c.mail,
+    say: !c.mail
+      ? 'не привʼязано: ' + (c.who === 'self' ? 'покупець' : 'отримувач') + ' додасть кодом'
+      : c.state === 'waiting'
+        ? 'зʼявиться після оплати'
+        : c.state === 'blocked'
+          ? 'заблокований, заплатити ним не можна'
+          : c.given
+            ? 'видно'
+            : c.kind === 'print'
+              ? 'зʼявиться, щойно отримають'
+              : 'зʼявиться, щойно надішлете',
+    kept: c.kept ? 'код додали ' + inCabinets(c.kept) : ''
+  };
+}
+
+/** «Змінити пошту»: що послати й про що спитати. Пошта в кабінеті —
+ *  це доступ до грошей, тому наслідки називаємо до, а не після. */
+export function mailPlan(
+  raw: string,
+  c: Cabinet & { code: string }
+): { error: string } | { mail: string; title: string; text: string; okText: string; done: string } {
+  const mail = raw.trim().toLowerCase();
+  const was = (c.mail ?? '').trim().toLowerCase();
+  if (mail && !EMAIL_RE.test(mail)) return { error: 'Перевірте пошту: «' + raw.trim() + '» не схоже на адресу' };
+  if (mail === was) return { error: mail ? 'Сертифікат уже привʼязано до цієї пошти' : 'Сертифікат і так ні до чого не привʼязано' };
+
+  const seen = !!was && !!c.given;
+  const kept = c.kept ? '\n\nКод уже додали руками ' + inCabinets(c.kept) + ' — там він лишиться.' : '';
+  if (!mail) {
+    return {
+      mail,
+      title: 'Відвʼязати сертифікат від пошти?',
+      text:
+        (seen ? 'Сертифікат зникне з кабінету ' + was + '.' : 'У кабінеті ' + was + ' сертифікат не зʼявиться.') +
+        ' Людина зможе додати його сама — кодом. Гроші на ньому лишаються.' + kept,
+      okText: 'Відвʼязати',
+      done: 'Сертифікат відвʼязано від пошти ✓'
+    };
+  }
+  return {
+    mail,
+    title: 'Привʼязати сертифікат до іншої пошти?',
+    text:
+      (seen
+        ? 'Сертифікат зникне з кабінету ' + was + ' і зʼявиться в кабінеті ' + mail + '.'
+        : 'Сертифікат зʼявиться в кабінеті ' + mail + (c.given ? '.' : ' одразу, навіть якщо подарунок ще не вручили.')) +
+      '\n\nХто має цю пошту, той бачить код і може ним заплатити.' + kept,
+    okText: 'Привʼязати',
+    done: 'Сертифікат привʼязано до ' + mail + ' ✓'
+  };
+}
+
+export function mailRefusal(r: { error: string; reason: string; lost: boolean }): string {
+  if (r.lost) return 'Відповідь не дійшла. Подивіться, яка пошта в рядку «Кабінет», перш ніж повторювати';
+  return 'Пошту не змінено. ' + (r.reason === 'mail' ? 'Перевірте пошту: реєстр її не прийняв' : workerSaid(r.error));
 }
 
 export const LOST_GIFT =

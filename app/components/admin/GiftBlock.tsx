@@ -3,9 +3,10 @@
 import { addressLine } from '@/lib/address';
 import { fmt } from '@/lib/catalog';
 import { copyText } from '@/lib/copy';
-import { contactLink, type BuyView, type GiftOrder } from '@/lib/admin/gifts';
+import { cabinetLine, contactLink, type BuyView, type GiftOrder } from '@/lib/admin/gifts';
 import { useToast } from '../Toasts';
 import type { GiftVia } from '@/lib/gift';
+import type { GiftMapCert } from '@/lib/pay';
 
 /* ============================================================
    Куплений сертифікат у картці замовлення
@@ -81,15 +82,55 @@ export function GiftContact({
   );
 }
 
+/** У чиєму кабінеті сертифікат — рядок до .gf-facts. */
+export function GiftCabinet({
+  c,
+  busy,
+  onMail
+}: {
+  c: Parameters<typeof cabinetLine>[0];
+  busy?: boolean;
+  onMail?(): void;
+}) {
+  const line = cabinetLine(c);
+  if (!line) return null;
+  return (
+    <>
+      <dt>Кабінет</dt>
+      <dd className="gf-cabinet">
+        <span>
+          {line.mail ? <b>{line.mail}</b> : null}
+          {line.mail ? ' · ' : ''}
+          {line.say}
+          {line.kept ? ' · ' + line.kept : ''}
+        </span>
+        {/* До оплати коду ще немає, а заблокований показувати нікому. */}
+        {onMail && c.state === 'active' ? (
+          <button className="btn btn--ghost btn--sm" type="button" disabled={busy} onClick={onMail}>
+            Змінити пошту
+          </button>
+        ) : null}
+      </dd>
+    </>
+  );
+}
+
 export default function GiftBlock({
   o,
   buy,
-  offline
+  cert,
+  offline,
+  busy,
+  onMail
 }: {
   o: GiftOrder;
   buy: BuyView;
+  /** Рядок реєстру: з нього «Кабінет». */
+  cert?: GiftMapCert;
   /** Реєстр не відповів: про код не знаємо нічого. */
   offline: boolean;
+  busy?: boolean;
+  onMail?(): void;
 }) {
   const state = CERT_STATE[buy.state];
   const online = buy.kind === 'online';
@@ -153,6 +194,7 @@ export default function GiftBlock({
             <dd>{ship ? 'сплачено онлайн, ' + fmt(ship) + ' грн' : 'платить отримувач'}</dd>
           </>
         ) : null}
+        {cert ? <GiftCabinet c={{ ...cert, who: cert.owner?.who }} busy={busy} onMail={onMail} /> : null}
         {buy.used ? (
           <>
             <dt>Залишок</dt>

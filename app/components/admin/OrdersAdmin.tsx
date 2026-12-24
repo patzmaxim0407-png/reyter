@@ -72,6 +72,9 @@ import {
   cancelSummary,
   certRoom,
   certSales,
+  givenNums,
+  mailPlan,
+  mailRefusal,
   mergeRow,
   usesGift,
   type CertSale,
@@ -916,6 +919,9 @@ export default function OrdersAdmin() {
   const giftsRef = useRef(gifts);
   giftsRef.current = gifts;
   const lookMoney = useRef<() => void | Promise<void>>(() => {});
+  /** Подарунки, що вже в отримувача, а реєстр цього ще не знає. */
+  const givenNow = useRef<string[]>([]);
+  givenNow.current = useMemo(() => givenNums(orders, gifts, tracked), [orders, gifts, tracked]);
 
   /* Чек. Відкриваємо в сусідній вкладці: менеджер або друкує, або
      пересилає покупцеві — і те, і те з готового PDF робиться
@@ -949,7 +955,7 @@ export default function OrdersAdmin() {
     const look = async () => {
       if (document.hidden) return;
       const { payMap } = await import('@/lib/pay');
-      const r = await payMap(url, workerKey);
+      const r = await payMap(url, workerKey, givenNow.current);
       if (!alive) return;
       if (r.ok) setMoney(r.map);
       /* Виписка банку могла не прийти, а реєстр — відповісти: він живе
@@ -968,6 +974,14 @@ export default function OrdersAdmin() {
       document.removeEventListener('visibilitychange', wake);
     };
   }, [settings.workerUrl, workerKey]);
+
+  /* Вручили — кажемо реєстрові одразу, а не з наступним обходом:
+     людина відкриває кабінет, щойно прочитала листа. Ключ той самий
+     (воркер не записав) — вдруге звідси не питаємо, скаже обхід. */
+  const givenKey = givenNow.current.join();
+  useEffect(() => {
+    if (givenKey) void lookMoney.current();
+  }, [givenKey]);
 
   const sumOf = useCallback((o: AdminOrder) => (o.num ? money[o.num] : undefined), [money]);
 
@@ -1252,6 +1266,46 @@ export default function OrdersAdmin() {
       if (text) toast(text, r.ok ? 'success' : 'plain');
     }),
     [askPays, settings.workerUrl, showSpend, toast, twins, withMoneyLock, workerKey]
+  );
+
+  /** У чиєму кабінеті куплений сертифікат. */
+  const giftMail = useCallback(
+    async (o: AdminOrder) => {
+      const num = String(o.num || '');
+      const cert = giftsRef.current?.certs[num];
+      if (!cert) return;
+      /* Документ під чужим номером міг записати будь-хто — і попросити
+         «змінити пошту» на свою. */
+      if (giftAlarms(o, giftsRef.current, twins).length) {
+        return toast('Пошту не змінено: спершу зʼясуйте попередження в картці №' + num);
+      }
+      const answer = await askDialog({
+        title: 'Пошта кабінету',
+        text: 'До якої пошти привʼязати ' + cert.code + '? Порожнє поле — відвʼязати.',
+        okText: 'Далі',
+        input: cert.mail ?? '',
+        label: 'Пошта',
+        placeholder: 'olena@example.com'
+      });
+      if (typeof answer !== 'string') return;
+      const plan = mailPlan(answer, cert);
+      if ('error' in plan) return toast(plan.error);
+      if ((await askDialog({ title: plan.title, text: plan.text, okText: plan.okText, danger: true })) !== true) return;
+      await withMoneyLock<void>(undefined, async () => {
+        const r = await giftSet(String(settings.workerUrl || ''), workerKey, { op: 'mail', orderNum: num, mail: plan.mail });
+        if (!r.ok) {
+          toast(mailRefusal(r));
+          if (r.lost) void lookMoney.current();
+          return;
+        }
+        const fresh = r.cert;
+        if (fresh) setGifts((g) => (g ? mergeRow(g, num, { cert: fresh, spend: null }) : g));
+        void lookMoney.current();
+        toast(plan.done, 'success');
+        void note(o, 'mail', 0).catch(() => toast('Пошту змінено, але запис в історію не ліг'));
+      });
+    },
+    [askDialog, note, settings.workerUrl, toast, twins, withMoneyLock, workerKey]
   );
 
   /** Повернути без питань: спитали вже раніше. */
@@ -2491,6 +2545,7 @@ export default function OrdersAdmin() {
               onGiftDrop={(o) => void giftDrop(o as never)}
               onGiftWrite={(o) => void giftWrite(o as never)}
               onGiftPrice={(o) => void giftPrice(o as never, true)}
+              onGiftMail={(o) => void giftMail(o as never)}
               onStatus={(o, next) => void onStatus(o as never, next)}
               onEdit={(o) => void editOrder(o as never)}
               onField={(o, field, value) => void saveField(o as never, field, value)}
@@ -2622,6 +2677,7 @@ export default function OrdersAdmin() {
                       onGiftDrop={() => void giftDrop(o)}
                       onGiftWrite={() => void giftWrite(o)}
                       onGiftPrice={() => void giftPrice(o, true)}
+                      onGiftMail={() => void giftMail(o)}
                       onSendTtn={() => void sendTtnLetter(o, String(o.ttn || '').trim())}
                       onMakeTtn={() => setTtnFor(o)}
                       onDropTtn={() => void cancelWaybill(o)}
