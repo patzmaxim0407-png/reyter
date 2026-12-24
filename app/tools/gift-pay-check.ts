@@ -8,6 +8,8 @@
    node --experimental-strip-types --no-warnings --import ./tools/ts-resolve-register.mjs tools/gift-pay-check.ts
    ============================================================ */
 
+import { readFileSync } from 'node:fs';
+
 import { onlineStatus, trackerHint, trackerSteps } from '../lib/account.ts';
 import { getOrders, setStorage } from '../lib/cart.ts';
 import * as C from '../lib/gift-checkout.ts';
@@ -289,6 +291,32 @@ same('криве сховище не валить форму', C.giftTryRead(box
 same('повтор за заміненим', C.payAgainVerdict(bill({ ok: false, reason: 'num', gone: true }), 0, true), 'gone');
 
 const no = (error: string, more: object = {}) => ({ ok: false, reason: '', error, ...more });
+/* Причину цих відмов воркер каже лише словами. Переписали їх там —
+   має впасти тут, а не мовчки зіпсуватись англійський текст. */
+const spoken = ['worker.js', 'gifts.js'].map((f) => readFileSync(new URL('../../worker/' + f, import.meta.url), 'utf8')).join('\n');
+const inEnglish = (error: string, reason = '') => C.giftRefusal({ error, reason }, 'en');
+for (const [phrase, key, reason] of [
+  ['Для цього замовлення вже виставляли кілька рахунків. Зачекайте десять хвилин або напишіть нам.', 'often'],
+  ['У замовленні немає жодного товару з каталогу', 'noGoods'],
+  ['Гроші цього сертифіката тримає інше замовлення, яке саме оплачують. Спробуйте за кілька хвилин', 'held', 'empty'],
+  ['Забагато запитів на оплату. Спробуйте за хвилину.', 'minute'],
+  ['Попередні запити на оплату ще виконуються. Спробуйте за хвилину.', 'minute'],
+  ['Забагато спроб. Зачекайте хвилину.', 'minute', 'often'],
+  ['Сертифікати зараз недоступні. Спробуйте за кілька хвилин', 'minute', 'off'],
+  ['Спробуйте за кілька хвилин', 'minute', 'off'],
+  ['Замовлення щойно змінилось. Спробуйте ще раз', 'minute', 'off'],
+  ['Сертифікати тимчасово недоступні. Спробуйте трохи згодом', 'minute', 'off'],
+  ['Банк не відповів, що з попереднім рахунком. Спробуйте за хвилину', 'minute', 'off'],
+  ['Банк не відповів, тож рахунку поки немає. Спробуйте за хвилину', 'minute', 'off']
+]) {
+  ok(`воркер так і каже: ${phrase}`, spoken.includes(`'${phrase}'`));
+  same(`і англійською це ${key}`, inEnglish(phrase, reason), ui('giftpay.' + key, 'en'));
+}
+{
+  const wait = [...spoken.matchAll(/'([^'\n]*(?:Спробуйте за|Зачекайте) [^'\n]*хвилин[^'\n]*)'/g)].map((m) => m[1]);
+  const lost = wait.filter((x) => ![ui('giftpay.minute', 'en'), ui('giftpay.often', 'en'), ui('giftpay.held', 'en')].includes(inEnglish(x)));
+  ok('кожне «зачекайте» воркера сайт упізнає', wait.length >= 10 && !lost.length, `${wait.length}; ${lost.join(' | ')}`);
+}
 const held = no('Гроші цього сертифіката тримає інше замовлення, яке саме оплачують. Спробуйте за кілька хвилин', { reason: 'empty' });
 same('гроші тримає інше замовлення — сертифікат не знімаємо', verdict({ ...held, giftError: true }), { do: 'busy' });
 for (const [name, x, key] of [
