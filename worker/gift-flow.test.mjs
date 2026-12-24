@@ -2156,8 +2156,79 @@ test('старий рахунок скасованого замовлення: �
   bank.inv.set('late-back', { invoiceId: 'late-back', status: 'success', amount: 50000, reference: o, cancelList: [] });
   await hook('late-back');
   const [m] = await news();
-  assert.match(m, /^🚨 💳 ОПЛАЧЕНО 500 грн[\s\S]*Замовлення скасовано, гроші повернуто на сертифікат RG-\S+\. Поверніть 500 грн на картку або звʼяжіться з покупцем$/);
+  assert.match(m, /^🚨 💳 ОПЛАЧЕНО 500 грн[\s\S]*Списання із сертифіката RG-\S+ за цим замовленням скасовано, 500 грн повернуто на нього\. Перевірте, чи замовлення чинне: якщо ні — поверніть 500 грн на картку$/);
   assert.ok(!/ 0 грн/.test(m));
+});
+
+test('повернули на сертифікат і заплатили повну ціну: без тривоги', async () => {
+  const c = await born();
+  const o = num('R');
+  await covered(o, [T(700)], c.code);
+  await admin('gift-set', { op: 'back', orderNum: o });
+  await news();
+  const a = await admin('pay-link', { orderNum: o, items: [T(700)], shipping: 0, total: 700, to: BUYER.email });
+  assert.equal(a.amount, 700, a.error);
+  pay(a.invoiceId); await hook(a.invoiceId);
+  const [m] = await news();
+  assert.ok(m.startsWith('💳 ОПЛАЧЕНО 700 грн') && !/🚨|⚠️|оверніть/.test(m), m);
+});
+
+test('відмова банку: що закрила людина, те закритим і лишається', async () => {
+  const c = await born();
+  await admin('gift-set', { op: 'block', orderNum: c.orderNum, note: 'Код украли' });
+  let item;
+  bank.onCancel = (x, amount) => { x.cancelList.push(item = { amount, status: 'processing' }); return json({ status: 'processing' }); };
+  await admin('pay-refund', { invoiceId: c.invoiceId, orderNum: c.orderNum });
+  bank.onCancel = null;
+  await news();
+  item.status = 'failure';
+  await admin('pay-map');
+  const [m] = await news();
+  assert.ok(m.startsWith('⚠️ Банк ВІДХИЛИВ повернення, код лишається закритим: Код украли\n') && !/озблокуйте/.test(m), m);
+  assert.equal((await certOf(c.orderNum)).note, 'Код украли');
+});
+
+test('частину ще обробляє банк, решту повернуто: рахуємо окремо', async () => {
+  const c = await born();
+  let item;
+  bank.onCancel = (x, amount) => { x.cancelList.push(item = { amount, ccy: 980, status: 'processing' }); return json({ status: 'processing' }); };
+  await admin('pay-refund', { invoiceId: c.invoiceId, orderNum: c.orderNum, amount: 300 });
+  bank.onCancel = null;
+  const over = await admin('pay-refund', { invoiceId: c.invoiceId, orderNum: c.orderNum, amount: 1000 });
+  assert.match(soft(over.error), /не більше ніж 880 грн.*Ще 300 грн банк обробляє/);
+  assert.equal((await admin('pay-refund', { invoiceId: c.invoiceId, orderNum: c.orderNum })).ok, true);
+  assert.equal((await certOf(c.orderNum)).got, 300);
+  await news();
+  item.status = 'failure';
+  await admin('pay-map');
+  const [m] = await news();
+  assert.match(m, /^⚠️ Банк ВІДХИЛИВ повернення: у магазину лишилось 300 грн із 1 180 грн\n/);
+});
+
+test('повернення з хибною сумою — відмова, а не «повернути все»', async () => {
+  const a = await ask('pay-create', { orderNum: 'R-261224-881', items: [T(700)], shipping: 0 });
+  pay(a.invoiceId); await hook(a.invoiceId); await news();
+  for (const amount of ['300,5', 'x', -100, '-1', 0.3, true, [300], {}]) {
+    const r = await admin('pay-refund', { invoiceId: a.invoiceId, orderNum: 'R-261224-881', amount });
+    assert.deepEqual([r.ok, bank.inv.get(a.invoiceId).cancelList.length], [false, 0], JSON.stringify(amount));
+  }
+  assert.equal((await admin('pay-refund', { invoiceId: a.invoiceId, orderNum: 'R-261224-881', amount: '200' })).ok, true);
+  assert.equal((await admin('pay-refund', { invoiceId: a.invoiceId, orderNum: 'R-261224-881', amount: 0 })).ok, true, '0 — усе, як і без суми');
+  assert.equal(done(bank.inv.get(a.invoiceId).cancelList), 70000);
+  await news();
+});
+
+test('списане руками: чужий телефон не підтверджує нового замовлення', async () => {
+  const c = await born();
+  const o = num('R');
+  await admin('gift-set', { op: 'apply', orderNum: o, code: c.code, want: 700, total: 700 });
+  await ask('order', {
+    orderNum: o, to: '', name: 'Хтось', phone: '+380630002233', items: [{ name: 'Товар', qty: 1, sum: '1 700 грн' }], total: '700 грн',
+    gift: { code: c.code, off: '700 грн', due: '0 грн' }
+  });
+  await busy(); await new Promise((r) => setTimeout(r, 50));
+  assert.ok(tg.sent[0].text.includes('1\u00a0700\u00a0грн'), 'сума речі не рветься');
+  assert.match((await news())[0], /^⚠️ Сертифікат НЕ підтверджено/);
 });
 
 test('лист: доплату платять карткою онлайн, а не у відділенні', async () => {
@@ -2184,9 +2255,8 @@ test('повернули частину грошей за купівлю: скі
   refund(c.invoiceId, 500);
   await hook(c.invoiceId, { status: 'reversed' });
   const m = (await news()).join('\n---\n');
-  const note = 'Повернуто 500 із 1 180 грн, цього досить, щоб закрити сертифікат. Має діяти далі — розблокуйте; ні — поверніть решту';
+  const note = 'Кошти за сертифікат повернуто частково: 500 із 1 180 грн, цього досить, щоб закрити сертифікат. Має діяти далі — розблокуйте; ні — поверніть решту';
   assert.ok(m.includes('ПОВЕРНЕНО 500 грн із 1 180, лишилось 680 грн') && m.includes(note), m);
-  assert.ok(!m.includes('Кошти за сертифікат повернуто'), m);
   assert.equal(soft((await ledger('order', { orderNum: c.orderNum })).cert.note), note);
 });
 
@@ -2205,8 +2275,8 @@ test('реєстр мовчить: лист без рисок і порожні�
   }
   assert.ok(a.includes('Суму й дані отримувача підтвердить менеджер'));
   assert.ok(b.includes('Our manager will confirm the amount'));
-  assert.ok(c.includes('Сертифікат перевіряємо, остаточна сума буде в кабінеті'));
-  assert.ok(d.includes('We are checking the gift card'));
+  assert.ok(c.includes('Сертифікат перевіряємо, суму до сплати підтвердить менеджер'));
+  assert.ok(d.includes('We are checking the gift card. Our manager will confirm the amount due.'));
   await news();
   // звичайному замовленню цих слів не підкинути
   mails.length = 0;
@@ -2474,6 +2544,15 @@ test('межа рахунків: лічимо виставлені, а не за
     assert.match(flood.find((r) => !r.ok).error, /Забагато запитів/);
     assert.equal((await at('10.4.0.2', cart(num('R')))).ok, true);
   } finally { await shop.dispose(); }
+});
+
+test('менеджер із ключем лічильника рахунків не займає й на ньому не спиняється', async () => {
+  const o = 'R-261224-882';
+  const cart = { orderNum: o, items: [T(1)], shipping: 0 };
+  for (let i = 0; i < 7; i++) assert.equal((await admin('pay-link', { ...cart, total: 1, to: BUYER.email })).ok, true, 'посилання ' + (i + 1));
+  for (let i = 0; i < 5; i++) assert.equal((await ask('pay-create', cart)).ok, true, 'рахунок ' + (i + 1));
+  assert.equal((await ask('pay-create', cart)).http, 429);
+  assert.equal((await admin('pay-link', { ...cart, total: 1, to: BUYER.email })).ok, true);
 });
 
 test('сусід за адресою не вимикає сертифікатів іншим', async () => {

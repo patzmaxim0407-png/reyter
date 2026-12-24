@@ -61,6 +61,9 @@ const SHOW_SPENDS = 2000;
 /* Незавершене повернення допитуємо стільки: далі це вже не «банк
    обробляє», а щось, із чим розбирається людина. */
 const ASK_DAYS = 14;
+/* Виписка сягає 30 днів. Старші купівлі, коди яких діють, питаємо
+   поштучно, кожну раз на добу: гроші могли повернути в кабінеті. */
+const OLD_DAYS = 29;
 /* Один чат новину прийняв, другий відмовляє: стільки разів спробуємо,
    це години чотири. Номер чату буває й хибний, а новину вже
    прочитали. Не прийняв НІХТО — повторюємо без межі. */
@@ -119,7 +122,7 @@ const uah = (n) => grouped(n) + '\u00a0грн';
  *  й частину: тоді решта в магазину, а подарунок уже не діє, і хтось
  *  має це вирішити. */
 const refundNote = (took, got, used, part = got > 0 && got < took) => (part
-  ? 'Повернуто ' + grouped(took - got) + ' із ' + uah(took) + ', цього досить, щоб закрити сертифікат'
+  ? 'Кошти за сертифікат повернуто частково: ' + grouped(took - got) + ' із ' + uah(took) + ', цього досить, щоб закрити сертифікат'
   : 'Кошти за сертифікат повернуто') +
   (used > 0 ? ', а ' + uah(used) + ' із нього вже використано' : '') +
   (part ? '. Має діяти далі — розблокуйте; ні — поверніть решту' : '');
@@ -190,7 +193,8 @@ function readBuy(d) {
 }
 
 /* pays.gone — повернуто разом із тим, що банк іще обробляє;
-   pays.wait — відколи чекаємо, чим скінчиться повернення (0 — ні). */
+   pays.wait — відколи чекаємо, чим скінчиться повернення (0 — ні);
+   pays.asked — коли востаннє питали банк про стару купівлю. */
 const MIGRATIONS = [
   `CREATE TABLE certs (
      order_num TEXT PRIMARY KEY, code TEXT UNIQUE, nominal INTEGER NOT NULL, fee INTEGER NOT NULL,
@@ -211,7 +215,8 @@ const MIGRATIONS = [
    CREATE INDEX spends_code ON spends (code, state);
    CREATE TABLE pays (
      invoice TEXT PRIMARY KEY, order_num TEXT NOT NULL, paid INTEGER NOT NULL, back INTEGER NOT NULL,
-     gone INTEGER NOT NULL, refused INTEGER NOT NULL, wait INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL
+     gone INTEGER NOT NULL, refused INTEGER NOT NULL, wait INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL,
+     asked INTEGER NOT NULL DEFAULT 0
    );
    CREATE INDEX pays_order ON pays (order_num);
    CREATE INDEX pays_wait ON pays (wait) WHERE wait > 0;
@@ -350,9 +355,10 @@ export class GiftLedger {
     );
   }
 
-  /** Прибрати купівлі, за які так і не заплатили. */
+  /** Прибрати купівлі, за які так і не заплатили. Дивимось на останній
+   *  рух: за давньою купівлею могли щойно відкрити новий рахунок. */
   sweep() {
-    this.sql.exec("DELETE FROM certs WHERE state = 'waiting' AND made < ? AND took = 0", this.now() - IDLE_DAYS * DAY);
+    this.sql.exec("DELETE FROM certs WHERE state = 'waiting' AND changed < ? AND took = 0", this.now() - IDLE_DAYS * DAY);
   }
 
   certView(row, sums) {
@@ -532,8 +538,11 @@ export class GiftLedger {
       if (!id || paid <= 0) continue;
       const back = Math.min(paid, Math.max(old.back, whole(x.back)));
       /* gone — що вже пішло або йде. Банк ще обробляє — це не
-         «повернуто», але й платити таким сертифікатом уже не можна. */
-      const gone = Math.min(paid, Math.max(old.gone, back, whole(x.back) + Math.max(0, whole(x.wait))));
+         «повернуто», але й платити таким сертифікатом уже не можна.
+         Банк відмовив, і в дорозі нічого — тоді рахуємо наново: інакше
+         відхилене лишилось би «в дорозі» назавжди. */
+      const failed = whole(x.refused) > old.refused && whole(x.wait) <= 0;
+      const gone = Math.min(paid, Math.max(failed ? 0 : old.gone, back, whole(x.back) + Math.max(0, whole(x.wait))));
       const refused = Math.max(old.refused, whole(x.refused));
       /* Відмови в поверненні виписка не показує: чим воно скінчилось,
          каже лише стан самого рахунку (sure). Доти питаємо його.
@@ -570,7 +579,9 @@ export class GiftLedger {
     const num = row.order_num;
     const price = row.nominal + row.fee + row.shipping;
     let { state, code, note, auto, refunds, paid } = row;
-    const body = { came: now.came, invoice: now.invoice, took: now.took, price };
+    const body = { came: now.came, invoice: now.invoice, took: now.took, got: now.got, price };
+    // закрила людина: її примітка важливіша за все, що ми допишемо
+    const human = state === 'blocked' && !auto && note !== GOING && note !== REFUSED;
     const say = [];
     const born = state === 'waiting' && now.took >= price && now.got >= row.nominal;
 
@@ -582,7 +593,7 @@ export class GiftLedger {
       state = 'active';
       paid = this.now();
       // заплатили більше — лише коли суму змінили, поки йшла оплата
-      if (now.took > price) note = 'Сплачено ' + uah(now.took) + ', а до сплати було ' + uah(price);
+      if (now.got > price) note = 'Сплачено ' + uah(now.got) + ', а до сплати було ' + uah(price);
       say.push('active');
     } else if (now.came > 0) {
       say.push(state === 'waiting' ? 'short' : 'extra');
@@ -606,11 +617,14 @@ export class GiftLedger {
       else if (going) note = GOING;
     }
     /* Повернення так і не відбулось: гроші в магазину, а код закрито.
-       Відкривати самим не можна — вирішує людина, але вона має знати. */
-    if (state === 'blocked' && refunds > 0 && now.refused > was.refused && now.got >= row.nominal) {
-      note = REFUSED;
+       Відкривати самим не можна — вирішує людина, але вона має знати.
+       Лишилось менше за номінал — примітка вже каже скільки. */
+    if (state === 'blocked' && (refunds > 0 || auto) && now.refused > was.refused && now.got > 0) {
+      if (!human && now.got >= row.nominal) {
+        note = REFUSED;
+        auto = 0;
+      }
       refunds = 0;
-      auto = 0;
       say.push('refused');
     }
 
@@ -621,7 +635,7 @@ export class GiftLedger {
     );
     if (born) this.move('active', num, code, row.nominal, who);
     if (state === 'blocked' && row.state !== 'blocked') this.move('block', num, code, 0, who);
-    for (const event of say) this.tell(num, event, { ...body, note });
+    for (const event of say) this.tell(num, event, { ...body, note, human });
   }
 
   moneySpend(row, was, now, who, quiet) {
@@ -654,8 +668,9 @@ export class GiftLedger {
          сертифіката. Рівно доплата — старий рахунок оплатили в
          останню мить, коли бронь уже відпустили: решту знову беремо
          з коду. Немає звідки або її повернули руками — вирішує
-         людина, але мовчати не можна. */
-      if (row.returned === 0 && (plain > 0 ? got >= plain : got >= full)) {
+         людина, але мовчати не можна. plain реєстр записав сам, тож
+         ця сума повна й тоді, коли списане повертав менеджер. */
+      if (plain > 0 ? got >= plain : row.returned === 0 && got >= full) {
         plain = plain || full;
         event = 'plain';
       } else if (row.returned === 0 && got < row.due) event = 'short';
@@ -974,6 +989,7 @@ export class GiftLedger {
       { left: found.left, holder: top ? top.orderNum : '', others });
     }
     const amount = want;
+    if (d.total != null && whole(d.total) < amount) return no('amount', 'Списати можна не більше, ніж коштує замовлення');
     /* total — усе замовлення з доставкою: доплата тоді рахується від
        нього, і вже сплачене карткою в неї входить, а не губиться. */
     const total = whole(d.total);
@@ -1039,8 +1055,8 @@ export class GiftLedger {
 
   /** Виписка → реєстр. Другий шлях для всього, що не доніс вебхук:
    *  кличе його адмінка, поки відкрита. orders — [номер, рахунки].
-   *  ask — рахунки, чиє повернення ще не завершене: виписка про
-   *  відмову мовчить, тож воркер питає банк про них окремо. */
+   *  ask — про що воркер має спитати банк окремо: повернення, які ще не
+   *  завершились (про відмову виписка мовчить), і старі купівлі. */
   sync(d) {
     for (const [num, list] of Array.isArray(d.orders) ? d.orders : []) this.money(String(num), list, 'sync');
 
@@ -1066,9 +1082,16 @@ export class GiftLedger {
     )) {
       spends[r.order_num] = { code: r.code, off: r.amount, returned: r.returned, due: r.due, state: r.state, tail: r.tail };
     }
-    const ask = this.rows(
+    const waits = this.rows(
       'SELECT invoice, order_num FROM pays WHERE wait > ? ORDER BY wait DESC LIMIT 5', Math.max(0, now - ASK_DAYS * DAY)
-    ).map((p) => ({ orderNum: p.order_num, invoice: p.invoice }));
+    );
+    const aged = this.rows(
+      `SELECT p.invoice, p.order_num FROM certs c JOIN pays p ON p.order_num = c.order_num
+        WHERE c.state = 'active' AND c.paid < ? AND p.paid > p.back AND p.asked < ? ORDER BY p.asked, c.paid LIMIT 2`,
+      now - OLD_DAYS * DAY, now - DAY
+    );
+    for (const p of aged) this.sql.exec('UPDATE pays SET asked = ? WHERE invoice = ?', now, p.invoice);
+    const ask = [...waits, ...aged].map((p) => ({ orderNum: p.order_num, invoice: p.invoice }));
     return { ok: true, certs, spends, ...(ask.length ? { ask } : {}) };
   }
 

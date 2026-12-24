@@ -89,7 +89,7 @@ function letterHTML(d, say) {
     giftNext: 'As soon as the payment goes through, we will prepare the gift card and our manager will send it.',
     giftPaid: 'Payment received. Our manager will send the gift card.',
     buyCheck: 'Our manager will confirm the amount and the recipient’s details.',
-    giftCheck: 'We are checking the gift card. The final amount will be in your account.',
+    giftCheck: 'We are checking the gift card. Our manager will confirm the amount due.',
     giftNominal: 'Amount', giftName: 'Made out to', giftTo: 'Where to',
     track: 'Track my order', slogan: 'Character is REYTER!'
   } : {
@@ -105,7 +105,7 @@ function letterHTML(d, say) {
     giftNext: 'Щойно оплата пройде, ми оформимо сертифікат, і менеджер його надішле.',
     giftPaid: 'Оплату отримано, менеджер надішле сертифікат.',
     buyCheck: 'Суму й дані отримувача підтвердить менеджер.',
-    giftCheck: 'Сертифікат перевіряємо, остаточна сума буде в кабінеті.',
+    giftCheck: 'Сертифікат перевіряємо, суму до сплати підтвердить менеджер.',
     giftNominal: 'Номінал', giftName: 'На імʼя', giftTo: 'Куди',
     track: 'Відстежити замовлення', slogan: 'Характер — це REYTER!'
   };
@@ -523,9 +523,11 @@ function giftOrderText(d, warn, unpaid) {
 }
 
 /* Магазин читає українською, хоч би якою мовою оформлювали: суми з
-   англійського сайту приходять як «UAH 1 500». */
+   англійського сайту приходять як «UAH 1 500». А перед «грн» сайт
+   ставить звичайний пробіл, і рядок рвався б саме там. */
 function shopWords(d) {
-  const hrn = (v) => flat(v, 60).replace(/^([−-]?)\s*UAH\s*([\d\s]+)$/, (_, sign, n) => sign + uah(n.replace(/\s/g, '')));
+  const hrn = (v) => flat(v, 60).replace(/^([−-]?)\s*UAH\s*([\d\s]+)$/, (_, sign, n) => sign + uah(n.replace(/\s/g, '')))
+    .replace(/(\d)\s+(?=(?:\d{3}\s+)*грн)/g, '$1\u00a0');
   return {
     ...d, total: hrn(d.total), subtotal: hrn(d.subtotal), discount: hrn(d.discount), shipping: hrn(d.shipping),
     items: (Array.isArray(d.items) ? d.items : []).map((i) => ({ ...i, sum: hrn(i && i.sum) }))
@@ -2709,8 +2711,15 @@ function giftNewsText(n) {
     }
     if (n.event === 'extra') return paid + '\n⚠️ Сертифікат ' + c.code + ' уже був оплачений — перевірте, чи не заплатили двічі';
     if (n.event === 'refused') {
-      return '⚠️ Банк ВІДХИЛИВ повернення: гроші лишились у магазину\nЗамовлення №' + num + '\nСертифікат ' + c.code +
-        (shut ? ' закрито' : '') + '. Розблокуйте його або поверніть кошти ще раз';
+      const part = n.got < c.nominal;
+      const rest = part ? 'у магазину лишилось ' + uah(n.got) + ' із ' + uah(n.took) : 'гроші лишились у магазину';
+      if (n.human && shut) {
+        return '⚠️ Банк ВІДХИЛИВ повернення, код лишається закритим' + (n.note ? ': ' + n.note : '') +
+          '\nЗамовлення №' + num + '\nСертифікат ' + c.code + ', ' + rest;
+      }
+      return '⚠️ Банк ВІДХИЛИВ повернення: ' + rest + '\nЗамовлення №' + num + '\nСертифікат ' + c.code +
+        (shut ? ' закрито' : '') + (part ? '. Поверніть решту ще раз' + (shut ? ' або розблокуйте його' : '')
+          : '. Розблокуйте його або поверніть кошти ще раз');
     }
     return '⛔️ Сертифікат ' + c.code + ' заблоковано\nЗамовлення №' + num + '\n' + n.note;
   }
@@ -2728,8 +2737,8 @@ function giftNewsText(n) {
     return paid + (n.due > 0 ? '\n⚠️ Доплату за цим замовленням уже отримано' : '\n⚠️ Доплати тут не чекали: сертифікат закрив усе') + over;
   }
   if (n.returned > 0) {
-    return '🚨 ' + paid + '\nЗамовлення скасовано, гроші повернуто на сертифікат ' + n.code + '. Поверніть ' + uah(n.came) +
-      ' на картку або звʼяжіться з покупцем';
+    return '🚨 ' + paid + '\nСписання із сертифіката ' + n.code + ' за цим замовленням скасовано, ' + uah(n.returned) +
+      ' повернуто на нього. Перевірте, чи замовлення чинне: якщо ні — поверніть ' + uah(n.came) + ' на картку';
   }
   return '🚨 ' + paid + '\nЦе доплата до сертифіката ' + n.code + ', але ' + uah(n.off || n.due) +
     ' за цим замовленням уже не списані: на балансі ' + uah(n.left) +
@@ -2848,9 +2857,10 @@ function giftShow(book, buy, d) {
   const tail = phone9(d.phone);
   /* Номер чужого замовлення можна вгадати. Тому сходитись має все:
      скільки списано, скільки доплатити, разом і телефон, з яким
-     просили списання. Без телефону — теж ні: сайт шле його завжди. */
+     просили списання. Без телефону — теж ні: сайт шле його завжди. А
+     списане руками телефону не має, і нового замовлення за ним не буває. */
   const fits = !!s && s.state !== 'back' && Number(digits(d.gift.off)) === off && Number(digits(d.gift.due)) === s.due &&
-    Number(digits(d.total)) === off + s.due && !!tail && (!s.tail || s.tail === tail);
+    Number(digits(d.total)) === off + s.due && !!s.tail && s.tail === tail;
   if (!fits) return { d: { ...d, gift: null }, warn: bad, mail: true, say: book.down ? 'giftCheck' : '' };
   return {
     d: {
@@ -3998,17 +4008,25 @@ export default {
         /* Скільки за цим рахунком ще можна повернути. Банк на
            спробу повернути більше відповідає «wrong cancel amount
            or ccy» — правильна відповідь, але зрозуміти з неї
-           нічого не можна. Тому дивимось у виписку самі: там видно
-           і суму платежу, і все, що вже повернуто. */
-        const seen = await monoStatement(env, 30);
-        let bill = seen.list.find((x) => x.invoiceId === inv);
-        if (!bill) {
-          // старіший за місяць або виписка мовчить — питаємо про сам рахунок
-          const own = await ownInvoice(env, inv, { pauses: [0, 500] });
-          if (own && own !== 'foreign') bill = own;
+           нічого не можна. Тому питаємо банк самі: там видно
+           і суму платежу, і все, що вже повернуто.
+
+           Спершу — сам рахунок: повернень, які банк ще обробляє, у
+           виписці немає, і решту порахували б разом із ними. */
+        const whole = d.amount == null || d.amount === '';
+        const uahs = whole ? 0 : typeof d.amount === 'number' || typeof d.amount === 'string' ? Number(d.amount) : NaN;
+        /* Без суми банк повертає ВСЕ, тож хибне число — це відмова, а
+           не «без суми». */
+        if (!Number.isFinite(uahs) || uahs < 0 || (uahs > 0 && Math.round(uahs) === 0)) {
+          return reply({ ok: false, error: 'Хибна сума повернення. Кошти не повернуто' }, 200, cors);
+        }
+        const own = await ownInvoice(env, inv, { pauses: [0, 500] });
+        let bill = own && own !== 'foreign' ? own : null;
+        if (!bill || !payOf(bill).paid) {
+          bill = (await monoStatement(env, 30)).list.find((x) => x.invoiceId === inv) || bill;
         }
         const pay = bill ? payOf({ ...bill, invoiceId: inv }) : null;
-        const kop = Math.max(0, Math.round(Number(d.amount) || 0)) * 100;
+        const kop = Math.round(uahs) * 100;
         if (pay && pay.paid) {
           const left = pay.paid - pay.back - pay.wait;
           const going = pay.wait ? ' Ще ' + Math.round(pay.wait / 100) + ' грн банк обробляє.' : '';
@@ -4101,7 +4119,7 @@ export default {
       /* Просили сертифікат — кожна відмова про це каже. Інакше сайт
          не відрізнив би її від старого воркера, який про
          сертифікати не чув. */
-      let slot = { free() {} };
+      let slot = { bill() {}, free() {} };
       const refuse = (body, status = 200) => {
         slot.free();
         return reply({
@@ -4257,10 +4275,12 @@ export default {
          відмовляти тому, за кого вже заплатили, немає сенсу, — але до
          того, як гасити старий: чужий запит не має лишати людину без
          жодного. З тієї ж причини тут і кошик. */
-      slot = tooOften(num, fromOf(request));
+      /* Менеджер із ключем лічильника не займає й на ньому не спиняється:
+         його посилання не має залежати від того, хто ще просить. */
+      if (!(fromShop && giftAdmin(env, d))) slot = tooOften(num, fromOf(request));
       if (slot.error) {
         const { error } = slot;
-        slot = { free() {} };
+        slot = { bill() {}, free() {} };
         return refuse({ error, ...(isBuy ? { reason: 'often' } : {}) }, 429);
       }
 
