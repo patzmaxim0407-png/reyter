@@ -30,7 +30,7 @@ export default {
     t.ok('адмінка повернула', back.ok, back.error);
     const locked = await cert(s, b);
     t.eq('адмінка повернула: заблоковано тієї ж миті', locked.state, 'blocked');
-    t.ok('адмінка повернула: видно, скільки вже витратили', locked.note.includes(`${product.price} грн`), locked.note);
+    t.ok('адмінка повернула: видно, скільки вже витратили', flat(locked.note).includes(`${product.price} грн`), locked.note);
     bank.knobs.lose = 0;
     await bank.hook(invoiceOf(b), { force: true });
     t.eq('вебхук після неї нічого не міняє', (await cert(s, b)).state, 'blocked');
