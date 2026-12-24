@@ -29,6 +29,8 @@ import {
   type NoPromoHint,
   type OrderDialogs
 } from '@/lib/admin/orders';
+import { noParcel } from '@/lib/admin/gifts';
+import { giftNormalize, giftPayOf, isGiftBuy, isGiftItem } from '@/lib/gift';
 import { hasInvDoc, sizeQty, unitQty } from '@/lib/admin/stock';
 import { promoFetch } from '@/lib/firebase';
 import { t } from '@/lib/i18n';
@@ -57,6 +59,7 @@ export default function ManualOrder({
   c,
   orders,
   by,
+  onGift,
   onClose,
   onDone
 }: {
@@ -67,6 +70,8 @@ export default function ManualOrder({
   /** Усі замовлення — щоб упізнати клієнта за телефоном. */
   orders: AdminOrder[];
   by: string;
+  /** Списати щойно створене замовлення із сертифіката. */
+  onGift?(o: AdminOrder, code: string): void;
   onClose(): void;
   onDone(): void;
 }) {
@@ -87,6 +92,7 @@ export default function ManualOrder({
   const [rows, setRows] = useState<ManualRow[]>([blankRow()]);
   const [status, setStatus] = useState<OrderStatus>('new');
   const [source, setSource] = useState('Дзвінок');
+  const [giftCode, setGiftCode] = useState('');
   const [progress, setProgress] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -102,6 +108,7 @@ export default function ManualOrder({
     if (!open) return;
     setProgress('');
     setBusy(false);
+    setGiftCode('');
 
     if (!order) {
       setForm({ name: '', phone: '', email: '', comment: '', discount: 0, shipping: 0, promo: '', notify: false });
@@ -204,6 +211,11 @@ export default function ManualOrder({
     !!order &&
     (order.status === 'packing' || order.status === 'shipped' || order.status === 'done');
 
+  /* Номінал, послугу й доставку сертифіката тримає реєстр: рахунок
+     виставляють за ним, і правка тут лише розвела б два числа. */
+  const buying = !!order && isGiftBuy(order);
+  const paidByGift = giftPayOf(order);
+
   if (!open) return null;
 
   const dialogs: OrderDialogs = {
@@ -234,6 +246,10 @@ export default function ManualOrder({
   async function submit() {
     const d = db();
     if (!d) return toast('Немає звʼязку з базою');
+    // до створення: інакше замовлення є, а списати нема чого
+    if (giftCode.trim() && !giftNormalize(giftCode)) {
+      return toast('Код сертифіката набрано не повністю: після RG має бути десять знаків');
+    }
 
     setBusy(true);
     try {
@@ -256,6 +272,10 @@ export default function ManualOrder({
         toast(res.toast.text, res.toast.success ? 'success' : 'plain');
         onDone();
         onClose();
+        const code = giftNormalize(giftCode);
+        if (res.kind === 'created' && code) {
+          onGift?.({ ...res.order, _id: res.id, created: undefined } as AdminOrder, code);
+        }
         return;
       }
       if (res.kind !== 'cancelled') toast(res.message);
@@ -351,6 +371,15 @@ export default function ManualOrder({
             </div>
           ) : null}
 
+          {buying ? (
+            <p className="ao-note ao-note--locked">
+              Це купівля сертифіката: номінал, послугу, доставку й імʼя на ньому тримає реєстр, тож
+              тут їх не змінити. Поправити можна дані покупця{noParcel(order!) ? '' : ' й адресу'}.
+            </p>
+          ) : null}
+
+          {buying && noParcel(order!) ? null : (
+          <>
           <h5 className="ao-sub">Доставка</h5>
           {/* Відправлене замовлення адресу вже має — надруковану на
               накладній. Змінити її тут означало б розійтися з
@@ -368,9 +397,11 @@ export default function ManualOrder({
               set={(patch) => setAddr((a) => ({ ...a, ...patch }))}
             />
           </fieldset>
+          </>
+          )}
 
           <h5 className="ao-sub">Товари</h5>
-          {sealed ? (
+          {sealed && !buying ? (
             <p className="ao-note ao-note--locked">
               Замовлення вже{' '}
               {order?.status === 'done'
@@ -382,7 +413,7 @@ export default function ManualOrder({
               поверненням або новим замовленням.
             </p>
           ) : null}
-          <fieldset className="a-locked" disabled={sealed}>
+          <fieldset className="a-locked" disabled={sealed || buying}>
           <div className="a-noitems">
             {/* Заголовки стовпців один раз угорі, а не підпис над
                 кожним полем у кожному рядку: так видно, що
@@ -436,7 +467,7 @@ export default function ManualOrder({
                     {kept ? (
                       <span className="a-norow__kept">
                         <b>{kept.name || kept.id}</b>
-                        <i>{kept.id} · немає в каталозі</i>
+                        <i>{isGiftItem(kept.id) ? 'сертифікат' : kept.id + ' · немає в каталозі'}</i>
                       </span>
                     ) : (
                     <Combobox
@@ -632,6 +663,7 @@ export default function ManualOrder({
             })}
           </div>
 
+          {buying ? null : (
           <button
             className="btn btn--ghost btn--sm"
             type="button"
@@ -639,9 +671,11 @@ export default function ManualOrder({
           >
             + Додати товар
           </button>
+          )}
           </fieldset>
 
           <h5 className="ao-sub">Підсумок</h5>
+          {buying ? null : (
           <div className="a-grid-3">
             <div className="field">
               <label htmlFor="noPromo">Промокод</label>
@@ -674,7 +708,23 @@ export default function ManualOrder({
                 onChange={(e) => setForm((v) => ({ ...v, shipping: Number(e.target.value) || 0 }))}
               />
             </div>
+            {!order && onGift ? (
+              <div className="field">
+                <label htmlFor="noGift">Сертифікат</label>
+                <input
+                  id="noGift"
+                  autoComplete="off"
+                  placeholder="RG-XXXXX-XXXXX"
+                  value={giftCode}
+                  onChange={(e) => setGiftCode(e.target.value.toUpperCase())}
+                />
+                <p className="field__hint">
+                  Спершу створимо замовлення, потім покажемо залишок і спитаємо, чи списати.
+                </p>
+              </div>
+            ) : null}
           </div>
+          )}
 
           <div className="ao-sums">
             <div className="ao-sumline">
@@ -694,9 +744,15 @@ export default function ManualOrder({
               </div>
             ) : null}
             <div className="ao-sumline is-total">
-              <span>До сплати</span>
+              <span>{paidByGift ? 'Разом' : 'До сплати'}</span>
               <span>{fmt(total)} грн</span>
             </div>
+            {paidByGift ? (
+              <p className="ao-note">
+                Частину суми закриває сертифікат {paidByGift.code}. Скільки доплатити й чи не списано
+                зайвого, після збереження покаже картка замовлення.
+              </p>
+            ) : null}
           </div>
 
           {order ? null : (

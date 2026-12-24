@@ -13,6 +13,8 @@
 import { readFileSync } from 'node:fs';
 import { orderStats, orderDate, type AdminOrder } from '../lib/admin/orders.ts';
 import { kpiOf, rangeOf, linesOf, type Span } from '../lib/admin/insights.ts';
+import { cashOf } from '../lib/admin/gifts.ts';
+import { isGiftBuy } from '../lib/gift.ts';
 import type { Catalogue, Product } from '../lib/catalog.ts';
 
 const file = process.argv[2];
@@ -94,11 +96,19 @@ console.log('Скасовано:', kpi.cancelled, '—', money(kpi.cancelledSum)
    analyticsВиручка     = Σ рядків товарів після знижки
 
    Отже різниця = «в роботі» + доставка виконаних + округлення
-   рядків. Якщо тотожність не сходиться — у даних є щось третє,
+   рядків.
+
+   Сертифікат розводить екрани ще двічі. Купівлю архів рахує
+   (гроші прийшли), аналітика — ні (товару ще не взяли). А
+   замовлення, оплачене сертифікатом, — навпаки: в архіві лише
+   доплата, в аналітиці повна ціна товару. Якщо тотожність не сходиться — у даних є щось третє,
    і саме воно варте уваги. */
 const byId = new Map(products.map((p) => [String(p.id), p]));
-const done = scope.filter((o) => o.status === 'done');
-const flight = scope.filter((o) => o.status !== 'done' && o.status !== 'cancelled');
+const goods = scope.filter((o) => !isGiftBuy(o));
+const cards = scope.filter((o) => isGiftBuy(o) && o.status !== 'cancelled');
+const deadCards = scope.filter((o) => isGiftBuy(o) && o.status === 'cancelled').length;
+const done = goods.filter((o) => o.status === 'done');
+const flight = goods.filter((o) => o.status !== 'done' && o.status !== 'cancelled');
 
 const flightSum = flight.reduce((s, o) => s + n(o.total), 0);
 const shipSum = done.reduce((s, o) => s + Math.max(0, n(o.shipping)), 0);
@@ -107,16 +117,24 @@ const drift = done.reduce((s, o) => {
   return s + (n(o.total) - Math.max(0, n(o.shipping)) - lines);
 }, 0);
 
+const cardSum = cards.reduce((s, o) => s + n(o.total), 0);
+/* Реєстру воркера у вивантаженні немає, тож беремо вписане в
+   замовленнях — рівно як екран, коли реєстр не відповів. */
+const byGift = [...done, ...flight].reduce((s, o) => s + n(o.total) - cashOf(o), 0);
+
 const gap = arch.revenue - kpi.revenue;
 console.log('\n══ ЗВІРКА ══');
 console.log('різниця у виручці:', money(gap), 'грн');
 console.log('  у роботі, ще не «Виконано»:', flight.length, 'шт —', money(flightSum), 'грн');
 console.log('  доставка у виконаних (архів її рахує, аналітика ні):', money(shipSum), 'грн');
 console.log('  округлення рядків зі знижкою:', money(drift), 'грн');
-const rest = gap - flightSum - shipSum - drift;
+if (cards.length) console.log('  купівлі сертифікатів (архів рахує, аналітика ні):', cards.length, 'шт —', money(cardSum), 'грн');
+if (byGift) console.log('  оплачено сертифікатами (в архіві немає, в аналітиці є): −' + money(byGift), 'грн');
+const rest = gap - flightSum - shipSum - drift - cardSum + byGift;
 console.log(rest === 0 ? '  ✓ сходиться до копійки' : '  ✗ НЕ СХОДИТЬСЯ, лишок ' + money(rest) + ' грн');
 console.log('різниця в кількості:', arch.count, '−', kpi.orders, '=', arch.count - kpi.orders,
-  '(' + kpi.cancelled + ' скасованих + ' + flight.length + ' у роботі)');
+  '(' + kpi.cancelled + ' скасованих + ' + flight.length + ' у роботі' +
+  (cards.length + deadCards ? ' + ' + (cards.length + deadCards) + ' купівель сертифікатів' : '') + ')');
 
 if (flight.length) {
   console.log('\n── у роботі ──');

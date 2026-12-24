@@ -42,6 +42,7 @@ import {
   type Firestore
 } from 'firebase/firestore';
 
+import { isGiftBuy } from '../gift';
 import {
   DEFAULT_RULES,
   HISTORY_FROM,
@@ -416,8 +417,13 @@ export function cachedMember(email: string): MemberDoc | null {
 export function paidGoods(o: {
   subtotal?: number;
   discount?: number;
-  items?: Array<{ price?: number; qty?: number }> | null;
+  num?: string;
+  items?: Array<{ id?: string; price?: number; qty?: number }> | null;
 }): number {
+  /* Купівля сертифіката — ще не покупка товару. Бали дасть
+     замовлення, яке ним оплатять: порахувати обидва означало б
+     нарахувати за ті самі гривні двічі. */
+  if (isGiftBuy(o)) return 0;
   const goods = Math.max(0, Math.round(itemsSum(o)));
   const off = Math.max(0, Math.round(Number(o.discount) || 0));
   return Math.max(0, goods - off);
@@ -446,7 +452,7 @@ export interface HistorySource {
   date?: string;
   subtotal?: number;
   discount?: number;
-  items?: Array<{ price?: number; qty?: number }> | null;
+  items?: Array<{ id?: string; price?: number; qty?: number }> | null;
   customer?: { email?: string } | null;
   /** Бали за це замовлення вже нараховані на «Виконано». */
   pointsApplied?: boolean;
@@ -492,6 +498,8 @@ export interface HistoryScan {
   empty: number;
   /** Уже нараховані звичайним шляхом, на «Виконано». */
   already: number;
+  /** Купівлі сертифікатів: балів не дають, і це не помилка. */
+  gifts: number;
   /** Ті, що дають бали. */
   take: PastOrder[];
   sum: number;
@@ -503,7 +511,7 @@ export function scanHistory(who: string, all: HistorySource[], joinedAt = ''): H
   const done = mine.filter((o) => String(o.status || '') === 'done');
 
   const scan: HistoryScan = {
-    mine: mine.length, done: done.length, early: 0, empty: 0, already: 0, take: [], sum: 0
+    mine: mine.length, done: done.length, early: 0, empty: 0, already: 0, gifts: 0, take: [], sum: 0
   };
 
   for (const o of done) {
@@ -523,6 +531,12 @@ export function scanHistory(who: string, all: HistorySource[], joinedAt = ''): H
        програмі. Такі беремо, і це правильно. */
     if (o.pointsApplied === true && joinedAt && at >= joinedAt) {
       scan.already += 1;
+      continue;
+    }
+    /* Окремо від «без суми»: та тримає учасника в черзі як
+       несправність даних, а тут усе гаразд. */
+    if (isGiftBuy(o)) {
+      scan.gifts += 1;
       continue;
     }
     const paid = paidGoods(o);
@@ -605,6 +619,9 @@ export function historyNote(scan: HistoryScan): string {
   }
   if (scan.already) {
     return `уже нараховано на «Виконано»: ${scan.already}`;
+  }
+  if (scan.gifts) {
+    return `лише купівлі сертифікатів — балів вони не дають: ${scan.gifts}`;
   }
   if (scan.mine) {
     return `на цю пошту ${scan.mine} — жодного виконаного`;

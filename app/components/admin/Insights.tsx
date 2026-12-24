@@ -35,6 +35,7 @@ import { availability, productSizes } from '@/lib/catalog';
 import { orderDate, type AdminOrder } from '@/lib/admin/orders';
 import { ORDERS_LIMIT } from '@/lib/admin/live';
 import type { Catalogue } from '@/lib/catalog';
+import { dueOf, giftPayOf } from '@/lib/gift';
 
 /* ============================================================
    Аналітика магазину
@@ -134,7 +135,9 @@ export default function Insights({ orders, c }: { orders: AdminOrder[]; c: Catal
       advice: adviceFor(rows, bcgOf(rows), orders, c, from, to),
       sources: sliceBy(orders, from, to, (o) => String(o.source || 'Сайт')),
       pays: sliceBy(orders, from, to, (o) =>
-        o.payInvoiceId ? 'Картка онлайн' : 'При отриманні'
+        giftPayOf(o)
+          ? dueOf(o) > 0 ? 'Сертифікат і доплата' : 'Сертифікат'
+          : o.payInvoiceId ? 'Картка онлайн' : 'При отриманні'
       )
     };
   }, [orders, c, span, now, oldest]);
@@ -209,6 +212,12 @@ export default function Insights({ orders, c }: { orders: AdminOrder[]; c: Catal
             стрілка в нікуди. */}
         <Kpi title="У роботі" value={kpi.pending}
              note={kpi.pendingSum ? kpi.pendingSum.toLocaleString('uk') + ' грн — ще не у виручці' : 'усе закрито'} />
+        {/* Окремою плиткою, а не у виручці: товар за ці гроші ще
+            не взяли. Візьмуть — і вони зʼявляться там самі. */}
+        {kpi.gifts ? (
+          <Kpi title="Продано сертифікатів" value={kpi.giftSum} was={was?.giftSum} money
+               note={kpi.gifts + ' шт, послуга ' + kpi.giftFee.toLocaleString('uk') + ' грн — не у виручці'} />
+        ) : null}
       </div>
 
       <section className="ins__card">

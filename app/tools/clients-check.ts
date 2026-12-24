@@ -23,6 +23,7 @@ import {
   statsOfClients,
   type Client
 } from '../lib/admin/clients.ts';
+import { giftItems } from '../lib/gift.ts';
 import type { MemberDoc } from '../lib/admin/loyalty-db.ts';
 import { reportOf, watchedDays } from '../lib/admin/mailing.ts';
 
@@ -341,6 +342,36 @@ console.log('\nЗВІТ ПО РОЗСИЛЦІ');
   /* Нікому не писали — і ділити нема на що. */
   const empty = reportOf({ ...run, to: [] } as never, orders, NOW);
   ok('порожня розсилка не ділить на нуль', empty.rate === 0 && empty.lift === null);
+}
+
+console.log('\nСЕРТИФІКАТ');
+{
+  const goods = order('olena@ukr.net', ago(20), [{ id: 'A', qty: 1, price: 550, size: 'M' }]);
+  const buying = (who: 'self' | 'other') =>
+    order('olena@ukr.net', ago(3), giftItems(1000, 'print') as never, {
+      num: 'G-260813-10001',
+      customer: {
+        email: 'olena@ukr.net', name: 'Тест', phone: '+380991112233',
+        city: 'Одеса', carrier: 'Нова Пошта', branch: 'Відділення №9',
+        giftBuy: {
+          nominal: 1000, fee: 100, kind: 'print', toName: 'Ірина', who,
+          ...(who === 'other' ? { receiver: { name: 'Ірина', phone: '+380670000000' } } : {})
+        }
+      }
+    });
+  const [x] = buildClients([goods, buying('other')], [], CAT, NOW);
+  ok('витрачено лише на товар', x.spent === 550 && x.avg === 550, x.spent + ' / ' + x.avg);
+  ok('покупка одна, річ одна, сертифікат окремо', x.bought === 1 && x.units === 1 && x.gifts === 1,
+     [x.bought, x.units, x.gifts].join(' / '));
+  ok('сертифіката немає серед улюбленого', !JSON.stringify([x.cats, x.sizes, x.fits]).includes('GIFT'));
+  ok('чужа адреса не стала адресою покупця', /Київ/.test(x.city) && !JSON.stringify(x.place).includes('№9'), x.city);
+
+  const [own] = buildClients([goods, buying('self')], [], CAT, NOW);
+  ok('а власна — стала', own.city.includes('Одеса'), own.city);
+
+  const run = { id: 'g', subject: '', body: '', at: ago(5), by: '', sent: 1, failed: 0, to: ['olena@ukr.net'] };
+  const r = reportOf(run as never, [buying('self')], NOW);
+  ok('розсилці купівлю сертифіката за виручку не зараховано', r.orders === 0 && r.revenue === 0, String(r.revenue));
 }
 
 console.log('\n' + (failed ? `розбіжностей: ${failed}` : 'усе зійшлося'));

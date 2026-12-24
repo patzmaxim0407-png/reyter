@@ -26,6 +26,7 @@ import {
   spentOn,
   marginPercent
 } from '../lib/admin/insights.ts';
+import { giftItems } from '../lib/gift.ts';
 import type { AdminOrder } from '../lib/admin/orders.ts';
 import type { Catalogue } from '../lib/catalog.ts';
 
@@ -244,6 +245,49 @@ console.log('\nРОЗРІЗИ');
      cityOf({ customer: { city: 'м. Львів' } } as never) === 'Львів');
   ok('покупець без пошти впізнається телефоном',
      keyOfBuyer({ customer: { phone: '+38 (097) 111-22-33' } } as never) === '971112233');
+}
+
+/* ---------- Сертифікат ----------
+   Ті самі гривні проходять магазином двічі: спершу купівля
+   сертифіката, потім товар за нього. Виручкою вони стають лише
+   вдруге — разом із товаром. */
+console.log('\nСЕРТИФІКАТ');
+{
+  const buying = (o: Partial<AdminOrder> = {}) =>
+    mk({
+      num: 'G-260815-10001', date: '2026-08-15T10:00:00Z', total: 1180, shipping: 80, discount: 0,
+      email: 'olena@ukr.net', items: giftItems(1000, 'print') as never,
+      customer: { giftBuy: { nominal: 1000, fee: 100, kind: 'print', toName: 'Олена', who: 'self' } } as never,
+      ...o
+    });
+  const goods = (off: number) =>
+    mk({
+      num: 'R-9', date: '2026-08-16T10:00:00Z', total: 1000, discount: 0, email: 'petro@ukr.net',
+      items: [{ id: 'A', name: 'Альфа', qty: 1, price: 1000, size: 'M' }] as never,
+      customer: { gift: { code: 'RG-23456-789AC', off } } as never
+    });
+
+  const was = kpiOf(orders, c, from, to);
+  const only = kpiOf([...orders, buying()], c, from, to);
+  ok('купівля сертифіката не додає ні виручки, ні маржі, ні замовлень',
+     only.revenue === was.revenue && only.margin === was.margin && only.orders === was.orders && only.qty === was.qty,
+     only.revenue + ' / ' + was.revenue);
+  ok('а стоїть окремо: 1 шт, номінал 1000, друк 100',
+     only.gifts === 1 && only.giftSum === 1000 && only.giftFee === 100,
+     [only.gifts, only.giftSum, only.giftFee].join(' / '));
+
+  for (const off of [1000, 700]) {
+    const both = kpiOf([...orders, buying(), goods(off)], c, from, to);
+    ok('товар за сертифікат (' + off + ' із 1000) — виручка рівно раз, на повну ціну',
+       both.revenue === was.revenue + 1000 && both.margin === was.margin + 600 && both.orders === was.orders + 1,
+       String(both.revenue - was.revenue));
+  }
+  ok('у товарах сертифіката немає',
+     rowsOf([...orders, buying()], c, from, to).every((r) => !r.id.startsWith('GIFT')));
+
+  const dead = kpiOf([...orders, buying({ status: 'cancelled' }), buying({ status: 'confirmed' })], c, from, to);
+  ok('скасована й невиконана купівля інших чисел не рухає',
+     dead.cancelled === was.cancelled && dead.cancelledSum === was.cancelledSum && dead.pending === was.pending && dead.gifts === 0);
 }
 
 console.log('\n' + (failed ? `розбіжностей: ${failed}` : 'усе зійшлося'));

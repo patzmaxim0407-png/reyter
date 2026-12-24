@@ -33,8 +33,13 @@ import {
   arrayUnion,
   collection,
   doc,
+  getDocs,
+  limit as fsLimit,
+  query,
   runTransaction,
   serverTimestamp,
+  updateDoc,
+  where,
   writeBatch,
   type FieldValue,
   type Firestore,
@@ -44,7 +49,17 @@ import {
 import { addressLine, type Address } from '../address';
 import { ALL_SIZES, freeFromAt, freeFromOf, setParts, type Catalogue } from '../catalog';
 import { UNDERWEAR } from '../delivery';
-import { orderNumber, type Confirm, type Customer } from '../order';
+import {
+  giftBuyOf,
+  giftPayOf,
+  giftSendLine,
+  isGiftBuy,
+  isGiftItem
+} from '../gift';
+import { t as ui } from '../i18n';
+import { buildMessage, orderNumber, type Confirm, type Customer, type Order } from '../order';
+import type { GiftMap } from '../pay';
+import { buyView, cashOf, hasOwnAddress, noParcel, orderMoney, searchCode } from './gifts';
 import {
   promoCheck,
   promoMessage,
@@ -124,6 +139,16 @@ export const NEXT_STEP: Partial<Record<OrderStatus, { id: OrderStatus; label: st
   packing: { id: 'shipped', label: 'Відправлено' },
   shipped: { id: 'done', label: 'Виконано' }
 };
+
+/** Наступний крок саме цього замовлення. Електронному сертифікату
+ *  їхати нема чим: його надсилають повідомленням — і це вже все. */
+export function nextStepOf(o: AdminOrder): { id: OrderStatus; label: string } | undefined {
+  const st = o.status || 'new';
+  if (noParcel(o) && (st === 'confirmed' || st === 'packing' || st === 'shipped')) {
+    return { id: 'done', label: 'Надіслати сертифікат' };
+  }
+  return NEXT_STEP[st];
+}
 
 
 /* ============================================================
@@ -261,6 +286,19 @@ export function nextTask(
     };
   }
 
+  /* Електронний сертифікат — справа на одну дію: надіслати код.
+     Ні накладної, ні дороги в нього немає, тож і «Відправлено»,
+     поставлене з необережності, лишає його тут, а не серед
+     посилок без номера. */
+  if (noParcel(o)) {
+    return {
+      band: 'pack',
+      hours,
+      urgency: hours >= 24 ? 2 : hours >= 8 ? 1 : 0,
+      why: 'надішліть код електронного сертифіката'
+    };
+  }
+
   /* «Підготовка до відправлення» стоїть у тій самій смузі, що й
      «Підтверджено»: справа однакова — зібрати й віднести. Різниця
      тільки в підказці, бо накладна вже є, і чекати нема чого. */
@@ -270,7 +308,9 @@ export function nextTask(
       hours,
       urgency: hours >= 48 ? 2 : hours >= 24 ? 1 : 0,
       why:
-        st === 'packing'
+        st !== 'packing' && isGiftBuy(o)
+          ? 'надрукувати сертифікат і відправити'
+          : st === 'packing'
           ? hours < 1
             ? 'накладна готова — здати на пошту'
             : 'накладна готова ' + inHours(hours) + ' тому — здати на пошту'
@@ -493,6 +533,43 @@ export interface AdminOrder {
   np?: SavedParcel;
   /** Як мінявся стан посилки, від першого слова перевізника. */
   npLog?: ParcelStep[];
+  /** Що менеджери робили із сертифікатом цього замовлення. Коду
+   *  тут немає навмисно: документ читає й сам покупець. */
+  giftLog?: GiftLogEntry[];
+}
+
+export interface GiftLogEntry {
+  op: 'back' | 'apply' | 'block' | 'unblock';
+  /** Скільки гривень; у блокування — нуль. */
+  amount: number;
+  at: string;
+  by: string;
+}
+
+const GIFT_LOG_TITLE: Record<GiftLogEntry['op'], string> = {
+  back: 'Повернуто на сертифікат',
+  apply: 'Списано із сертифіката',
+  block: 'Сертифікат заблоковано',
+  unblock: 'Сертифікат розблоковано'
+};
+
+export function giftLogText(e: { op?: string; amount?: number }): string {
+  const title = GIFT_LOG_TITLE[e.op as GiftLogEntry['op']] ?? 'Сертифікат';
+  return title + (e.amount ? ' ' + fmt(e.amount) + ' грн' : '');
+}
+
+/** Дія із сертифікатом — у журнал замовлення, поруч зі статусами. */
+export async function logGift(
+  db: Firestore,
+  num: string,
+  entry: Omit<GiftLogEntry, 'at'>
+): Promise<void> {
+  const found = await getDocs(query(collection(db, ORDER_COL), where('num', '==', num), fsLimit(1)));
+  const row = found.docs[0];
+  if (!row) return;
+  await updateDoc(row.ref, {
+    giftLog: arrayUnion({ ...entry, at: new Date().toISOString() })
+  });
 }
 
 /* Дата замовлення: date пише браузер покупця, created — сервер.
@@ -505,9 +582,9 @@ export function orderDate(o: AdminOrder): Date {
   return new Date(0);
 }
 
-/** Скільки штук товару в замовленні. */
+/** Скільки штук товару в замовленні. Сертифікат — не товар. */
 export function orderUnits(o: AdminOrder): number {
-  return (o.items || []).reduce((n, i) => n + (Number(i.qty) || 0), 0);
+  return (o.items || []).filter((i) => !isGiftItem(i.id)).reduce((n, i) => n + (Number(i.qty) || 0), 0);
 }
 
 /* Гроші в адмінці. Це НЕ fmt із catalog.ts: там Number(n) без
@@ -685,14 +762,24 @@ export function inPeriod(
 }
 
 /** Пошук по всьому, за чим менеджер шукає замовлення на слух:
- *  номер, імʼя, телефон, пошта, ТТН, місто, відділення й назви
- *  товарів — одним рядком. */
-export function matchesSearch(o: AdminOrder, search: string): boolean {
+ *  номер, імʼя, телефон, пошта, ТТН, місто, відділення, промокод і
+ *  назви товарів — одним рядком. За кодом сертифіката знаходимо і
+ *  купівлю, і всі замовлення, які ним оплатили. */
+export function matchesSearch(o: AdminOrder, search: string, gifts?: GiftMap | null): boolean {
   if (!search) return true;
   const q = search.toLowerCase();
   const c = o.customer || {};
   const items = (o.items || []).map((i) => i.name + ' ' + i.id).join(' ');
-  const hay = [o.num, c.name, c.phone, c.email, o.email, o.ttn, c.city, c.branch, items]
+  const num = String(o.num || '');
+  const buy = giftBuyOf(o);
+  const codes = [giftPayOf(o)?.code, gifts?.spends[num]?.code, gifts?.certs[num]?.code];
+  const code = searchCode(search);
+  if (code) return codes.some((x) => x?.toLowerCase() === code);
+
+  const hay = [
+    o.num, c.name, c.phone, c.email, o.email, o.ttn, c.city, c.branch, o.promoCode, items,
+    ...codes, buy?.toName, buy?.at, buy?.receiver?.name, buy?.receiver?.phone
+  ]
     .filter(Boolean)
     .join(' ')
     .toLowerCase();
@@ -715,14 +802,19 @@ export function periodOrders(
    Telegram, а йому кажуть «за цими фільтрами нічого не знайдено»
    — про фільтри, яких він не чіпав. Коли в полі є текст, шукаємо
    по всьому, що приїхало. */
-export function filteredOrders(orders: AdminOrder[], f: OrderFilters, now: Date): AdminOrder[] {
+export function filteredOrders(
+  orders: AdminOrder[],
+  f: OrderFilters,
+  now: Date,
+  gifts?: GiftMap | null
+): AdminOrder[] {
   /* Коли шукають — період не звужує. Інакше номер тримісячної
      давнини не знаходиться, а екран каже «за цими фільтрами
      нічого не знайдено» про фільтри, яких ніхто не чіпав. */
   const source = f.search.trim() ? orders : periodOrders(orders, f, now);
   const list = source.filter((o) => {
     if (f.status !== 'all' && (o.status || 'new') !== f.status) return false;
-    return matchesSearch(o, f.search);
+    return matchesSearch(o, f.search, gifts);
   });
 
   return list.slice().sort((a, b) => {
@@ -742,7 +834,9 @@ export interface OrderStats {
   count: number;
   /** Потребують уваги: ще нікому не передані. */
   newCount: number;
-  /** Виручка без скасованих. */
+  /** Скільки має пройти через касу, без скасованих. Закрите
+   *  сертифікатом сюди не входить: ці гривні вже порахувала його
+   *  купівля. */
   revenue: number;
   /** Середній чек, теж без скасованих. */
   avg: number;
@@ -753,9 +847,9 @@ export interface OrderStats {
 
 /* Скасовані рахуються лише в загальній кількості: гроші за ними
    не прийшли, і в середньому чеку вони б лише псували картину. */
-export function orderStats(list: AdminOrder[]): OrderStats {
+export function orderStats(list: AdminOrder[], gifts?: GiftMap | null): OrderStats {
   const active = list.filter((o) => o.status !== 'cancelled');
-  const revenue = active.reduce((s, o) => s + (Number(o.total) || 0), 0);
+  const revenue = active.reduce((s, o) => s + cashOf(o, gifts), 0);
   return {
     count: list.length,
     newCount: list.filter((o) => (o.status || 'new') === 'new').length,
@@ -766,7 +860,9 @@ export function orderStats(list: AdminOrder[]): OrderStats {
        а список справ: доки число не нуль, хтось із покупців не
        знає, де його замовлення. Виконані не рахуємо — там
        посилку вже забрали, і номер нічого не змінить. */
-    noTtn: list.filter((o) => o.status === 'shipped' && !String(o.ttn || '').trim()).length
+    noTtn: list.filter(
+      (o) => o.status === 'shipped' && !String(o.ttn || '').trim() && !noParcel(o)
+    ).length
   };
 }
 
@@ -1017,6 +1113,8 @@ export function freeShipOf(order: AdminOrder, c?: Catalogue | null): FreeShip {
  *  свідомо подаровані, і брати їх ще раз у відділенні не можна. */
 export function payerOf(order: AdminOrder, paid: boolean, c?: Catalogue | null): 'Sender' | 'Recipient' {
   if (Math.round(Number(order.shipping) || 0) > 0) return 'Sender';
+  // безкоштовна доставка — за білизну, а не за сертифікат
+  if (isGiftBuy(order)) return 'Recipient';
   return paid && freeShipOf(order, c).reached ? 'Sender' : 'Recipient';
 }
 
@@ -1051,7 +1149,9 @@ export function planStatusChange(
   at: { now: Date; by: string }
 ): StatusPlan {
   const wasApplied = !!order.stockApplied;
-  const willConsume = consumesStock(next);
+  /* За купівлею сертифіката на складі нічого немає: позначка
+     «списано» змусила б потім питати, чи повертати його на полицю. */
+  const willConsume = consumesStock(next) && (!isGiftBuy(order) || stockUnits(order).length > 0);
 
   const entry = statusLogEntry(next, at.now, at.by);
   const update: StatusUpdate = { status: next };
@@ -1062,7 +1162,7 @@ export function planStatusChange(
      товар відкладено з полиці, а бали — це подяка за завершену
      покупку, і до неї ще далеко. */
   const hadPoints = !!order.pointsApplied;
-  const willEarn = next === 'done';
+  const willEarn = next === 'done' && !isGiftBuy(order);
   let points: PointsAction = { kind: 'none' };
   if (willEarn && !hadPoints) {
     points = { kind: 'credit', paid: paidForGoods(order) };
@@ -1117,6 +1217,11 @@ export function planStatusChange(
 
     update.stockApplied = false;
     update.stockReturned = answer.putBack;
+  }
+
+  // лист чи повідомлення з кодом пише людина — кажемо рівно те, що зробили
+  if (next === 'done' && noParcel(order)) {
+    toast = { text: 'Сертифікат позначено надісланим ✓', success: true };
   }
 
   return { entry, update, stock, points, toast };
@@ -1253,8 +1358,9 @@ export async function applyStatus(
      не пропускаємо — і кажемо про це в підсумку. */
   let freshTtn = '';
   let pickup = !!order.pickup;
+  const parcel = !noParcel(order);
 
-  if (next === 'shipped' && !String(order.ttn || '').trim() && !pickup) {
+  if (parcel && next === 'shipped' && !String(order.ttn || '').trim() && !pickup) {
     if (silent) return { ok: false, reason: 'no-ttn', toast: null };
     const answer = await deps.ask.askText({
       title: 'Номер накладної',
@@ -1284,7 +1390,7 @@ export async function applyStatus(
      Тому питаємо прямо, а не пропускаємо мовчки: закрите
      замовлення без сліду доставки згодом неможливо ані
      перевірити, ані знайти. */
-  if (next === 'done' && !String(order.ttn || '').trim() && !pickup) {
+  if (parcel && next === 'done' && !String(order.ttn || '').trim() && !pickup) {
     if (silent) return { ok: false, reason: 'no-ttn', toast: null };
     const answer = await deps.ask.ask({
       title: 'Немає накладної',
@@ -1664,8 +1770,36 @@ export function csvCell(v: unknown): string {
 export const CSV_HEAD = [
   'Номер', 'Дата', 'Статус', 'Клієнт', 'Телефон', 'Email',
   'Перевізник', 'Місто', 'Відділення / вулиця', 'Індекс', 'Штат / область', 'Підтвердження',
-  'ТТН', 'Товари', 'Кількість', 'Сума, грн', 'Нотатка'
+  'ТТН', 'Товари', 'Кількість', 'Сума, грн', 'Нотатка',
+  // нові колонки — лише в кінець: чужі таблиці читають за місцем
+  'Сертифікат', 'Сплачено сертифікатом, грн', 'До сплати, грн'
 ];
+
+/** Що сказати про сертифікат у таблиці й на папері. Код купівлі
+ *  сюди не потрапляє: файл із кодами — це файл із грошима. */
+export function giftText(o: AdminOrder, gifts?: GiftMap | null): string {
+  const buy = buyView(o, gifts);
+  if (buy) {
+    const to = giftSendLine(buy, addressLine(o.customer), (k) => ui(k, 'uk'));
+    return (
+      ui(buy.kind === 'online' ? 'gift.kindOnline' : 'gift.kindPrint', 'uk') +
+      ' сертифікат на ' + fmt(buy.nominal) + ' грн' +
+      (buy.toName ? ', на імʼя ' + buy.toName : '') +
+      (to ? ' → ' + to : '')
+    );
+  }
+  const m = orderMoney(o, gifts);
+  if (m.state === 'none') return '';
+  if (m.state === 'ok' || m.state === 'held') return m.code;
+  return (
+    m.code + ' — ' +
+    (m.state === 'unknown' || m.state === 'old'
+      ? 'вписано ' + fmt(m.claimed) + ' грн, з реєстром не звірено'
+      : m.state === 'back'
+        ? 'повернуто на сертифікат'
+        : 'не підтверджено')
+  );
+}
 
 /** Що саме вивантажувати: обране, а якщо не обрано нічого — усе,
  *  що зараз показує фільтр. */
@@ -1677,7 +1811,7 @@ export function exportList(list: AdminOrder[], selection: ReadonlySet<string>): 
  *  Порожній список сюди давати не варто: у старій адмінці кнопка
  *  казала «Немає що експортувати» і файл не створювався зовсім —
  *  тут би вийшов файл із самих назв колонок. */
-export function exportCSV(list: AdminOrder[], c: Catalogue): string {
+export function exportCSV(list: AdminOrder[], c: Catalogue, gifts?: GiftMap | null): string {
   const rows = list.map((o) => {
     const cu = o.customer || {};
     const items = (o.items || [])
@@ -1699,7 +1833,8 @@ export function exportCSV(list: AdminOrder[], c: Catalogue): string {
       cu.name || '', cu.phone || '', cu.email || o.email || '',
       cu.carrier || '', cu.city || '', cu.branch || '',
       (cu.intl && cu.intl.zip) || '', (cu.intl && cu.intl.state) || '', confirmText(cu),
-      o.ttn || '', items, orderUnits(o), o.total || 0, o.note || ''
+      o.ttn || '', items, orderUnits(o), o.total || 0, o.note || '',
+      giftText(o, gifts), orderMoney(o, gifts).confirmed || '', cashOf(o, gifts)
     ]
       .map(csvCell)
       .join(',');
@@ -1742,12 +1877,22 @@ export interface PrintOrder {
   comment: string;
   items: PrintItem[];
   total: number;
+  /** Рядок про сертифікат; порожній — його немає. */
+  gift: string;
+  /** Скільки закрив сертифікат. */
+  giftOff: number;
+  /** Скільки лишилось заплатити. */
+  due: number;
 }
 
 /** Дані для аркуша друку. Числа лишаються числами: формат їм
  *  дасть уже сама сторінка. Порожній список — те саме, що з CSV:
  *  адмінка казала «Немає що друкувати» й вікна не відкривала. */
-export function printOrders(list: AdminOrder[], c: Catalogue): PrintOrder[] {
+export function printOrders(
+  list: AdminOrder[],
+  c: Catalogue,
+  gifts?: GiftMap | null
+): PrintOrder[] {
   return list.map((o) => {
     const cu = o.customer || {};
     return {
@@ -1762,6 +1907,9 @@ export function printOrders(list: AdminOrder[], c: Catalogue): PrintOrder[] {
       ttn: o.ttn || '',
       comment: cu.comment || '',
       total: Number(o.total) || 0,
+      gift: giftText(o, gifts),
+      giftOff: orderMoney(o, gifts).confirmed,
+      due: cashOf(o, gifts),
       items: (o.items || []).map((i) => ({
         name: i.name,
         category: itemCat(c, i),
@@ -2058,8 +2206,19 @@ export function findKnownCustomer(
     .sort((a, b) => orderDate(b).getTime() - orderDate(a).getTime());
   if (!mine.length) return null;
 
+  /* Адреса — з останнього замовлення, яке їхало йому самому:
+     сертифікат у подарунок везли до іншої людини, і підставити її
+     відділення означало б відправити туди ще й цю посилку. */
+  const who = mine[0].customer || {};
+  const home = mine.find(hasOwnAddress)?.customer;
+  const customer = {
+    ...home,
+    name: who.name,
+    phone: who.phone,
+    email: who.email || home?.email || ''
+  } as AdminCustomer;
   // найсвіжіші дані клієнта + скільки разів замовляв
-  return { customer: mine[0].customer || {}, orders: mine.length };
+  return { customer, orders: mine.length };
 }
 
 /* ---------- Текст замовлення ----------
@@ -2084,6 +2243,12 @@ export interface MessageSource {
 }
 
 export function buildOrderMessage(order: MessageSource, c: Catalogue): string {
+  /* Купівля має свій текст — той самий, що приходить власникові в
+     Telegram: із номіналом та імʼям, а не з артикулами. */
+  if (isGiftBuy(order) && giftBuyOf(order)) {
+    return buildMessage(order as unknown as Order, (k) => ui(k, 'uk'));
+  }
+
   const lines: string[] = [];
   lines.push('🛍 Замовлення №' + order.num + ' — reyter.men');
   lines.push('');
@@ -2116,6 +2281,11 @@ export function buildOrderMessage(order: MessageSource, c: Catalogue): string {
   }
   if (order.shipping) lines.push('Доставка: +' + fmt(order.shipping) + ' грн');
   lines.push('Разом: ' + fmt(order.total) + ' грн');
+  const gift = giftPayOf(order);
+  if (gift) {
+    lines.push('🎁 Сертифікат ' + gift.code + ': −' + fmt(gift.off) + ' грн');
+    lines.push('До сплати: ' + fmt(cashOf(order)) + ' грн');
+  }
   lines.push('');
   lines.push('👤 ' + order.customer.name);
   lines.push('📞 ' + order.customer.phone);

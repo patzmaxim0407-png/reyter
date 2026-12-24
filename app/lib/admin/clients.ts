@@ -25,6 +25,8 @@
 
 import { cityOf, dateOf, keyOfBuyer } from './insights';
 import { addressLine } from '../address';
+import { isGiftBuy } from '../gift';
+import { hasOwnAddress } from './gifts';
 import { paidGoods, type MemberDoc } from './loyalty-db';
 import { itemCat, type AdminOrder } from './orders';
 import type { Catalogue } from '../catalog';
@@ -149,6 +151,8 @@ export interface Client {
   orders: AdminOrder[];
   /** Скільки з них виконано — саме вони і є покупки. */
   bought: number;
+  /** Скільки сертифікатів купив. У покупки не входять. */
+  gifts: number;
   /** Скільки скасовано: висока частка означає розмову, а не лист. */
   dropped: number;
   /** Витрачено на товари, без доставки. */
@@ -305,8 +309,11 @@ function profileOf(
 ): Omit<Client, 'segment'> {
   /* Виконані — і тільки вони. Скасоване замовлення грошей не
      принесло, а нове ще може не дійти: рахувати їх у витрачене
-     означало б показувати власникові суму, якої він не бачив. */
-  const done = mine.filter((o) => o.status === 'done');
+     означало б показувати власникові суму, якої він не бачив.
+
+     Купівля сертифіката теж не сюди: витраченим стане товар,
+     який за нього візьмуть, і ті самі гривні зайшли б двічі. */
+  const done = mine.filter((o) => o.status === 'done' && !isGiftBuy(o));
 
   const spent = done.reduce((n, o) => n + paidGoods(o), 0);
   const units = done.reduce((n, o) => n + (o.items || []).reduce((k: number, i) => k + num(i.qty), 0), 0);
@@ -366,8 +373,10 @@ function profileOf(
      закордонне замовлення міста в звичному полі не має. Адресу —
      через addressLine, бо поле називається branch, а не
      warehouse: я спершу написав навмання, і «куди возимо» було
-     порожнім у всіх до одного. */
-  const latest = mine[0];
+     порожнім у всіх до одного.
+
+     Сертифікат, надісланий іншій людині, адреси покупця не каже. */
+  const latest = mine.find(hasOwnAddress);
   const city = latest ? cityOf(latest) : '';
   const place =
     String(latest?.customer?.branch || '').trim() ||
@@ -382,8 +391,8 @@ function profileOf(
   const channel = String(from?.first?.channel || '');
 
   const mail = mine.map(mailOf).find(Boolean) || (member ? memberKey(member) : '');
-  const name = String(latest?.customer?.name || '').trim();
-  const phone = String(latest?.customer?.phone || '').trim();
+  const name = String(mine[0]?.customer?.name || '').trim();
+  const phone = String(mine[0]?.customer?.phone || '').trim();
 
   return {
     key,
@@ -395,6 +404,7 @@ function profileOf(
     member,
     orders: mine,
     bought: done.length,
+    gifts: mine.filter((o) => o.status === 'done' && isGiftBuy(o)).length,
     dropped: mine.filter((o) => o.status === 'cancelled').length,
     spent: Math.round(spent),
     units,

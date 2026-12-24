@@ -3,19 +3,25 @@
 import { useState } from 'react';
 import { addressLine } from '@/lib/address';
 import { fmt, type Catalogue } from '@/lib/catalog';
+import GiftBlock from './GiftBlock';
 import {
-  NEXT_STEP,
   STATUSES,
   confirmText,
   freeShipOf,
+  giftLogText,
   itemCat,
+  nextStepOf,
   orderDate,
   orderMismatch,
+  orderUnits,
   statusInfo,
   statusLock
 } from '@/lib/admin/orders';
 import { label, parcelState, alarm, whenText, type Parcel, type ParcelStep, type SavedParcel } from '@/lib/admin/np';
 import { isPaid, payLabel, payTone, type PaySum, type PayStatus } from '@/lib/pay';
+import { buyView, giftBadge, giftNote, noParcel, orderMoney } from '@/lib/admin/gifts';
+import { isGiftBuy } from '@/lib/gift';
+import type { GiftMap } from '@/lib/pay';
 import type { OrderItem } from '@/lib/types';
 
 /* ============================================================
@@ -72,6 +78,8 @@ export interface AdminOrder {
   np?: SavedParcel;
   /** Як мінявся стан посилки. */
   npLog?: ParcelStep[];
+  /** Дії менеджерів із сертифікатом. */
+  giftLog?: { op?: string; amount?: number; at?: string; by?: string }[];
 }
 
 export default function OrderCard({
@@ -93,6 +101,10 @@ export default function OrderCard({
   payMoney,
   onRefundExtra,
   onFindPay,
+  gifts,
+  giftBusy,
+  onGiftBack,
+  onGiftApply,
   embedded,
   onSendTtn,
   onMakeTtn,
@@ -137,6 +149,14 @@ export default function OrderCard({
   onRefundExtra?(): void;
   /** Пошукати оплату в банку за номером замовлення. */
   onFindPay?(): void;
+  /** Що каже про сертифікати реєстр. null — не відповів. */
+  gifts?: GiftMap | null;
+  /** Повернути на сертифікат. Без суми — усе списане. */
+  /** Дія із сертифікатом у дорозі: кнопки чекають. */
+  giftBusy?: boolean;
+  onGiftBack?(amount?: number): void;
+  /** Списати із сертифіката за кодом. */
+  onGiftApply?(): void;
   /** Картка стоїть під рядком черги, який уже сказав номер,
    *  імʼя, адресу й суму. Повторювати це вдруге — не «докладно»,
    *  а шум; та й розкривати вдруге те, що вже розкрито, нікому
@@ -150,7 +170,18 @@ export default function OrderCard({
   const [open, setOpen] = useState(!!embedded);
   const st = o.status || 'new';
   const c = o.customer ?? {};
-  const next = NEXT_STEP[st as keyof typeof NEXT_STEP];
+  const next = nextStepOf(o as never);
+  /* Купівля сертифіката — теж замовлення, але пакувати в ньому
+     нічого, а в електронного немає й посилки. */
+  const isGift = isGiftBuy(o);
+  const online = noParcel(o);
+  const buy = buyView(o, gifts);
+  /* Гроші — за реєстром. Вписане в замовлення потрібне лише щоб
+     помітити, коли вони розійшлись. */
+  const cash = orderMoney(o, gifts, payMoney);
+  const giftOff = Math.max(0, Math.round(Number(o.total) || 0) - cash.due);
+  const giftMark = giftBadge(cash);
+  const giftSays = giftNote(cash);
   const hasTtn = !!String(o.ttn || '').trim();
   /* Відправлено без накладної — найдорожча забудькуватість у
      цьому вікні: покупець уже чекає, а сказати йому нічого.
@@ -158,7 +189,7 @@ export default function OrderCard({
      А от виконаному замовленню номер уже ні до чого: посилку
      забрали, і червоний значок на ній — просто шум, який
      привчає не звертати уваги на червоні значки взагалі. */
-  const needsTtn = st === 'shipped' && !hasTtn && !o.pickup;
+  const needsTtn = st === 'shipped' && !hasTtn && !o.pickup && !online;
   const tone = parcel ? alarm(parcel) : 0;
   /* Для закордону накладної Нової Пошти не буде: там інша
      система й інші номери. Пропонувати кнопку, яка напевно
@@ -181,7 +212,7 @@ export default function OrderCard({
   const steps = parcel ? wayOf(parcel) : [];
 
   const delivery = addressLine(c as never);
-  const units = (o.items ?? []).reduce((n, i) => n + (Number(i.qty) || 0), 0);
+  const units = orderUnits(o as never);
   const goods = (o.items ?? []).reduce((n, i) => n + (Number(i.price) || 0) * (Number(i.qty) || 0), 0);
   const disc = Number(o.discount) || 0;
   const ship = Number(o.shipping) || 0;
@@ -202,6 +233,16 @@ export default function OrderCard({
   const dateFull = d.getTime()
     ? d.toLocaleString('uk-UA', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })
     : '';
+
+  /* Дії із сертифікатом стоять у тій самій стрічці, що й статуси:
+     «скасовано» й «повернуто на сертифікат» читають разом. */
+  const moves = (o.statusLog ?? []).map((h) => ({ title: statusInfo(h.status).title, at: h.at, by: h.by }));
+  const acts = (o.giftLog ?? []).map((h) => ({ title: giftLogText(h), at: h.at, by: h.by }));
+  const history = (
+    acts.length
+      ? [...moves, ...acts].sort((a, b) => String(a.at || '').localeCompare(String(b.at || '')))
+      : moves
+  ).reverse();
 
   const email = String(c.email ?? o.email ?? '');
   const phone = String(c.phone ?? '');
@@ -294,7 +335,7 @@ export default function OrderCard({
             </>
           ) : null}
 
-          {delivery ? (
+          {delivery && !buy ? (
             <>
               <br />
               <span className="ao-muted">
@@ -329,12 +370,15 @@ export default function OrderCard({
         </div>
 
         <button className="ao-toggle" type="button" hidden={embedded} onClick={() => setOpen((v) => !v)}>
-          {open ? 'Згорнути' : 'Деталі'} · {units} шт
+          {open ? 'Згорнути' : 'Деталі'}
+          {isGift ? ' · сертифікат' : ` · ${units} шт`}
         </button>
       </div>
 
       {open ? (
         <div className="ao-card__details">
+          {buy ? <GiftBlock o={o} buy={buy} offline={!gifts} /> : null}
+
           <div className="ao-card__items">
             {(o.items ?? []).map((i, n) => (
               <div className="ao-line" key={n}>
@@ -378,7 +422,7 @@ export default function OrderCard({
               з картки не видно, чому сума саме така */}
           <div className="ao-sums">
             <div className="ao-sumline">
-              <span>Товари</span>
+              <span>{isGift ? 'Сертифікат і послуга' : 'Товари'}</span>
               <span>{fmt(goods)} грн</span>
             </div>
             {disc ? (
@@ -398,7 +442,7 @@ export default function OrderCard({
                 Саме тут воно й губилось: shipping нуль, накладна
                 за звичкою на отримувача, і людина платила за те,
                 що їй пообіцяли безкоштовно. */}
-            {!ship && free.reached ? (
+            {!ship && free.reached && !isGift ? (
               <div className="ao-sumline is-free">
                 <span>Доставка</span>
                 <span>безкоштовна — платимо ми</span>
@@ -412,12 +456,12 @@ export default function OrderCard({
                 Поруч — скільки бракує до безкоштовної: менеджер
                 говорить із людиною по телефону саме зараз, і це
                 єдина мить, коли ця цифра ще може щось змінити. */}
-            {!ship && !free.reached && !o.pickup && !isIntl ? (
+            {!ship && (!free.reached || isGift) && !o.pickup && !isIntl && !online ? (
               <div className="ao-sumline is-onhim">
                 <span>Доставка</span>
                 <span>
                   за тарифом перевізника — платить отримувач
-                  {free.need > 0 ? <em> · до безкоштовної бракує {fmt(free.need)} грн</em> : null}
+                  {free.need > 0 && !isGift ? <em> · до безкоштовної бракує {fmt(free.need)} грн</em> : null}
                 </span>
               </div>
             ) : null}
@@ -425,10 +469,30 @@ export default function OrderCard({
                 доданків, а не збережене число: у замовленнях,
                 оформлених до 14.08.2026, доставка в total не
                 входила, і картка показувала «2190 + 540 = 2190». */}
+            {/* Мінус лише той, що підтвердив реєстр: вписане в
+                замовлення міг дописати будь-хто з консолі. */}
+            {giftOff ? (
+              <>
+                <div className="ao-sumline">
+                  <span>Разом</span>
+                  <span>{fmt(Math.max(0, goods - disc + ship))} грн</span>
+                </div>
+                <div className="ao-sumline is-off">
+                  <span>
+                    Сертифікат <b className="gf-inline">{cash.code}</b>
+                    {cash.held ? ' · відкладено' : ''}
+                  </span>
+                  <span>−{fmt(giftOff)} грн</span>
+                </div>
+              </>
+            ) : null}
             <div className="ao-sumline is-total">
               <span>До сплати</span>
-              <span>{fmt(Math.max(0, goods - disc + ship))} грн</span>
+              <span>{fmt(Math.max(0, goods - disc + ship - giftOff))} грн</span>
             </div>
+            {giftSays ? (
+              <p className={'ao-note' + (giftSays.bad ? ' ao-note--gap' : '')}>{giftSays.text}</p>
+            ) : null}
             {/* Тривога стоїть саме тут, під числами, яких вона
                 стосується: інакше менеджер прочитає її й піде
                 шукати, про що вона. */}
@@ -438,9 +502,11 @@ export default function OrderCard({
           {/* Оплата. Стан беремо в банку щоразу наново — у нас він
               не зберігається, тож і розійтися з дійсністю не може.
               Кнопки поруч, бо саме тут менеджер про це й думає. */}
-          <div className={'ao-pay ao-pay--' + (pay ? payTone(pay.state) : 3)}>
+          <div
+            className={'ao-pay ao-pay--' + (giftMark ? giftMark.tone : pay ? payTone(pay.state) : 3)}
+          >
             <span className="ao-pay__head">
-              <b>{pay ? payLabel(pay.state) : 'Оплату не починали'}</b>
+              <b>{giftMark ? giftMark.text : pay ? payLabel(pay.state) : 'Оплату не починали'}</b>
               {payMoney && payMoney.paid ? (
                 <i>
                   {fmt(payMoney.paid)} грн
@@ -448,20 +514,39 @@ export default function OrderCard({
                 </i>
               ) : pay && pay.amount ? (
                 <i>{fmt(pay.amount)} грн</i>
+              ) : cash.covered ? (
+                <i>{fmt(cash.confirmed)} грн</i>
               ) : null}
             </span>
 
             {/* Замовлення здешевшало після оплати: знижка, прибраний
                 товар, виправлена ціна. Різниця — борг магазину, і
                 висіти мовчки він не має права. */}
-            {onRefundExtra && payMoney && payMoney.paid - payMoney.refunded > (Number(o.total) || 0) ? (
+            {onRefundExtra && cash.extra > 0 ? (
               <span className="ao-pay__twice">
-                <b>
-                  Оплачено на {fmt(payMoney.paid - payMoney.refunded - (Number(o.total) || 0))} грн
-                  більше, ніж до сплати
-                </b>
+                <b>Оплачено на {fmt(cash.extra)} грн більше, ніж до сплати</b>
                 <button className="btn btn--primary btn--sm" type="button" onClick={onRefundExtra}>
                   Повернути різницю
+                </button>
+              </span>
+            ) : null}
+            {/* Те саме, але борг — сертифікату. У скасованому
+                замовленні висить уся списана сума: інакше вона
+                загубилась би, щойно повернути не вдалося. */}
+            {onGiftBack && (st === 'cancelled' ? cash.confirmed : cash.over) > 0 ? (
+              <span className="ao-pay__twice">
+                <b>
+                  {st === 'cancelled'
+                    ? `Замовлення скасоване, а ${fmt(cash.confirmed)} грн досі списано із сертифіката`
+                    : `Із сертифіката списано на ${fmt(cash.over)} грн більше, ніж коштує товар`}
+                </b>
+                <button
+                  className="btn btn--primary btn--sm"
+                  type="button"
+                  disabled={giftBusy}
+                  onClick={() => onGiftBack(st === 'cancelled' ? undefined : cash.over)}
+                >
+                  Повернути на сертифікат
                 </button>
               </span>
             ) : null}
@@ -481,7 +566,7 @@ export default function OrderCard({
             ) : null}
 
             <span className="ao-pay__acts">
-              {onPayLink && !(pay && isPaid(pay.state)) ? (
+              {onPayLink && !(pay && isPaid(pay.state)) && !cash.covered ? (
                 <button className="btn btn--ghost btn--sm" type="button" onClick={onPayLink}>
                   Надіслати посилання на оплату
                 </button>
@@ -499,7 +584,7 @@ export default function OrderCard({
               {/* Гроші могли пройти повз нас: покупець платив за
                   посиланням, якого в замовленні вже немає. Банк
                   памʼятає їх за номером замовлення. */}
-              {onFindPay && !(pay && isPaid(pay.state)) ? (
+              {onFindPay && !(pay && isPaid(pay.state)) && !cash.covered ? (
                 <button className="btn btn--ghost btn--sm" type="button" onClick={onFindPay}>
                   Знайти оплату в банку
                 </button>
@@ -507,6 +592,25 @@ export default function OrderCard({
               {onPayBack && pay && isPaid(pay.state) ? (
                 <button className="btn btn--ghost btn--sm ao-danger" type="button" onClick={onPayBack}>
                   Повернути кошти
+                </button>
+              ) : null}
+              {onGiftApply &&
+              !isGift &&
+              st !== 'done' &&
+              st !== 'cancelled' &&
+              ['none', 'missing', 'back'].includes(cash.state) ? (
+                <button className="btn btn--ghost btn--sm" type="button" disabled={giftBusy} onClick={onGiftApply}>
+                  Списати з сертифіката
+                </button>
+              ) : null}
+              {onGiftBack && cash.confirmed > 0 && st !== 'cancelled' ? (
+                <button
+                  className="btn btn--ghost btn--sm ao-danger"
+                  type="button"
+                  disabled={giftBusy}
+                  onClick={() => onGiftBack()}
+                >
+                  Повернути на сертифікат
                 </button>
               ) : null}
             </span>
@@ -648,6 +752,7 @@ export default function OrderCard({
           ) : null}
 
           <div className="ao-card__grid">
+            {online ? null : (
             <label className={'ao-field ao-field--ttn' + (needsTtn ? ' is-need' : '')}>
               <span>
                 Номер накладної (ТТН)
@@ -687,6 +792,7 @@ export default function OrderCard({
                 }}
               />
             </label>
+            )}
             <label className="ao-field">
               <span>Нотатка менеджера</span>
               <input
@@ -704,6 +810,7 @@ export default function OrderCard({
               вони лежали всередині підпису «ТТН», через що ліва
               клітинка сітки ставала вдвічі вищою за праву, і під
               нотаткою зяяла діра. */}
+          {online ? null : (
           <div className="ao-ttn__acts">
             {/* Створити накладну можна доти, доки її немає, —
                 і в архіві теж. Виконане замовлення часом
@@ -757,13 +864,14 @@ export default function OrderCard({
               </button>
             ) : null}
           </div>
+          )}
 
           {needsTtn ? (
             <p className="ao-ttn__warn">
               Посилка відправлена, а номера немає — покупець не знає, де вона.
             </p>
           ) : null}
-          {o.pickup ? <p className="ao-ttn__pickup">Самовиніс — накладної не буде</p> : null}
+          {o.pickup && !online ? <p className="ao-ttn__pickup">Самовиніс — накладної не буде</p> : null}
 
           {/* Товар не повернули на склад — причина має бути видна
               прямо в картці, інакше через тиждень її вже не знайти */}
@@ -775,14 +883,11 @@ export default function OrderCard({
           ) : null}
 
           {/* Найновіше згори: читають саме останнє, а не перше */}
-          {(o.statusLog ?? []).length ? (
+          {history.length ? (
             <div className="ao-history">
-              {(o.statusLog ?? [])
-                .slice()
-                .reverse()
-                .map((h, n) => (
+              {history.map((h, n) => (
                   <div key={n}>
-                    <b>{statusInfo(h.status).title}</b>
+                    <b>{h.title}</b>
                     <span>
                       {h.at
                         ? new Date(h.at).toLocaleString('uk-UA', {
