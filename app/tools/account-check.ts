@@ -14,7 +14,7 @@
 
 import { loadCatalog, loadStock } from '../lib/firestore.ts';
 import { isSet, setParts, availability, ALL_SIZES, type Catalogue } from '../lib/catalog.ts';
-import { orderSums, repeatOrder, statusInfo, trackerHint, trackerSteps, ORDER_STATUSES } from '../lib/account.ts';
+import { orderMoved, orderSums, orderTotals, repeatOrder, statusInfo, trackerHint, trackerSteps, ORDER_STATUSES } from '../lib/account.ts';
 import { phoneTail, trackData, trackKey } from '../lib/track.ts';
 import { t } from '../lib/i18n.ts';
 import type { OrderItem } from '../lib/types.ts';
@@ -66,6 +66,16 @@ sums('лише знижка рівня', { subtotal: 1000, discount: 40, loyalty
 sums('зіпсовані поля', { subtotal: 'x', items: [null, { price: 'a', qty: 1 }], total: 5 }, [0, 0, 0, 0]);
 for (const f of ['SiteHeader', 'SiteFooter'])
   ok(`${f}: сторінку сертифіката наперед не вантажимо`, readFileSync(new URL(`../components/${f}.tsx`, import.meta.url), 'utf8').includes('/gift`} prefetch={false}'));
+
+/* ---------- Оформлене під іншим номером ---------- */
+
+const GONE = { 'R-1': true } as const;
+ok('старе — позначено, нове й решта — ні',
+   [orderMoved({ num: 'R-1' }, GONE), orderMoved({ num: 'R-1', status: 'new' }, GONE), orderMoved({ num: 'R-2' }, GONE), orderMoved({ num: 'constructor' }, GONE)].join() === 'true,true,false,false');
+ok('відправлене, виконане й скасоване показуємо як є',
+   ['shipped', 'done', 'cancelled'].every((status) => !orderMoved({ num: 'R-1', status }, GONE)));
+const both = orderTotals([{ due: 820, moved: true }, { due: 820, moved: false }, { due: 100 }]);
+ok('у шапку старе не входить', both.orders === 2 && both.spent === 920, JSON.stringify(both));
 
 /* ---------- Крокомір ---------- */
 

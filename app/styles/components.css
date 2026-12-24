@@ -2136,6 +2136,13 @@
   margin-block: 0.6rem;
 }
 
+/* Оформлене під іншим номером: не помилка й не відмова */
+.tracker--moved {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--c-muted);
+}
+
 .order-card__ttn {
   display: flex;
   align-items: center;

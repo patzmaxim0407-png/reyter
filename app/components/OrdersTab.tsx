@@ -128,7 +128,8 @@ export default function OrdersTab({
   online,
   rows,
   mode,
-  onPaid
+  onPaid,
+  onGone
 }: {
   c: Catalogue;
   user: User | null | undefined;
@@ -139,6 +140,7 @@ export default function OrdersTab({
   rows: Row[] | null;
   mode: OrdersMode;
   onPaid: (num: string, sum: { off: number; due: number }) => void;
+  onGone: (num: string) => void;
 }) {
   const { t, lang } = useLang();
   const toast = useToast();
@@ -210,6 +212,7 @@ export default function OrdersTab({
                   small
                   closed={(o.status || 'new') === 'cancelled'}
                   onPaid={o.pay.gift ? (sum) => onPaid(o.num, sum) : undefined}
+                  onGone={() => onGone(o.num)}
                 />
               ) : null
             }

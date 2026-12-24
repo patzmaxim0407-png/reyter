@@ -37,6 +37,8 @@ export interface OrderView {
   later?: string;
   /** Електронний сертифікат. */
   online?: boolean;
+  /** Те саме вже оформлено під іншим номером: цей ніхто не чекає. */
+  moved?: boolean;
 }
 
 function human(date: string | undefined, lang: string) {
@@ -103,7 +105,7 @@ export default function OrderCard({
       <div className="order-card__head">
         <span className="order-card__num">
           №{o.num}
-          {showStatus ? (
+          {showStatus && !o.moved ? (
             <span
               className={
                 'order-card__status' +
@@ -118,7 +120,11 @@ export default function OrderCard({
         {date ? <span className="order-card__date">{date}</span> : null}
       </div>
 
-      {showStatus ? <Tracker status={st} online={o.online} /> : null}
+      {o.moved ? (
+        <div className="tracker tracker--moved">{t('acc.moved')}</div>
+      ) : showStatus ? (
+        <Tracker status={st} online={o.online} />
+      ) : null}
 
       {showStatus && o.ttn ? (
         <div className="order-card__ttn">
@@ -183,7 +189,7 @@ export default function OrderCard({
         </>
       ) : null}
 
-      {o.later ? <div className="order-card__items">{o.later}</div> : null}
+      {o.later && !o.moved ? <div className="order-card__items">{o.later}</div> : null}
 
       {onRepeat || onCopy || pay ? (
         <div className="order-card__actions">
