@@ -2990,8 +2990,8 @@ const giftNoApply = (r) => ({
   error: r.reason === 'busy' ? TRY_AGAIN : r.error
 });
 
-export default {
-  async fetch(request, env, ctx) {
+const routes = {
+  async answer(request, env, ctx, stay) {
     /* Сайт і адмінка живуть на різних доменах, тож дозволених
        origin кілька. Браузер приймає в заголовку рівно один —
        віддаємо той, з якого прийшов запит, якщо він у списку. */
@@ -3081,6 +3081,7 @@ export default {
     }
 
     const type = String(d.type || 'order');
+    if (/^(pay|gift)-/.test(type)) stay();
 
     /* --- Службові запити з адмінки --- */
 
@@ -4470,6 +4471,19 @@ export default {
     const sent = sayOrder(env, ctx, d);
     ctx.waitUntil(sent.catch(() => {}));
     return reply(await sent, 200, cors);
+  }
+};
+
+/* Браузер пішов — Cloudflare обриває все, чого не віддали в
+   waitUntil. Для листа чи складу це байдуже, а гроші між двома
+   кроками лишати не можна: банк уже повернув, а реєстр не почув;
+   рахунок погашено, а суму не змінено. Тому запит про гроші (stay)
+   доводимо до кінця, хоч би хто на нього вже не чекав. */
+export default {
+  fetch(request, env, ctx) {
+    const stay = () => ctx.waitUntil(work.catch(() => {}));
+    const work = routes.answer(request, env, ctx, stay);
+    return work;
   }
 };
 

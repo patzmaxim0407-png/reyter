@@ -190,6 +190,7 @@ export class GiftLedger extends Real {
   async fetch(req) {
     const d = await req.clone().json();
     if (d.op === '__fail') { this.fail = d; return Response.json({ ok: true }); }
+    if (d.op === '__age') return Response.json(this.rows('UPDATE certs SET paid = paid - ? WHERE order_num = ? RETURNING paid', d.ms, d.orderNum));
     if (d.op === '__moves') return Response.json(this.rows('SELECT * FROM moves'));
     if (this.fail && this.fail.n > 0 && (!this.fail.only || this.fail.only === d.op)) {
       this.fail.n--;
@@ -2173,6 +2174,21 @@ test('повернули на сертифікат і заплатили пов�
   pay(a.invoiceId); await hook(a.invoiceId);
   const [m] = await news();
   assert.ok(m.startsWith('💳 ОПЛАЧЕНО 700 грн') && !/🚨|⚠️|оверніть/.test(m), m);
+});
+
+test('стара купівля: повернене в кабінеті банку видно й без виписки та вебхука', async () => {
+  for (const sum of [500, 1180]) {
+    const c = await born();
+    const x = bank.inv.get(c.invoiceId);
+    x.hidden = true;
+    refund(c.invoiceId, sum);
+    await admin('pay-map'); await news();
+    assert.equal((await certOf(c.orderNum)).state, 'active', 'свіжу питає лише виписка');
+    await ledger('__age', { orderNum: c.orderNum, ms: 40 * 86400e3 });
+    await admin('pay-map');
+    assert.match((await news()).join('\n'), new RegExp('ПОВЕРНЕНО[\\s\\S]*' + c.orderNum));
+    assert.deepEqual([(await certOf(c.orderNum)).state, (await certOf(c.orderNum)).got], ['blocked', 1180 - sum]);
+  }
 });
 
 test('відмова банку: що закрила людина, те закритим і лишається', async () => {

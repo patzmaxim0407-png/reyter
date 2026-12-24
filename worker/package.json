@@ -2,6 +2,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node worker.test.mjs && node broadcast.test.mjs && node order.test.mjs && node gifts.test.mjs && node gift-flow.test.mjs"
+    "test": "node worker.test.mjs && node broadcast.test.mjs && node order.test.mjs && node gone.test.mjs && node gifts.test.mjs && node gift-flow.test.mjs"
   }
 }
