@@ -92,11 +92,12 @@ export default {
     /* --- та сама відмова двічі поспіль --- */
     await page.eval('localStorage.clear(); sessionStorage.clear()');
     await ready(s);
+    await page.eval(`(() => { new MutationObserver((l) => { for (const m of l) for (const n of m.addedNodes) if (n.parentElement?.closest('.cosec') && n.matches?.('[role=status]')) window.__said += 1; }).observe(document.body, { subtree: true, childList: true }); })()`);
     for (const [name, bad] of [['недописаний код', 'RG-4K7PM'], ['такого немає', 'RG-22222-22222']]) {
       await page.fill('.promo input', bad);
       await page.clickOn('.promo input + button');
       await sleep(1500);
-      await page.eval(`(() => { window.__said = 0; new MutationObserver((l) => { for (const m of l) for (const n of m.addedNodes) if (n.parentElement?.closest('.cosec') && n.matches?.('[role=status]')) window.__said += 1; }).observe(document.body, { subtree: true, childList: true }); })()`);
+      await page.eval('window.__said = 0');
       await page.clickOn('.promo input + button');
       await sleep(1500);
       t.eq(`${name} вдруге: відмову озвучено наново`, await page.eval('window.__said'), 1);
