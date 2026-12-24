@@ -2607,19 +2607,21 @@ function giftNewsText(n) {
     (shut ? ', сертифікат заблоковано' : '') + '. Звʼяжіться з покупцем або поверніть доплату';
 }
 
-/* Що цей ізолят уже сказав. Telegram прийняв, а позначка «сказано»
-   загубилась — повтор мусить лише дописати її. */
-const SAID = new Set();
+/* Що цей ізолят уже сказав або саме каже. Telegram прийняв, а
+   позначка «сказано» загубилась чи ще в дорозі — повтор мусить лише
+   дописати її, а не сказати вдруге. */
+const SAID = new Map();
 
 async function giftSay(env, ctx, news) {
   const done = await Promise.all(news.map(async (n) => {
-    if (SAID.has(n.id)) return n.id;
-    const t = giftNewsText(n);
-    const sent = await tgSure(env, t.text || t, t.entities);
-    if (!sent.ok) return 0;
-    if (SAID.size > 500) SAID.clear();
-    SAID.add(n.id);
-    return n.id;
+    if (!SAID.has(n.id)) {
+      if (SAID.size > 500) SAID.clear();
+      const t = giftNewsText(n);
+      SAID.set(n.id, tgSure(env, t.text || t, t.entities).then((sent) => sent.ok, () => false));
+    }
+    if (await SAID.get(n.id)) return n.id;
+    SAID.delete(n.id);
+    return 0;
   }));
   const ids = done.filter(Boolean);
   if (ids.length) await giftLedger(env, ctx, 'sent', { ids }, { tries: 3 });
