@@ -7672,6 +7672,8 @@ label.a-promo-product i {
 .gf-lost li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-weight: 500; }
 .gf-lost li span { flex: 1 1 240px; }
 .gf-alarm { margin: 0; }
+/* Номер у посиланні не рвемо: його звіряють оком. */
+.gf-alarm a { display: inline-block; white-space: nowrap; text-decoration: underline; text-underline-offset: 2px; }
 /* Під підказкою поля адреси підпис отримувача злипався б із нею. */
 .gf-taker { margin-top: 16px; }
 /* Тривогу читають цілою: обрізана крапками вона нікого не спинить. */
