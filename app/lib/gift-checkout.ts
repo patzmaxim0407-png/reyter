@@ -15,8 +15,8 @@
 import { uah } from './catalog';
 import { dueOf, giftBuyOf, giftLooksLike, giftMoney, giftNormalize, giftPayOf, isGiftBuy, type GiftPay } from './gift';
 import { t as ui } from './i18n';
-import { buildMessage, type Order } from './order';
-import type { BillSums, payCreate, PayInvoice, PayLine } from './pay';
+import { buildMessage, type Confirm, type Order } from './order';
+import type { BillSums, payCreate, PayInvoice, PayLine, Replaces } from './pay';
 import { promoNormalize } from './promo';
 import type { Lang } from './types';
 
@@ -65,13 +65,27 @@ export function giftTakeRefusal(r: { reason: string; error: string }, lang: Lang
   return ui(REASONS.includes(r.reason) ? 'giftpay.' + r.reason : r.reason === 'off' ? 'giftpay.offline' : 'giftpay.notNow', lang);
 }
 
+/* Причину цих відмов воркер каже лише словами. */
+const HELD = /тримає інше замовлення/i;
+const OFTEN = /хвилин/i;
+const NO_GOODS = /жодного товару/i;
+
 /** Чому воркер відмовив — його словами: «нічого не лишилось» і
  *  «саме оплачують іншим замовленням» для сайту одна причина, а
  *  для людини різні речі. Слова ці українські, тож англійською
- *  кажемо своє. */
-export function giftRefusal(bill: { reason?: string; error: string }, lang: Lang): string {
-  if (lang === 'uk' && bill.error) return bill.error;
-  return ui(REASONS.includes(bill.reason || '') ? giftReasonKey(bill.reason) : 'giftpay.retry', lang);
+ *  кажемо своє.
+ *
+ *  «Не дочекались, натисніть ще раз» — лише коли відповіді й справді
+ *  немає: на відмову тиснути ще раз марно. */
+export function giftRefusal(bill: Pick<PayInvoice, 'reason' | 'error' | 'lost'>, lang: Lang): string {
+  if (bill.lost || !bill.error || bill.reason === 'num') return ui('giftpay.retry', lang);
+  if (lang === 'uk') return bill.error;
+  const key = HELD.test(bill.error) ? 'giftpay.held'
+    : REASONS.includes(bill.reason || '') ? giftReasonKey(bill.reason)
+    : NO_GOODS.test(bill.error) ? 'giftpay.noGoods'
+    : OFTEN.test(bill.error) ? 'giftpay.often'
+    : 'giftpay.refused';
+  return ui(key, lang);
 }
 
 /* ---------- Скільки спишеться ---------- */
@@ -121,6 +135,18 @@ export interface GiftTry {
   wrote?: string;
   /** Лист чи Telegram про це замовлення вже дійшли. */
   told?: boolean;
+  /** Код, яким платили: ним доводимо воркерові, що номер наш. */
+  code?: string;
+  /** Покинуті спроби після останнього прийнятого замовлення, новіші —
+   *  перші. Називаємо їх усі й щоразу: заміну, про яку запит мовчить,
+   *  воркер вважає новішою за нього. */
+  olds?: GiftOld[];
+}
+
+export interface GiftOld extends Replaces {
+  /** Пробували записати в базу: запис стоїть у черзі браузера й може
+   *  зʼявитись у магазину сам. */
+  wrote?: boolean;
 }
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -150,7 +176,9 @@ export function giftTryRead(store: Store | null = browserStore()): GiftTry {
       at: Number(raw?.at) || 0,
       previous: Array.isArray(raw?.previous) ? raw.previous.filter((x) => x && typeof x === 'string') : [],
       ...(raw?.wrote ? { wrote: str(raw.wrote) } : {}),
-      ...(raw?.told === true ? { told: true } : {})
+      ...(raw?.told === true ? { told: true } : {}),
+      ...(raw?.code ? { code: str(raw.code) } : {}),
+      ...(Array.isArray(raw?.olds) && raw.olds.length ? { olds: raw.olds.filter((x) => str(x?.orderNum)) } : {})
     };
   } catch {
     return kept ?? { num: '', print: '', at: 0, previous: [] };
@@ -164,6 +192,35 @@ export function giftTrySave(memo: GiftTry, store: Store | null = browserStore())
   } catch {
     /* лишається памʼять сторінки */
   }
+}
+
+/** Замовлення змінилось: наступне піде під новим номером, а цей
+ *  лишається в переліку на скасування. */
+export function giftTryLeave(memo: GiftTry): GiftTry {
+  const { num, code, previous, wrote, olds = [] } = memo;
+  const list = num && code ? [{ orderNum: num, code, ...(wrote ? { wrote: true } : {}) }, ...olds] : olds;
+  return { num: '', print: '', at: 0, previous, ...(list.length ? { olds: list.slice(0, 10) } : {}) };
+}
+
+const replacesOf = (memo: GiftTry): Replaces[] =>
+  (memo.olds ?? []).map(({ orderNum, code }) => ({ orderNum, ...(code ? { code } : {}) }));
+
+/** Покинуті номери, які магазин ще може побачити. */
+export const giftTryWritten = (store: Store | null = browserStore()): string[] =>
+  (giftTryRead(store).olds ?? []).filter((x) => x.wrote).map((x) => x.orderNum);
+
+/** База відхилила саме ці числа: під цим номером нічого не записано,
+ *  тож виправлене замовлення йде під ним же. */
+export function giftTryRefused(num: string, store: Store | null = browserStore()): void {
+  const memo = giftTryRead(store);
+  if (memo.num === num) giftTrySave({ ...memo, print: '', wrote: undefined }, store);
+}
+
+/** За цим номером заплачено: скасовувати його вже не треба. */
+export function giftTryPaid(num: string, store: Store | null = browserStore()): void {
+  const memo = giftTryRead(store);
+  if (memo.num === num) giftTryDone(store);
+  else if (memo.olds?.some((x) => x.orderNum === num)) giftTrySave({ ...memo, olds: memo.olds.filter((x) => x.orderNum !== num) }, store);
 }
 
 /** Замовлення записане: наступне — вже інше, навіть таке саме. */
@@ -182,7 +239,9 @@ export function giftTryTold(num: string, store: Store | null = browserStore()): 
   if (memo.num === num) giftTrySave({ ...memo, told: true }, store);
 }
 
-/** Відбиток замовлення: що, кому й куди. Грошей тут немає: подорожчав
+/** Відбиток замовлення: усе, що ляже в базу, — що, кому, куди й як
+ *  звʼязатись. Повтор під тим самим номером документа вже не
+ *  виправить, тож змінене мусить дістати новий. Грошей тут немає: подорожчав
  *  товар, а замовлення те саме, і рахунок за ним теж. */
 export function giftPrint(o: {
   code: string;
@@ -193,11 +252,17 @@ export function giftPrint(o: {
   phone: string;
   email: string;
   address: string;
+  name: string;
+  comment?: string;
+  confirm?: Confirm;
 }): string {
+  const by = o.confirm;
   return JSON.stringify([
     o.code, o.promo, o.loyalty, o.shipping,
     o.items.map((i) => [i.id, i.size || '', i.qty, (i.parts || []).map((x) => [x.id, x.size || ''])]),
-    o.phone.replace(/\D/g, '').slice(-9), o.email.toLowerCase(), o.address
+    o.phone.replace(/\D/g, '').slice(-9), o.email.toLowerCase(), o.address,
+    o.name, o.comment || '',
+    by ? [by.method, by.messenger, by.phoneMode, by.altPhone, by.telegram || ''] : []
   ]);
 }
 
@@ -213,6 +278,13 @@ export type GiftVerdict =
   | { do: 'stale'; sums?: BillSums; gift: GiftApplied }
   /** Сертифікат не приймають: зняти й пояснити. */
   | { do: 'drop' }
+  /** Це замовлення вже оформлено новішим — в іншій вкладці. */
+  | { do: 'gone' }
+  /** Гроші тимчасово тримає інше замовлення: лишити й повторити. */
+  | { do: 'busy' }
+  /** Попередня спроба вже оплачена (або саме оплачується): другого
+   *  замовлення мовчки не оформлюємо. */
+  | { do: 'before'; num: string; paid: boolean }
   /** Сертифікат справний, підвела техніка: лишити й повторити. */
   | { do: 'off' }
   /** Номер зайнятий: узяти новий. */
@@ -234,8 +306,11 @@ export interface GiftSeen {
 export function giftVerdict(bill: PayInvoice, seen: GiftSeen): GiftVerdict {
   const { subtotal, discount, shipping, gift } = seen;
 
+  if (bill.before) return { do: 'before', num: bill.before.orderNum, paid: bill.before.paid };
+  if (bill.gone) return { do: 'gone' };
   if (bill.giftError) {
     if (bill.reason === 'num') return { do: 'num' };
+    if (bill.reason === 'empty' && HELD.test(bill.error)) return { do: 'busy' };
     return { do: REASONS.includes(bill.reason || '') ? 'drop' : 'off' };
   }
   /* Замовлення ще не записане, а за номером уже платили — отже,
@@ -272,6 +347,8 @@ export function giftVerdict(bill: PayInvoice, seen: GiftSeen): GiftVerdict {
   return { do: 'ask', gift: agree(goods) };
 }
 
+type Create = (num: string, previous: string[], replaces: Replaces[]) => Promise<PayInvoice>;
+
 /** Рахунок на замовлення із сертифікатом: номер, повтори, памʼять
  *  про виставлені рахунки. */
 export async function giftBill(input: GiftSeen & {
@@ -279,23 +356,24 @@ export async function giftBill(input: GiftSeen & {
   now?: number;
   store?: Store | null;
   newNum: () => string;
-  create: (num: string, previous: string[]) => Promise<PayInvoice>;
+  create: Create;
 }): Promise<{ num: string; bill: PayInvoice; verdict: GiftVerdict }> {
   const { print, now = Date.now(), store = browserStore() } = input;
-  const memo = giftTryRead(store);
+  let memo = giftTryRead(store);
   const age = now - memo.at;
   const { subtotal, discount, shipping, gift } = input;
   const sums = [subtotal, discount, giftSplit(Math.max(0, subtotal - discount), shipping, gift).off].join();
-  const other = memo.print !== print || (!!memo.wrote && memo.wrote !== sums);
-  if (other || age < 0 || age > TRY_LIFE) memo.num = '';
+  const other = (!!memo.print && memo.print !== print) || (!!memo.wrote && memo.wrote !== sums);
+  if (other || age < 0 || age > TRY_LIFE) memo = giftTryLeave(memo);
 
   for (let attempt = 1; ; attempt++) {
     // номер лягає у сховище ДО запиту: загубитись може саме відповідь
-    if (!memo.num) Object.assign(memo, { num: input.newNum(), print, at: now, wrote: undefined, told: undefined });
+    if (!memo.num) Object.assign(memo, { num: input.newNum(), at: now });
+    Object.assign(memo, { print, code: gift.code });
     giftTrySave(memo, store);
 
     const { num } = memo;
-    const bill = await input.create(num, [...memo.previous]);
+    const bill = await input.create(num, [...memo.previous], replacesOf(memo));
     if (bill.ok) {
       // воркер щойно погасив попередні — далі пильнуємо лише цей
       memo.previous = bill.invoiceId ? [bill.invoiceId] : [];
@@ -303,12 +381,38 @@ export async function giftBill(input: GiftSeen & {
     }
     const verdict = giftVerdict(bill, input);
     if (verdict.do === 'write') giftTrySave({ ...memo, wrote: sums }, store);
+    // про оформлене сказали: наступне натискання — свідома нова покупка
+    if (verdict.do === 'gone' || (verdict.do === 'before' && verdict.paid)) giftTryDone(store);
     if (verdict.do !== 'num') return { num, bill, verdict };
 
-    memo.num = '';
+    memo = giftTryLeave(memo);
     giftTrySave(memo, store);
     if (attempt === 2) return { num, bill, verdict: { do: 'fail' } };
   }
+}
+
+/** Рахунок без сертифіката. Перед тим пробували з ним — воркер спершу
+ *  скасовує ту спробу; без його слова другої оплати не починаємо. */
+export async function cardBill(input: {
+  num: string;
+  store?: Store | null;
+  create: Create;
+}): Promise<{ bill: PayInvoice; stop: '' | 'gone' | 'before' | 'off' }> {
+  const { num, store = browserStore(), create } = input;
+  const memo = giftTryLeave(giftTryRead(store));
+  const replaces = replacesOf(memo);
+  if (!replaces.length) return { bill: await create(num, memo.previous, []), stop: '' };
+
+  /* Відповідь може загубитись, а заміна — відбутись: наступна спроба
+     мусить назвати й цей номер. */
+  memo.olds = [{ orderNum: num }, ...memo.olds!].slice(0, 10);
+  giftTrySave(memo, store);
+  const bill = await create(num, [...memo.previous], replaces);
+  if (bill.ok) giftTrySave({ ...memo, previous: bill.invoiceId ? [bill.invoiceId] : [] }, store);
+
+  const stop = bill.gone ? 'gone' : bill.before ? 'before' : bill.lost || bill.reason === 'off' ? 'off' : '';
+  if (stop === 'gone' || bill.before?.paid) giftTryDone(store);
+  return { bill, stop };
 }
 
 /** Замовлення за числами воркера, на які людина погодилась: наші з
@@ -402,11 +506,12 @@ export function payAgainInput(
 }
 
 /** take — закриває сертифікат, лишилось списати. */
-export type PayAgainVerdict = 'paid' | 'take' | 'go' | 'ask' | 'nogift' | 'old' | 'fail';
+export type PayAgainVerdict = 'gone' | 'paid' | 'take' | 'go' | 'ask' | 'nogift' | 'old' | 'fail';
 
 /** seen — сума, яку людина бачила перед натисканням; gift — чи
  *  просили сертифікат. */
 export function payAgainVerdict(bill: PayInvoice, seen: number, gift: boolean): PayAgainVerdict {
+  if (bill.gone) return 'gone';
   if (bill.paidAlready || (bill.ok && bill.paid)) return 'paid';
   if (bill.giftError) return [...REASONS, 'num'].includes(bill.reason || '') ? 'nogift' : 'fail';
   if (bill.ok && bill.covered) return 'take';
@@ -433,6 +538,14 @@ export function shipLaterLine(o: unknown, lang: Lang): string {
 }
 
 /* ---------- Дві вкладки й мовчання ---------- */
+
+type Goods = { id?: unknown; size?: unknown; qty?: unknown }[] | null | undefined;
+
+/** Чи це ті самі товари, хай і в іншому порядку. */
+export function sameGoods(a: Goods, b: Goods): boolean {
+  const list = (x: Goods) => (x ?? []).map((i) => [i.id, i.size || '', Number(i.qty) || 1].join('|')).sort().join('\n');
+  return list(a) === list(b);
+}
 
 /** Дочекатись не довше, ніж ms. undefined — не дочекались. */
 export function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {

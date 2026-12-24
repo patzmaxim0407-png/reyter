@@ -209,6 +209,8 @@ export interface GiftTaken {
   /** 'off' — сервіс не відповів: про гроші нічого не відомо. */
   reason: GiftTakeReason;
   error: string;
+  /** Замість цього замовлення оформлено інше. */
+  gone?: boolean;
 }
 
 /** Списати відкладене. Кличемо ЛИШЕ коли замовлення вже в магазину.
@@ -220,7 +222,7 @@ export async function giftTake(workerUrl: string, input: { orderNum: string; cod
     if (r.ok === true && r.gift) return { ok: true, off: giftMoney(g.off), left: giftMoney(g.left), reason: '', error: '' };
     const reason = oneOf<GiftTakeReason>(r.reason, ['due', 'empty', 'blocked', 'missing', 'back'], 'off');
     if (reason !== 'off' || attempt === 3) {
-      return { ok: false, off: 0, left: giftMoney(r.left), reason, error: str(r.error) || SILENT };
+      return { ok: false, off: 0, left: giftMoney(r.left), reason, error: str(r.error) || SILENT, ...(r.gone === true ? { gone: true } : {}) };
     }
     await new Promise((go) => setTimeout(go, 400 * attempt));
   }

@@ -34,7 +34,7 @@ const TRIES = 7;
 const PAUSE = 2000;
 
 export default function PayResult({ num, lang }: { num?: string; lang: Lang }) {
-  const [state, setState] = useState<PayState | 'wait' | 'none' | 'again'>('wait');
+  const [state, setState] = useState<PayState | 'wait' | 'none' | 'again' | 'gone'>('wait');
   const [why, setWhy] = useState('');
   const [sum, setSum] = useState(0);
   /* left null — реєстр ще не відповів, скільки лишилось. */
@@ -112,6 +112,10 @@ export default function PayResult({ num, lang }: { num?: string; lang: Lang }) {
       if (num) {
         const byOrder = await orderPaid(url, num);
         if (!alive) return;
+        if (byOrder.gone) {
+          setState('gone');
+          return;
+        }
         if (byOrder.ok && byOrder.paid) {
           purchase(byOrder.amount, !!byOrder.gift || !!card);
           setSum(byOrder.amount);
@@ -124,7 +128,8 @@ export default function PayResult({ num, lang }: { num?: string; lang: Lang }) {
           setState('reversed');
           return;
         }
-        if (covered) return settle(url);
+        // не відповіло — чи сплачено, невідомо: спитає PayAgain
+        if (covered) return byOrder.ok ? settle(url) : setState('again');
       }
 
       /* Рахунку цей браузер може й не знати — тоді лишається лише
@@ -170,7 +175,7 @@ export default function PayResult({ num, lang }: { num?: string; lang: Lang }) {
       ) : (
         <Box state={state} why={why} sum={sum} gift={gift} lang={lang} />
       )}
-      {later && state !== 'reversed' && state !== 'none' ? <p className="checkout-later">{later}</p> : null}
+      {later && state !== 'reversed' && state !== 'none' && state !== 'gone' ? <p className="checkout-later">{later}</p> : null}
       {/* Купівля сертифіката: менеджер нічого не підтверджує,
           тож і обіцяємо інше — і різне до оплати й після. */}
       {buy && state !== 'reversed' ? (
@@ -188,7 +193,7 @@ function Box({
   gift,
   lang
 }: {
-  state: PayState | 'wait' | 'none' | 'again';
+  state: PayState | 'wait' | 'none' | 'again' | 'gone';
   why: string;
   sum: number;
   gift: { off: number; left: number | null } | null;
@@ -231,6 +236,10 @@ function Box({
         ) : null}
       </p>
     );
+  }
+
+  if (state === 'gone') {
+    return <p className="paybox paybox--warn">{t('giftpay.gone', lang)}</p>;
   }
 
   if (state === 'reversed') {

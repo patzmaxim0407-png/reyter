@@ -80,7 +80,7 @@ function shipLater(order: Order, lang: Lang) {
   return { shipLater: sum ? '≈' + uah(sum, lang) : ui('gift.shipTariff', lang) };
 }
 
-export function workerBody(order: Order, lang: Lang, t: (k: string) => string, giftLeft?: number) {
+export function workerBody(order: Order, lang: Lang, t: (k: string) => string, giftLeft?: number, replaces: string[] = []) {
   const c = order.customer;
   return {
     type: 'order',
@@ -122,7 +122,8 @@ export function workerBody(order: Order, lang: Lang, t: (k: string) => string, g
     source: 'Сайт',
     lang: lang,
     ...giftBody(order, lang, giftLeft),
-    ...shipLater(order, lang)
+    ...shipLater(order, lang),
+    ...(replaces.length ? { replaces } : {})
   };
 }
 
@@ -133,7 +134,10 @@ export async function orderPlaced(
   t: (k: string) => string,
   /** Залишок на сертифікаті (PayInvoice.gift.left). У замовленні
    *  його немає: він застаріває з наступною ж покупкою. */
-  giftLeft?: number
+  giftLeft?: number,
+  /** Покинуті номери, які ще можуть дійти до бази самі. Воркер
+   *  звіряє їх із реєстром. */
+  replaces?: string[]
 ): Promise<NotifyResult> {
   const out: NotifyResult = {
     email: { ok: false, error: order.customer.email ? '' : 'Покупець не вказав email' },
@@ -148,7 +152,7 @@ export async function orderPlaced(
 
   let data: Record<string, unknown> = {};
   try {
-    const body = JSON.stringify(workerBody(order, lang, t, giftLeft));
+    const body = JSON.stringify(workerBody(order, lang, t, giftLeft, replaces));
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

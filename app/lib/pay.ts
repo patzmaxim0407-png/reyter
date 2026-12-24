@@ -70,6 +70,20 @@ export interface PayInvoice {
   covered?: boolean;
   /** З чого воркер порахував рахунок. Старий воркер цього не каже. */
   sums?: BillSums;
+  /** Відповіді немає: запит міг і дійти. */
+  lost?: boolean;
+  /** Замовлення, яке хотіли замінити (replaces), уже оплачене — або
+   *  за нього саме платять. Рахунку немає. */
+  before?: { orderNum: string; paid: boolean };
+  /** Цей номер замінено іншим: платити за ним нічого. */
+  gone?: boolean;
+}
+
+/** Попередня спроба тієї самої людини, яку має замінити нова. Код
+ *  доводить, що спроба її; спроба карткою коду не має. */
+export interface Replaces {
+  orderNum: string;
+  code?: string;
 }
 
 export interface BillSums {
@@ -101,6 +115,15 @@ export interface GiftCharge {
   off: number;
   /** Скільки лишилось на балансі, грн. */
   left: number;
+}
+
+function billFate(r: Record<string, unknown>): Pick<PayInvoice, 'lost' | 'before' | 'gone'> {
+  const b = r.reason === 'before' && r.before && typeof r.before === 'object' ? (r.before as Record<string, unknown>) : null;
+  return {
+    ...(r.lost === true ? { lost: true } : {}),
+    ...(b ? { before: { orderNum: String(b.orderNum || ''), paid: b.paid === true } } : {}),
+    ...(r.gone === true ? { gone: true } : {})
+  };
 }
 
 function giftCharge(v: unknown): { gift?: GiftCharge } {
@@ -176,6 +199,9 @@ export async function payCreate(
     loyalty?: boolean;
     /** Код сертифіката, яким закривають частину суми. */
     gift?: string;
+    /** Усі спроби після останнього прийнятого замовлення: старі
+     *  номери воркер скасовує назавжди. */
+    replaces?: Replaces[];
   }
 ): Promise<PayInvoice> {
   const r = await ask(workerUrl, {
@@ -191,8 +217,9 @@ export async function payCreate(
     phone: input.phone || '',
     meta: input.meta || {},
     lang: input.lang || 'uk',
-    ...(input.gift ? { gift: input.gift } : {})
-  }, input.gift ? GIFT_BILL_MS : undefined);
+    ...(input.gift ? { gift: input.gift } : {}),
+    ...(input.replaces?.length ? { replaces: input.replaces } : {})
+  }, input.gift || input.replaces?.length ? GIFT_BILL_MS : undefined);
   return {
     ok: r.ok === true,
     invoiceId: String(r.invoiceId || ''),
@@ -204,6 +231,7 @@ export async function payCreate(
     ...giftCharge(r.gift),
     giftError: r.giftError === true,
     reason: String(r.reason || ''),
+    ...billFate(r),
     ...billSums(r)
   };
 }
@@ -238,6 +266,8 @@ export async function orderPaid(
   gift?: { off: number; left: number };
   /** Це купівля сертифіката. */
   buy: boolean;
+  /** Замінено іншим замовленням: платити за цим не можна. */
+  gone?: boolean;
 }> {
   const r = await ask(workerUrl, { type: 'pay-paid', orderNum });
   const { gift } = giftCharge(r.gift);
@@ -247,7 +277,8 @@ export async function orderPaid(
     refunded: r.refunded === true,
     amount: Number(r.amount) || 0,
     ...(gift ? { gift: { off: gift.off, left: gift.left } } : {}),
-    buy: r.buy === true
+    buy: r.buy === true,
+    ...(r.gone === true ? { gone: true } : {})
   };
 }
 
