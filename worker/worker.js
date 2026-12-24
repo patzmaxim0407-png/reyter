@@ -2885,8 +2885,9 @@ async function giftSync(env, ctx, d, list) {
 
 async function giftSetNow(env, ctx, d) {
   const op = String(d.op || '');
-  if (!['back', 'apply', 'take', 'block', 'unblock'].includes(op)) return { ok: false, error: 'Невідома дія' };
+  if (!['back', 'apply', 'take', 'block', 'unblock', 'price'].includes(op)) return { ok: false, error: 'Невідома дія' };
   const num = clip(d.orderNum, 40).trim();
+  if (op === 'price') return giftPrice(env, ctx, { orderNum: num, total: d.total, shipping: d.shipping });
   if (op === 'take') {
     const r = await giftLedger(env, ctx, 'take', { orderNum: num, admin: true }, { tries: 2 });
     if (r.down) return r;
@@ -2943,6 +2944,23 @@ async function giftSetNow(env, ctx, d) {
   return r.ok
     ? { ok: true, cert: r.cert, ...(r.spend ? { spend: r.spend } : {}) }
     : { ...giftNoApply(r), ...(r.reason === 'stale' && op === 'back' ? { reason: 'stale' } : {}) };
+}
+
+/** Менеджер зберіг змінене замовлення: доплата йде за новою сумою.
+ *  Рахунок на стару спершу гасимо — інакше заплатять її. */
+async function giftPrice(env, ctx, ask) {
+  const fail = (reason, error) => ({ ok: false, reason, error });
+  for (let i = 0; i < 3; i++) {
+    const r = await giftLedger(env, ctx, 'price', ask, { tries: 2 });
+    if (r.down) return fail('off', GIFT_OFF);
+    if (r.ok) return { ok: true, changed: r.changed, ...(r.spend ? { spend: r.spend } : {}) };
+    if (r.reason !== 'busy') return fail(r.reason, r.error);
+    const state = await killInvoice(env, r.invoice);
+    if (PAYING.includes(state)) break;
+    if (state) return fail('bank', BANK_SILENT);
+    ask.dead = r.invoice;
+  }
+  return fail('paying', 'Покупець саме платить за старою сумою. Зачекайте хвилину й збережіть ще раз');
 }
 
 /** Списати руками. Решту грошей можуть тримати покинуті замовлення —
@@ -3693,7 +3711,7 @@ export default {
          ADMIN_KEY тут зачинено: за цими дверима самі коди. */
       if (!giftAdmin(env, d)) {
         return reply({
-          ok: false,
+          ok: false, reason: 'key',
           error: env.ADMIN_KEY
             ? 'Невірний ключ адміністратора (ADMIN_KEY)'
             : 'Сертифікати відкриваються лише з ключем: задайте у воркері ADMIN_KEY (Settings → Variables and Secrets)'
@@ -4131,22 +4149,24 @@ export default {
       const pays = paysByNum(seen.list);
       if (!fromShop && isBuy && (own.kind || own.down)) known('num', request);
 
-      /* Посилання з адмінки за замовленням, яке вже закрив сертифікат, а
-         потім до нього додали річ. Без цього «платити нічого» — і
-         різницю дарує магазин. */
-      const dearer = fromShop && !!env.ADMIN_KEY && d.key === env.ADMIN_KEY && !!book && book.state === 'spent' &&
-        book.took === 0 && Number.isInteger(d.total) && d.total > book.amount - book.returned;
+      /* Посилання з адмінки за замовленням, яке змінили після списання.
+         Без цього рахунок був би на стару доплату: додали річ — різницю
+         дарує магазин, прибрали — її переплачує покупець. */
+      const fresh = { orderNum: num, total: d.total, shipping: Math.max(0, Math.min(5000, Math.round(Number(d.shipping) || 0))) };
+      const next = fromShop && giftAdmin(env, d) && !!book && book.state === 'spent' && book.got === 0 && Number.isInteger(d.total)
+        ? await giftLedger(env, ctx, 'price', { ...fresh, dry: true }, { tries: 2 }) : {};
+      if (next.down) return refuse({ giftError: true, reason: 'off', error: LATER });
+      const changed = !!next.changed;
+      const covered = () => refuse({
+        paidAlready: true, status: 'success', amount: 0,
+        error: 'Замовлення №' + num + ' уже сплачено сертифікатом. Рахунок не потрібен.'
+      });
 
       /* Сертифікат уже закрив усе. Відповідь могла загубитись
          дорогою — тоді повтор мусить почути те саме, а не
          списати вдруге. */
-      if (book && book.state === 'spent' && book.due === 0 && !dearer) {
-        if (!wantsGift) {
-          return refuse({
-            paidAlready: true, status: 'success', amount: 0,
-            error: 'Замовлення №' + num + ' уже сплачено сертифікатом. Рахунок не потрібен.'
-          });
-        }
+      if (book && book.state === 'spent' && book.due === 0 && !changed) {
+        if (!wantsGift) return covered();
         const same = await giftLedger(env, ctx, 'hold', { orderNum: num, code, want: 0 }, { tries: 2 });
         if (!same.ok) return refuse(giftWhy(same));
         /* Розклад суми — лише коли кошик той самий, за який списано:
@@ -4183,7 +4203,7 @@ export default {
       if (isBuy && own.cert.state === 'blocked') {
         return refuse({ reason: 'blocked', error: 'Це замовлення закрито. Напишіть нам — розберемось.' });
       }
-      if ((isBuy && own.cert.state !== 'waiting') || (book && book.state === 'spent' && book.got >= book.due && !dearer)) return already();
+      if ((isBuy && own.cert.state !== 'waiting') || (book && book.state === 'spent' && book.got >= book.due && !changed)) return already();
       /* Виписка не прийшла. За цим номером могли вже заплатити за
          посиланням, про яке браузер не знає, — і другий рахунок узяв би
          гроші вдруге. Відмову банку сюди не рахуємо: він живий, просто
@@ -4287,16 +4307,17 @@ export default {
         if (state) return refuse({ reason: 'off', error: BANK_SILENT });
       }
       const dead = own.invoice || '';
-      if (dearer) {
-        if (d.total - (book.amount - book.returned) > bill.goods - bill.discount + bill.shipping) {
+      if (changed) {
+        if (next.due > bill.goods - bill.discount + bill.shipping) {
           return refuse({ reason: 'num', error: 'Сума замовлення більша за товари й доставку. Перевірте його й спробуйте ще раз.' });
         }
-        const now = await giftLedger(env, ctx, 'price', { orderNum: num, total: d.total, dead }, { tries: 2 });
+        const now = await giftLedger(env, ctx, 'price', { ...fresh, dead }, { tries: 2 });
         if (!now.ok) return refuse({ giftError: true, reason: 'off', error: now.down ? LATER : TRY_AGAIN });
         if (now.spend) {
           book = now.spend;
           own.rev = now.rev;
         }
+        if (book.due === 0 && !wantsGift) return covered();
       }
 
       /* Сертифікат — це оплата, а не знижка: він закриває те, що

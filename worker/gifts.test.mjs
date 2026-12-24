@@ -471,7 +471,10 @@ check('замовлення подорожчало після списання',
   t.run('hold', { orderNum: 'R-1', code, want: 700, shipping: 0 });
   assert.equal(t.run('price', { orderNum: 'R-1', total: 900 }).changed, false, 'ще не списано');
   t.run('take', { orderNum: 'R-1', code });
-  for (const total of [700, 600, 0, 'x', undefined]) assert.equal(t.run('price', { orderNum: 'R-1', total }).changed, false);
+  for (const total of [700, 600, 0]) assert.equal(t.run('price', { orderNum: 'R-1', total }).changed, false);
+  for (const x of [{ total: 'x' }, {}, { total: -5 }, { total: 50, shipping: 60 }, { total: 900, shipping: -1 }]) {
+    assert.equal(t.run('price', { orderNum: 'R-1', ...x }).reason, 'amount');
+  }
   const p = t.run('price', { orderNum: 'R-1', total: 900 });
   assert.deepEqual([p.changed, p.spend.due, p.spend.amount], [true, 200, 700]);
   assert.equal(t.run('take', { orderNum: 'R-1', code }).reason, 'due');
@@ -479,6 +482,25 @@ check('замовлення подорожчало після списання',
   assert.equal(t.run('price', { orderNum: 'R-1', total: 950 }).reason, 'busy', 'під живим рахунком суми не міняємо');
   assert.equal(evs(bank(t, 'R-1', 200)), 'spent');
   assert.equal(t.run('price', { orderNum: 'R-1', total: 2000 }).changed, false, 'карткою вже платили');
+});
+
+check('доплата йде за сумою замовлення в обидва боки, доки чистих грошей карткою немає', () => {
+  const t = ledger();
+  const { code } = born(t);
+  t.run('apply', { orderNum: 'R-1', code, want: 1000, total: 1700 });
+  const due = (total, shipping) => t.run('price', { orderNum: 'R-1', total, shipping }).spend.due;
+  assert.deepEqual([due(1200, 0), due(2200, 0), due(2200, 90), due(1000, 0), due(790, 90), due(1700, 0)], [200, 1200, 1200, 0, 90, 700]);
+  // заплатили, повернули — знову рахуємо; повернене на код — уже не закриває
+  bank(t, 'R-1', 700);
+  assert.deepEqual([due(2200, 0), t.run('price', { orderNum: 'R-1', total: 2200 }).changed], [700, false]);
+  bank(t, 'R-1', 700, 700);
+  assert.equal(due(2200, 0), 1200);
+  t.run('back', { orderNum: 'R-1', amount: 300 });
+  assert.equal(due(2200, 0), 1500);
+  // спитати — не змінити
+  assert.deepEqual(t.run('price', { orderNum: 'R-1', total: 900, dry: true }), { ok: true, changed: true, due: 200 });
+  assert.equal(t.run('order', { orderNum: 'R-1' }).spend.due, 1500);
+  assert.deepEqual(t.run('price', { orderNum: 'R-9', total: 900 }), { ok: true, kind: '', changed: false });
 });
 
 check('гроші після звільнення броні', () => {
@@ -792,7 +814,7 @@ for (let seed = 1; seed <= 16; seed++) {
       () => ['back', { orderNum: num, dead, ...(pick(2) ? {} : { amount: pick(400) }) }],
       () => ['apply', { orderNum: num, code: anyCode(), want: pick(700) }],
       () => ['take', { orderNum: num, ...(pick(3) ? { code: row.spend ? row.spend.code : anyCode() } : { admin: true }) }],
-      () => ['price', { orderNum: num, total: pick(1500), dead }],
+      () => ['price', { orderNum: num, total: 80 + pick(1500), shipping: pick(2) * 80, dead }],
       () => [pick(3) ? 'unblock' : 'block', { orderNum: buy, note: 'x' }],
       () => ['sync', { orders: cash.nums().map((n) => [n, cash.old(n)]) }]
     ][pick(13)]();

@@ -1827,6 +1827,71 @@ test('замовлення подорожчало після списання: �
   assert.equal(await leftOf(c.code), 300);
 });
 
+test('замовлення змінили після списання: рахунок на нову суму, вгору і вниз', async () => {
+  const c = await born();
+  const o = num('R');
+  await covered(o, [T(1000)], c.code);
+  await news();
+  const link = (items, total) => admin('pay-link', { orderNum: o, items, shipping: 0, total, to: BUYER.email });
+  const a = await link([T(1000), T(700)], 1700);
+  assert.equal(a.amount, 700, a.error);
+  // річ прибрали: рахунку вже не треба, старий гасне
+  const b = await link([T(1000)], 1000);
+  assert.deepEqual([b.paidAlready, b.amount, bank.inv.get(a.invoiceId).status], [true, 0, 'expired'], b.error);
+  assert.equal((await ask('pay-paid', { orderNum: o })).paid, true);
+  // доплатили, повернули, додали ще — різниця повна
+  const d = await link([T(1000), T(700)], 1700);
+  pay(d.invoiceId); await hook(d.invoiceId);
+  assert.equal((await link([T(1000), T(700), T(500)], 2200)).paidAlready, true);
+  assert.equal((await admin('pay-refund', { invoiceId: d.invoiceId, orderNum: o })).ok, true);
+  const e = await link([T(1000), T(700), T(500)], 2200);
+  assert.equal(e.amount, 1200, e.error);
+  pay(e.invoiceId); await hook(e.invoiceId);
+  assert.equal((await ask('pay-paid', { orderNum: o })).paid, true);
+  assert.ok((await news()).every((x) => !x.includes('⚠️')));
+});
+
+test('gift-set price: адмінка каже нову суму, живий рахунок гасне', async () => {
+  const c = await born();
+  const o = num('R');
+  const price = (total, shipping = 0, n = o) => admin('gift-set', { op: 'price', orderNum: n, total, shipping });
+  assert.deepEqual(await price(500), { http: 200, ok: true, changed: false }, 'номера в реєстрі немає');
+  await admin('gift-set', { op: 'apply', orderNum: o, code: c.code, want: 1000, total: 1700 });
+  const cart = { orderNum: o, items: [T(1000), T(700)], shipping: 0, phone: BUYER.phone };
+  const a = await admin('pay-link', { ...cart, total: 1700, to: BUYER.email });
+  assert.equal(a.amount, 700, a.error);
+  const r = await price(1290, 90);
+  assert.deepEqual([r.ok, r.changed, r.spend.due, r.spend.amount, bank.inv.get(a.invoiceId).status], [true, true, 290, 1000, 'expired']);
+  assert.equal((await price(1290, 90)).changed, false);
+  // кабінет бере нову доплату
+  const b = await ask('pay-create', { ...cart, items: [T(700), T(500)], shipping: 90, previousInvoiceIds: [a.invoiceId] });
+  assert.equal(b.amount, 290, b.error);
+  for (const [status, reason] of [['processing', 'paying'], ['success', 'paying']]) {
+    bank.inv.get(b.invoiceId).status = status;
+    const x = await price(2000);
+    assert.deepEqual([x.ok, x.reason, (await spendOf(o)).due], [false, reason, 290]);
+  }
+  bank.inv.get(b.invoiceId).status = 'created';
+  bank.down['/invoice/status'] = 500;
+  assert.equal((await price(2000)).reason, 'bank');
+  bank.down = {};
+  for (const [total, shipping] of [['x', 0], [-1, 0], [100, 200], [10.5, 0]]) assert.equal((await price(total, shipping)).reason, 'amount');
+  assert.deepEqual([(await price(700)).spend.due, (await price(700, 90)).spend.due], [0, 90], 'списаного досить на весь товар');
+  await price(1700);
+  const e = await ask('pay-create', cart);
+  pay(e.invoiceId); await hook(e.invoiceId);
+  assert.equal((await price(3000)).changed, false, 'карткою вже платили');
+  assert.equal((await ask('gift-set', { op: 'price', orderNum: o, total: 1, shipping: 0, key: 'не той' })).reason, 'key');
+  // бронь: наступний рахунок порахується сам
+  const h = num('R');
+  const f = await born();
+  await order(h, [T(700), T(500)], f.code);
+  assert.deepEqual([(await price(900, 0, h)).changed, (await spendOf(h)).state], [false, 'held']);
+  await ledger('__fail', { n: 2, only: 'price' });
+  assert.equal((await price(3000)).reason, 'off');
+  await news();
+});
+
 test('ручне списання: рівно стільки або нічого', async () => {
   const c = await born();
   const idle = num('R');

@@ -854,18 +854,26 @@ export class GiftLedger {
     return { ...this.both(num, true), left };
   }
 
-  /** Замовлення подорожчало після списання: менеджер додав річ чи
-   *  доставку. Лише поки карткою за ним нічого не приходило. Рядок
-   *  віддаємо й тоді, коли нічого не змінили: перша відповідь могла
-   *  загубитись, а рахунок виставляють саме за ним. */
+  /** Списане замовлення змінили: доплата йде за новою сумою, вгору чи
+   *  вниз. total — усе замовлення з доставкою, shipping — доставка в
+   *  ньому: сертифікат закриває лише товар. Поки чистих грошей карткою
+   *  немає: повернуте не рахується, а сплачене розбирає людина.
+   *
+   *  Правило живе лише тут, тож dry — спитати, чи зміниться доплата.
+   *  Рядок віддаємо й тоді, коли нічого не змінили: перша відповідь
+   *  могла загубитись, а рахунок виставляють саме за ним. */
   price(d) {
+    const total = whole(d.total);
+    const goods = total - whole(d.shipping ?? 0);
+    if (total < 0 || goods < 0 || goods > total) return no('amount', 'Хибна сума замовлення');
     const row = this.spend(d.orderNum);
     const same = () => ({ ...this.order({ orderNum: d.orderNum }), changed: false });
-    if (!row || row.state !== 'spent' || row.took > 0) return same();
+    if (!row || row.state !== 'spent' || row.got > 0) return same();
+    const due = total - Math.min(row.amount - row.returned, goods);
+    if (due === row.due) return same();
+    if (d.dry) return { ok: true, changed: true, due };
     if (row.invoice && row.invoice !== d.dead) return no('busy', 'Є живий рахунок', { invoice: row.invoice });
-    const due = whole(d.total) - (row.amount - row.returned);
-    if (due <= 0 || due === row.due) return same();
-    this.sql.exec('UPDATE spends SET due = ?, changed = ? WHERE order_num = ?', due, this.stamp(row), d.orderNum);
+    this.sql.exec("UPDATE spends SET due = ?, invoice = '', changed = ? WHERE order_num = ?", due, this.stamp(row), d.orderNum);
     return { ...this.order({ orderNum: d.orderNum }), changed: true };
   }
 
