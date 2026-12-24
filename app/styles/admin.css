@@ -7635,11 +7635,11 @@ label.a-promo-product i {
 .gf-code b.is-dead { color: var(--c-muted); text-decoration: line-through; }
 .gf-code b.is-none { font-family: inherit; font-size: 0.95rem; letter-spacing: 0; color: var(--c-muted); }
 
-.gf-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 16px; margin: 0; font-size: 0.88rem; }
+.gf-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 5px 16px; margin: 0; font-size: 0.88rem; }
 .gf-facts dt { color: var(--c-muted); }
 .gf-facts dd { margin: 0; overflow-wrap: anywhere; }
 /* Пошта буває довша за картку: ламаємо її, а не картку. */
-.gf-cabinet { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.gf-cabinet { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
 .gf-cabinet span { min-width: 0; overflow-wrap: anywhere; }
 .gf-facts a,
 .gf-spends a { color: var(--c-blue); text-decoration: underline; text-underline-offset: 2px; }
