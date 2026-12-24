@@ -1,0 +1,291 @@
+/* Справжній Chrome через CDP: своя тека профілю, окрема «людина»
+   (browser context) на кожен сценарій і сторож на вихідних запитах.
+
+   Натискання — справжньою мишею в центр елемента: якщо його щось
+   накриває, сценарій падає, як спіткнулась би й людина. */
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { novaPoshta } from './carriers.mjs';
+import { start, until } from './procs.mjs';
+
+export const SIZES = {
+  phone: { width: 390, height: 844, mobile: true, deviceScaleFactor: 2 },
+  wide: { width: 1440, height: 900, mobile: false, deviceScaleFactor: 1 }
+};
+
+/* Другий замок: навіть якби сторож пропустив запит, ці імена в
+   браузері стенда нікуди не ведуть. */
+const PROD = ['firestore.googleapis.com', 'identitytoolkit.googleapis.com', 'securetoken.googleapis.com', '*.workers.dev',
+  'api.monobank.ua', 'pay.monobank.ua', 'pay.mbnk.biz', 'api.telegram.org', 'api.resend.com', 'api.novaposhta.ua', 'api.novapost.com'];
+const isProd = (host) => /(^|\.)(googleapis\.com|workers\.dev|monobank\.ua|mbnk\.biz|telegram\.org|resend\.com)$/.test(host);
+/** Лічильники глушимо мовчки: вони є на кожній сторінці. */
+const isCounter = (host) => /(googletagmanager|google-analytics|analytics\.google|doubleclick|facebook|clarity)\./.test(host);
+
+const norm = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+export async function openBrowser({ chrome, dir }) {
+  const profile = join(dir, 'chrome');
+  rmSync(profile, { recursive: true, force: true });
+  mkdirSync(profile, { recursive: true });
+  const child = start('chrome', chrome, [
+    '--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check',
+    '--disable-background-networking', '--disable-component-update', '--disable-sync', '--hide-scrollbars', '--lang=uk-UA',
+    '--host-resolver-rules=' + PROD.map((h) => `MAP ${h} ~NOTFOUND`).join(','), 'about:blank'
+  ], { dir });
+
+  const [port, path] = await until('Chrome', () => {
+    if (child.gone) throw Object.assign(new Error('Chrome упав: ' + child.log()), { fatal: true });
+    const lines = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n');
+    return lines[1] && lines;
+  });
+  const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+  await new Promise((done, fail) => {
+    ws.addEventListener('open', done);
+    ws.addEventListener('error', () => fail(new Error('CDP не відповів')));
+  });
+
+  let seq = 0;
+  const waiting = new Map();
+  const listeners = new Map(); // sessionId → fn(method, params)
+  ws.addEventListener('message', ({ data }) => {
+    const m = JSON.parse(data);
+    if (m.id) {
+      const w = waiting.get(m.id);
+      waiting.delete(m.id);
+      if (m.error) w?.fail(new Error(`CDP ${w.method}: ${m.error.message}`));
+      else w?.done(m.result);
+    } else listeners.get(m.sessionId)?.(m.method, m.params);
+  });
+  ws.addEventListener('close', () => {
+    for (const w of waiting.values()) w.fail(new Error('Chrome закрився'));
+    waiting.clear();
+  });
+  const send = (method, params = {}, sessionId) =>
+    new Promise((done, fail) => {
+      const id = ++seq;
+      waiting.set(id, { done, fail, method });
+      ws.send(JSON.stringify({ id, method, params, sessionId }));
+    });
+
+  return {
+    newPage: (opts) => newPage({ send, listeners, ...opts }),
+    close: () => ws.close()
+  };
+}
+
+async function newPage({ send: raw, listeners, site, bank, size, shots, violation, onLoad = '' }) {
+  const { browserContextId } = await raw('Target.createBrowserContext');
+  const { targetId } = await raw('Target.createTarget', { url: 'about:blank', browserContextId });
+  const { sessionId } = await raw('Target.attachToTarget', { targetId, flatten: true });
+  const send = (method, params) => raw(method, params, sessionId);
+  let closed = false;
+
+  const page = { errors: [], blocked: [], shots: [] };
+
+  /* ---------- Сторож запитів ---------- */
+  const b64 = (s) => Buffer.from(s).toString('base64');
+  const headers = (o) => Object.entries(o).map(([name, value]) => ({ name, value }));
+  const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS' };
+
+  async function guard({ requestId, request, resourceType }) {
+    const u = new URL(request.url);
+    const pass = () => send('Fetch.continueRequest', { requestId });
+    const abort = () => send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
+    const give = (responseCode, h, body = '') => send('Fetch.fulfillRequest', { requestId, responseCode, responseHeaders: headers(h), body: b64(body) });
+    const go = (location) => give(302, { location });
+
+    if (u.host === 'api.novaposhta.ua') {
+      if (request.method === 'OPTIONS') return give(204, CORS);
+      const body = request.postData ?? (await send('Network.getRequestPostData', { requestId }).catch(() => ({}))).postData;
+      const answer = novaPoshta(JSON.parse(body || '{}'));
+      if (!answer) violation('немає готової відповіді Нової Пошти: ' + body);
+      return give(200, { ...CORS, 'content-type': 'application/json' }, JSON.stringify(answer ?? { success: false, errors: ['stand'] }));
+    }
+    if (resourceType === 'Document' && request.method === 'GET') {
+      // «Оплатити ще раз» складає адресу рахунку саме, минаючи pageUrl
+      if (u.host === 'pay.monobank.ua') return go(bank.pageOf(u.pathname.slice(1)));
+      if (u.host === 'reyter.men') return go(site + u.pathname + u.search);
+    }
+    if (isCounter(u.hostname)) return abort();
+    if (request.method === 'GET' && ['Image', 'Font', 'Stylesheet'].includes(resourceType)) return pass();
+    if (request.method !== 'GET' || isProd(u.hostname)) violation(`браузер пішов назовні: ${request.method} ${u.host}${u.pathname}`);
+    else page.blocked.push(`${request.method} ${u.host}${u.pathname}`);
+    return abort();
+  }
+
+  listeners.set(sessionId, (method, p) => {
+    if (method === 'Fetch.requestPaused') void guard(p).catch((e) => closed || page.errors.push('сторож: ' + e.message));
+    if (method === 'Runtime.exceptionThrown') page.errors.push(p.exceptionDetails.exception?.description?.slice(0, 400) || p.exceptionDetails.text);
+    if (method === 'Runtime.consoleAPICalled' && p.type === 'error') {
+      page.errors.push(p.args.map((a) => a.value ?? a.description ?? '').join(' ').slice(0, 400));
+    }
+    if (method === 'Page.javascriptDialogOpening') void send('Page.handleJavaScriptDialog', { accept: true });
+  });
+
+  await send('Page.enable');
+  await send('Runtime.enable');
+  await send('Network.enable');
+  // усе своє — http, усе чуже — https: локальні запити сторож не гальмує
+  await send('Fetch.enable', { patterns: [{ urlPattern: 'https://*' }] });
+  // значок розробника Next висить у кутку й лізе на знімки
+  await send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `{const s=new CSSStyleSheet();s.replaceSync('nextjs-portal{display:none!important}');document.adoptedStyleSheets=[s]}\n${onLoad}`
+  });
+
+  /* ---------- Дії ---------- */
+  const evaluate = async (expression) => {
+    const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+    return r.result.value;
+  };
+
+  /* Спільні для всіх дій функції на боці сторінки. */
+  const LIB = `
+    const norm = (s) => String(s ?? '').replace(/\\s+/g, ' ').trim().toLowerCase();
+    const seen = (e) => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return r.width > 0 && r.height > 0 && c.visibility !== 'hidden'; };
+    const own = () => location.origin === ${JSON.stringify(site)};
+    const alive = (e) => !own() || Object.keys(e).some((k) => k.startsWith('__reactFiber'));
+    const CLICKS = 'button, a, label, summary, select, [role=button], [role=option], [role=tab], input[type=submit]';
+    const byText = (text, within) => {
+      const want = norm(text), all = [...(within ? document.querySelector(within) ?? document.createElement('i') : document).querySelectorAll(CLICKS)].filter(seen);
+      const label = (e) => norm(e.innerText || e.value || e.getAttribute('aria-label'));
+      return all.find((e) => label(e) === want) || all.filter((e) => label(e).includes(want)).sort((a, b) => label(a).length - label(b).length)[0];
+    };
+    const field = (key) => {
+      try { const e = document.querySelector(key); if (e) return e; } catch {}
+      const want = norm(key);
+      const l = [...document.querySelectorAll('label')].filter(seen).find((x) => norm(x.innerText).startsWith(want));
+      return l ? l.control || l.querySelector('input, textarea, select') : [...document.querySelectorAll('input, textarea')].find((x) => seen(x) && norm(x.placeholder).startsWith(want));
+    };`;
+  const inPage = (body) => evaluate(`(() => {${LIB}\n${body}})()`);
+
+  const screenNow = () => evaluate('location.href + "\\n" + (document.body?.innerText || "").replace(/\\s+/g, " ").slice(0, 700)').catch(() => '');
+  const wait = async (what, fn, timeout = 15_000) => {
+    try {
+      return await until(what, fn, { timeout });
+    } catch (e) {
+      const file = await page.shot('збій').catch(() => '');
+      throw new Error(`${e.message}\n    на екрані: ${await screenNow()}\n    знімок: ${file}`);
+    }
+  };
+
+  async function clickAt(what, find) {
+    const at = await wait(what, () =>
+      inPage(`
+        const e = ${find};
+        if (!e || !seen(e) || !alive(e)) return null;
+        if (e.disabled) throw new Error('кнопка вимкнена');
+        e.scrollIntoView({ block: 'center', behavior: 'instant' });
+        const a = e.getBoundingClientRect(), x = a.left + a.width / 2, y = a.top + a.height / 2;
+        const top = document.elementFromPoint(x, y);
+        if (!top || !(e.contains(top) || top.closest('label')?.control === e)) {
+          throw new Error('накрито елементом ' + (top ? top.tagName + '.' + top.className : 'поза екраном'));
+        }
+        // їде анімація — чекаємо, поки стане на місце
+        const key = Math.round(x) + ':' + Math.round(y), was = e.__standAt; e.__standAt = key;
+        // миша рахує від видимого вікна, а воно на телефоні буває зсунуте
+        const v = visualViewport;
+        return was === key ? { x: (x - v.offsetLeft) * v.scale, y: (y - v.offsetTop) * v.scale } : null;`)
+    );
+    for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+      await send('Input.dispatchMouseEvent', { type, ...at, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: 1 });
+    }
+  }
+
+  Object.assign(page, {
+    size: async (name) => {
+      await send('Emulation.setDeviceMetricsOverride', SIZES[name]);
+      page.sizeName = name;
+    },
+    /** Відкрити шлях сайту (або повну адресу) й дочекатись, поки оживе. */
+    open: async (to) => {
+      const url = to.startsWith('http') ? to : site + to;
+      const r = await send('Page.navigate', { url });
+      if (r.errorText) throw new Error(`не відкрилось ${url}: ${r.errorText}`);
+      await page.ready();
+    },
+    ready: () => wait('сторінка завантажиться', () =>
+      inPage(`return document.readyState === 'complete' && [document.querySelector('main') || document.body.firstElementChild].every((e) => e && alive(e))`), 30_000),
+    /** Кнопка «назад» браузера. */
+    back: async () => {
+      const { currentIndex, entries } = await send('Page.getNavigationHistory');
+      if (!currentIndex) throw new Error('назад нікуди');
+      await send('Page.navigateToHistoryEntry', { entryId: entries[currentIndex - 1].id });
+      await sleep(300);
+    },
+    url: () => evaluate('location.href'),
+    waitUrl: (part, timeout) => wait(`адреса з «${part}»`, async () => (await page.url()).includes(part) && inPage(`return document.readyState === 'complete'`), timeout),
+    /** Натиснути видиму кнопку, посилання, підпис чи пункт списку. */
+    click: (text, { within } = {}) => clickAt(`натиснути «${text}»`, `byText(${JSON.stringify(text)}, ${JSON.stringify(within ?? null)})`),
+    clickOn: (selector) => clickAt(`натиснути ${selector}`, `[...document.querySelectorAll(${JSON.stringify(selector)})].find(seen)`),
+    /** Вписати в поле; key — селектор, початок підпису або підказки. */
+    fill: async (key, value) => {
+      await wait(`поле «${key}»`, () =>
+        inPage(`const e = field(${JSON.stringify(key)}); if (!e || !seen(e) || !alive(e) || e.disabled) return false;
+          e.scrollIntoView({ block: 'center', behavior: 'instant' }); e.focus(); e.select?.(); return document.activeElement === e;`));
+      if (String(value)) await send('Input.insertText', { text: String(value) });
+      else for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+      await wait(`поле «${key}» прийме значення`, () => inPage(`return (field(${JSON.stringify(key)})?.value ?? '') !== '' || ${JSON.stringify(!String(value))}`));
+    },
+    /** Поле з підказками: набрати й вибрати пункт. */
+    pick: async (key, query, option) => {
+      if (query) await page.fill(key, query);
+      else await clickAt(`поле «${key}»`, `field(${JSON.stringify(key)})`);
+      await clickAt(`пункт «${option}»`, `[...document.querySelectorAll('[role=option]')].find((e) => seen(e) && norm(e.innerText).includes(${JSON.stringify(norm(option))}))`);
+    },
+    select: (key, value) => wait(`вибір «${key}»`, () =>
+      inPage(`const e = field(${JSON.stringify(key)}); if (!e || !alive(e)) return false;
+        const o = [...e.options].find((x) => x.value === ${JSON.stringify(value)} || norm(x.text) === norm(${JSON.stringify(value)})); if (!o) return false;
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(e, o.value); e.dispatchEvent(new Event('change', { bubbles: true })); return true;`)),
+    /** Видимий текст сторінки або елемента, пробіли зведено до одного. */
+    text: async (selector = 'body') => (await evaluate(`document.querySelector(${JSON.stringify(selector)})?.innerText ?? ''`)).replace(/\s+/g, ' ').trim(),
+    has: async (text) => norm(await page.text()).includes(norm(text)),
+    waitText: (text, timeout) => wait(`текст «${text}»`, () => page.has(text), timeout),
+    waitGone: (text, timeout) => wait(`зникне «${text}»`, async () => !(await page.has(text)), timeout),
+    /** Сума в гривнях із елемента: «1 180 грн» → 1180. */
+    money: async (selector) => {
+      const m = /(\d[\d\s]*)\s*(грн|uah|₴)/i.exec(await page.text(selector));
+      if (!m) throw new Error(`у ${selector} немає суми: «${await page.text(selector)}»`);
+      return Number(m[1].replace(/\s/g, ''));
+    },
+    storage: (key) => evaluate(`JSON.parse(localStorage.getItem(${JSON.stringify(key)}))`),
+    eval: evaluate,
+    /** Знімок сторінки на всю висоту; повертає шлях. */
+    shot: async (name) => {
+      mkdirSync(shots, { recursive: true });
+      const file = join(shots, `${String(page.shots.length + 1).padStart(2, '0')}-${name}-${page.sizeName}.png`);
+      // приклеєна шапка інакше лягає посеред знімка
+      const y = await evaluate("(() => { const y = scrollY; scrollTo({ top: 0, behavior: 'instant' }); return y; })()");
+      await sleep(150);
+      const { cssContentSize: c } = await send('Page.getLayoutMetrics');
+      const { data } = await send('Page.captureScreenshot', {
+        captureBeyondViewport: true,
+        clip: { x: 0, y: 0, width: SIZES[page.sizeName].width, height: Math.min(6000, Math.max(c.height, SIZES[page.sizeName].height)), scale: 1 }
+      });
+      writeFileSync(file, Buffer.from(data, 'base64'));
+      page.shots.push(file);
+      await evaluate(`scrollTo({ top: ${y}, behavior: 'instant' })`);
+      return file;
+    },
+    /** Той самий екран на телефоні й на компʼютері. */
+    shotBoth: async (name) => {
+      const was = page.sizeName;
+      for (const one of Object.keys(SIZES)) {
+        await page.size(one);
+        await sleep(250);
+        await page.shot(name);
+      }
+      await page.size(was);
+      await sleep(150);
+    },
+    close: async () => {
+      closed = true;
+      listeners.delete(sessionId);
+      await raw('Target.disposeBrowserContext', { browserContextId }).catch(() => {});
+    }
+  });
+
+  await page.size(size);
+  return page;
+}
