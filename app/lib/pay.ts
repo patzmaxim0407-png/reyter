@@ -182,6 +182,9 @@ export async function payLink(
     /** Знижка, записана в замовленні. Воркер бере її замість
      *  власного підрахунку, якщо ключ адміністратора справжній. */
     discount?: number;
+    /** Сума товарів із замовлення. Не збігається з каталогом —
+     *  воркер знижці не вірить і рахує сам. */
+    subtotal?: number;
     shipping?: number;
     email: string;
     phone?: string;
@@ -202,6 +205,7 @@ export async function payLink(
     /* Лише справжнє число. Давнє замовлення без цього поля — не
        «знижка 0»: його воркер рахує сам, як і раніше. */
     discount: Number.isFinite(input.discount) ? input.discount : undefined,
+    subtotal: Number.isFinite(input.subtotal) ? input.subtotal : undefined,
     shipping: input.shipping || 0,
     to: input.email,
     phone: input.phone || '',

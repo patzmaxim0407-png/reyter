@@ -132,10 +132,10 @@ const bare = payAgainOrder({ num: 'R-1', items: [{ id: 'A' }, null] });
 ok('давнє замовлення без нових полів не ламається',
    bare.items.length === 1 && bare.items[0].qty === 1 && bare.promo === '' && bare.shipping === 0 && !bare.loyalty);
 
-await payLink('https://w.test', 'k', { orderNum: 'R-1', items: [], email: mail, discount: 155 });
-ok('адмінка шле знижку із замовлення', sent.discount === 155 && sent.type === 'pay-link');
+await payLink('https://w.test', 'k', { orderNum: 'R-1', items: [], email: mail, discount: 155, subtotal: 1940 });
+ok('адмінка шле знижку й суму товарів із замовлення', sent.discount === 155 && sent.subtotal === 1940 && sent.type === 'pay-link');
 await payLink('https://w.test', 'k', { orderNum: 'R-1', items: [], email: mail });
-ok('знижки в замовленні не записано — поля немає', !('discount' in sent));
+ok('знижки в замовленні не записано — поля немає', !('discount' in sent) && !('subtotal' in sent));
 for (const junk of [null, '', '155', NaN, {}]) {
   await payLink('https://w.test', 'k', { orderNum: 'R-1', items: [], email: mail, discount: junk as never });
   ok('не число (' + JSON.stringify(junk) + ') не стає знижкою 0', !('discount' in sent));
@@ -149,7 +149,7 @@ ok('кабінет і оформлення беруть payAgainOrder',
    /pay: payAgainOrder\(o\)/.test(read('OrdersTab.tsx')) && /setPending\(payAgainOrder\(/.test(read('CheckoutForm.tsx')));
 ok('кнопка передає токен покупця',
    /getIdToken\(\)/.test(read('PayAgain.tsx')) && /payAgainInput\(order, \{ lang, idToken/.test(read('PayAgain.tsx')));
-ok('адмінка передає знижку', /discount: o\.discount,/.test(read('admin/OrdersAdmin.tsx')));
+ok('адмінка передає знижку й суму товарів', /discount: o\.discount,\s*subtotal: o\.subtotal,/.test(read('admin/OrdersAdmin.tsx')));
 
 if (failed) {
   console.log(`\nрозбіжностей: ${failed}`);

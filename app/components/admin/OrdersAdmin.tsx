@@ -554,6 +554,7 @@ export default function OrdersAdmin() {
         /* Знижка вже записана в замовленні — рахунок має бути на ту
            саму суму, навіть якщо код відтоді закінчився. */
         discount: o.discount,
+        subtotal: o.subtotal,
         shipping: Number(o.shipping) || 0,
         email: to,
         phone: String((o.customer as Record<string, unknown>)?.phone || ''),
