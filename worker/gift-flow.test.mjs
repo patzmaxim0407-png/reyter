@@ -1455,6 +1455,20 @@ test('реєстр завис: вебхук звичайної оплати ві
   await ledger('__fail', { n: 0 });
 });
 
+test('звичайне замовлення: старий рахунок, про який банк мовчить або який щойно оплатили', async () => {
+  const o = 'R-261224-774';
+  const a = await order(o, [T(700)]);
+  bank.down['/invoice/status'] = true;
+  const mute = await order(o, [T(700)], '', { previousInvoiceId: a.invoiceId });
+  bank.down = {};
+  assert.equal(mute.ok, false);
+  assert.match(mute.error, /Банк не відповів/);
+  // оплатили між «який стан» і «видалити»
+  bank.onRemove = (x) => { x.status = 'success'; x.hidden = true; };
+  assert.equal((await order(o, [T(700)], '', { previousInvoiceId: a.invoiceId })).paidAlready, true);
+  assert.equal([...bank.inv.values()].filter((x) => x.reference === o).length, 1, 'другого рахунку не було');
+});
+
 test('без коду, а поки робили рахунок, за номером уже списали', async () => {
   const c = await born();
   const o = num('R');

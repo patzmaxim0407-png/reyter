@@ -3953,13 +3953,6 @@ export default {
          Старий уже оплачено або не вдалось погасити — нового не буде:
          інакше з людини візьмуть двічі. */
       for (const previous of new Set([own.invoice, ...older].filter(Boolean))) {
-        if (!wantsGift && !isBuy && !book) {
-          const old = await invoiceState(env, previous);
-          if (PAYING.includes(old)) return refuse(alreadyPaying(previous, old));
-          // не оплачений — глушимо, щоб лишилось рівно одне посилання
-          await monoCall(env, '/invoice/remove', { method: 'POST', body: JSON.stringify({ invoiceId: previous }) });
-          continue;
-        }
         const state = await killInvoice(env, previous);
         if (PAYING.includes(state)) return refuse(alreadyPaying(previous, state));
         if (state) return refuse({ reason: 'off', error: BANK_SILENT });
