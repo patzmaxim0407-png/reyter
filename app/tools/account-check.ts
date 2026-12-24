@@ -14,7 +14,7 @@
 
 import { loadCatalog, loadStock } from '../lib/firestore.ts';
 import { isSet, setParts, availability, ALL_SIZES, type Catalogue } from '../lib/catalog.ts';
-import { orderMoved, orderSums, orderTotals, repeatOrder, statusInfo, trackerHint, trackerSteps, ORDER_STATUSES } from '../lib/account.ts';
+import { cardLabel, orderMoved, orderSums, orderTotals, repeatOrder, statusInfo, trackerHint, trackerSteps, ORDER_STATUSES } from '../lib/account.ts';
 import { phoneTail, trackData, trackKey } from '../lib/track.ts';
 import { t } from '../lib/i18n.ts';
 import type { OrderItem } from '../lib/types.ts';
@@ -76,6 +76,23 @@ ok('відправлене, виконане й скасоване показу�
    ['shipped', 'done', 'cancelled'].every((status) => !orderMoved({ num: 'R-1', status }, GONE)));
 const both = orderTotals([{ due: 820, moved: true }, { due: 820, moved: false }, { due: 100 }]);
 ok('у шапку старе не входить', both.orders === 2 && both.spent === 920, JSON.stringify(both));
+
+/* ---------- Скільки карткою ---------- */
+
+const label = (name: string, o: Parameters<typeof cardLabel>[0], want: string) => {
+  const is = cardLabel(o);
+  ok('карткою: ' + name, is === want, is || '—');
+};
+label('сплачено', { due: 714, fate: 'paid' }, 'acc.paidCard');
+label('сплачено, вже відправлено', { due: 714, fate: 'paid', status: 'shipped' }, 'acc.paidCard');
+label('точно не сплачено', { due: 714, fate: 'owed' }, 'giftpay.due');
+label('ще не знаємо', { due: 714 }, 'acc.byCard');
+label('повернуто', { due: 714, fate: 'back' }, '');
+label('скасовано', { due: 714, fate: 'owed', status: 'cancelled' }, '');
+label('під іншим номером', { due: 714, fate: 'owed', moved: true }, '');
+label('усе закрив сертифікат', { due: 0, fate: 'owed' }, '');
+ok('електронний, гроші прийшли: не «після оплати»', trackerHint('new', t, true, true) === t('giftpay.stNewPaid') && trackerHint('new', t, true) === t('giftpay.stNew'));
+ok('готуємо чи надіслали — оплата підказки не міняє', ['confirmed', 'done'].every((s) => trackerHint(s, t, true, true) === trackerHint(s, t, true)) && trackerHint('new', t, false, true) === trackerHint('new', t));
 
 /* ---------- Крокомір ---------- */
 

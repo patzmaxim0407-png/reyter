@@ -8,7 +8,7 @@
    node --experimental-strip-types --no-warnings --import ./tools/ts-resolve-register.mjs tools/gift-check.ts
    ============================================================ */
 
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import * as G from '../lib/gift.ts';
 import { giftCheck, giftCreate, giftList, giftSet } from '../lib/gift-api.ts';
 import { LANGS, t as ui } from '../lib/i18n.ts';
@@ -159,7 +159,14 @@ same('позиції друкованого', toOther.items, [
 ok('друкований із доставкою: 1000 + 100 + 80', toOther.total === 1180 && toOther.subtotal === 1100);
 ok('платить при отриманні — доставки в сумі немає', toSelf.total === 1100 && toSelf.shipping === 0);
 ok('електронному доставку не рахуємо, хоч би що передали', online.total === 1050 && online.shipping === 0);
-same('англійські назви', G.giftItems(550, 'online', 'en').map((i) => i.name), ['Gift card', 'Digital card processing']);
+same('англійські назви', G.giftItems(550, 'online', 'en').map((i) => i.name), ['Gift card', 'Preparing the digital gift card']);
+
+/* Збір у рахунку банку пише воркер — тими самими словами, що й сайт. */
+const billSrc = readFileSync(new URL('../../worker/worker.js', import.meta.url), 'utf8').split('function giftBill(')[1] ?? '';
+const feeName = (kind: 'print' | 'online', lang: 'uk' | 'en') => G.giftItems(550, kind, lang)[1].name;
+same('збір у рахунку банку названо так само, як на сайті',
+  [...billSrc.matchAll(/\(en \? '([^']+)' : '([^']+)'\)/g)].slice(0, 2).map((m) => [m[1], m[2]]),
+  (['print', 'online'] as const).map((k) => [feeName(k, 'en'), feeName(k, 'uk')]));
 
 const otherFee = purchase({ fee: 120 });
 ok('послуга з воркера — і в позиції, і в сумі',

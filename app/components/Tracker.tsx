@@ -8,15 +8,18 @@ import { useLang } from './LangProvider';
 
 export default function Tracker({
   status,
-  online
+  online,
+  paid
 }: {
   status?: string | null;
   /** Електронний сертифікат: без пакування й посилки. */
   online?: boolean;
+  /** Гроші точно прийшли. */
+  paid?: boolean;
 }) {
   const { t } = useLang();
   const steps = trackerSteps(status, t, online);
-  const hint = trackerHint(status, t, online);
+  const hint = trackerHint(status, t, online, paid);
 
   if (!steps.length) return <div className="tracker tracker--cancelled">{hint}</div>;
 
