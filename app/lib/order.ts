@@ -49,6 +49,9 @@ export interface Order {
   total: number;
   customer: Customer;
   message?: string;
+  /** Що менеджер мусить знати про це замовлення: лягає в поле
+   *  «Нотатка менеджера», у текст, лист і Telegram. */
+  note?: string;
   /** Скільки коштує доставка, коли її платить отримувач. Лише для
    *  тексту замовлення — у суму це не входить. */
   shippingNote?: string;
@@ -171,6 +174,7 @@ export function buildMessage(order: Order, t: (k: string) => string): string {
   if (order.shipping) lines.push('Доставка: ' + fmt(order.shipping) + ' грн');
   else if (order.shippingNote) lines.push('Доставка: ' + order.shippingNote);
   lines.push('Разом: ' + fmt(order.total) + ' грн');
+  if (order.note) lines.push('⚠️ ' + order.note);
   lines.push('');
   lines.push('👤 ' + order.customer.name);
   lines.push('📞 ' + order.customer.phone);
@@ -249,8 +253,37 @@ export function buildOrder(input: {
   return order;
 }
 
+/** Те саме замовлення без знижки — для повторного запису, коли
+ *  база відхилила перший.
+ *
+ *  Правила відхиляють замовлення саме через знижку: поки форма
+ *  була відкрита, код вичерпався чи подешевшав, рівень понизили.
+ *  Доставка тут ні до чого, і повтор без неї не рятував жодного —
+ *  людина платила в банку, а в адмінці було порожньо.
+ *
+ *  Рахунок уже виставлено зі знижкою, тож сума в картці з ним не
+ *  зійдеться. Про це каже нотатка, і читає її також покупець — у
+ *  листі. billed = 0 — рахунку немає, і числа не вигадуємо; «уже з
+ *  нею» — лише коли воркер порахував ту саму суму, що й екран. */
+export function withoutDiscount(order: Order, billed: number, t: (k: string) => string): Order {
+  const out: Order = {
+    ...order,
+    discount: 0,
+    promoOff: 0,
+    loyaltyOff: 0,
+    loyaltyLevel: 0,
+    promoCode: '',
+    total: order.subtotal + order.shipping,
+    note:
+      `Знижка −${fmt(order.discount)} грн не записалась у замовлення.` +
+      (billed > 0 ? ` Рахунок у банку — ${fmt(billed)} грн${billed === order.total ? ', уже з нею' : ''}.` : '')
+  };
+  out.message = buildMessage(out, t);
+  return out;
+}
+
 /** Те саме замовлення без доставки в сумі — для повторного запису,
- *  коли база відхилила перший.
+ *  коли база відхилила перший, а знижки в ньому не було.
  *
  *  Суму перераховуємо разом із полем: правила вимагають, щоб вона
  *  дорівнювала «товари − знижка» (або те саме плюс доставка), і

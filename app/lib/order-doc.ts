@@ -23,6 +23,8 @@ export interface NewOrder {
   total: number;
   customer: { email?: string; phone?: string; [k: string]: unknown };
   message?: string;
+  /** Нотатка менеджера: її показує картка в адмінці. */
+  note?: string;
   /** Номер рахунку Monobank, якщо оплату вже почали. */
   payInvoiceId?: string;
 }
@@ -78,6 +80,7 @@ export function orderDoc(order: NewOrder, who: OrderDocWho = {}): Record<string,
     total: order.total,
     customer: order.customer,
     message: order.message ?? '',
+    note: order.note || undefined,
     status: 'new',
     uid: who.uid || null,
     email: order.customer.email || who.userEmail || '',
@@ -111,15 +114,32 @@ export function withoutSplit(doc: Record<string, unknown>): Record<string, unkno
  *  до появи цих полів, — гірше не стане.
  *
  *  Повторюємо лише на відмову в правах: після обриву звʼязку запис
- *  міг і дійти, і другий дав би два замовлення замість одного. */
-export async function writeOrderDoc<R>(
-  add: (doc: Record<string, unknown>) => Promise<R>,
+ *  міг і дійти, і другий дав би два замовлення замість одного.
+ *
+ *  Повертає id документа — або номер замовлення, коли id уже не
+ *  дізнатись. */
+export async function writeOrderDoc(
+  add: (doc: Record<string, unknown>) => Promise<string>,
   doc: Record<string, unknown>
-): Promise<R> {
+): Promise<string> {
+  const code = (e: unknown) => (e as { code?: string } | null)?.code;
+
+  /* «Уже існує» — відлуння власного запису. Документ ліг у базу, а
+     відповідь загубилась через обрив, і SDK надіслав його вдруге.
+     Id випадковий, тож чужого документа там бути не може: це успіх.
+     Прийняти це за невдачу означало б записати друге замовлення з
+     тим самим номером. */
+  const send = (x: Record<string, unknown>) =>
+    add(x).catch((e) => {
+      if (code(e) !== 'already-exists') throw e;
+      console.warn('Замовлення ' + String(x.num) + ' уже в базі: відповідь на перший запис загубилась.');
+      return String(x.num);
+    });
+
   try {
-    return await add(doc);
+    return await send(doc);
   } catch (e) {
-    if ((e as { code?: string } | null)?.code !== 'permission-denied') throw e;
-    return add(withoutSplit(doc));
+    if (code(e) !== 'permission-denied') throw e;
+    return send(withoutSplit(doc));
   }
 }

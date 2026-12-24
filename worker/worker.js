@@ -147,6 +147,9 @@ function letterHTML(d) {
           '<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">' +
             sums +
           '</table>' +
+          (d.note
+            ? '<p style="margin:12px 0 0;font-size:14px;line-height:1.6;color:#6e6a5e">' + esc(clip(d.note, 200)) + '</p>'
+            : '') +
         '</td></tr>' +
 
         (d.delivery || d.confirm
@@ -450,6 +453,8 @@ function orderText(d) {
   }
   if (d.shipping) L.push('Доставка: ' + clip(d.shipping, 30));
   L.push('💰 Разом: ' + clip(d.total, 40));
+  // сума не збігається з рахунком — менеджер має це побачити тут-таки
+  if (d.note) L.push('⚠️ ' + clip(d.note, 200));
 
   if (d.comment) L.push('', '💬 ' + clip(d.comment, 500));
 

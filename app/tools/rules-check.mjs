@@ -19,7 +19,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildOrder, withoutShipping } from '../lib/order.ts';
+import { buildOrder, withoutDiscount, withoutShipping } from '../lib/order.ts';
 import { orderDoc, withoutSplit, writeOrderDoc } from '../lib/order-doc.ts';
 import { t } from '../lib/i18n.ts';
 
@@ -143,7 +143,7 @@ function make({ promo = 0, code = '', loyalty = 0, level = 0, shipping = 0 }) {
 }
 
 const member = tokenFor('u1', mail);
-const add = (token) => (doc) => send('POST', 'orders', { ...doc, created: new Date() }, token);
+const add = (token) => (doc) => send('POST', 'orders', { ...doc, created: new Date() }, token).then(() => 'id');
 const passes = (job) => job.then(() => true, (e) => {
   if (e.code === 'permission-denied') return false;
   throw e;
@@ -177,6 +177,15 @@ for (const [name, [order, guest]] of Object.entries(cases))
 const paid = make({ loyalty: 80, level: 3, shipping: 90 });
 await check('повтор без доставки: суму перераховано', true, add(member)(docOf(withoutShipping(paid, '≈90 грн', t))));
 
+/* Знижку відхилено — рятує лише повтор без неї, доставка ні до чого */
+const greedy = make({ loyalty: 300, level: 3, shipping: 90 });
+const used = make({ promo: 100, code: 'SOON', shipping: 90 });
+for (const [name, order] of [['завелика знижка рівня', greedy], ['код, якого база не визнає', used]]) {
+  await check(name, false, writeOrderDoc(add(member), docOf(order)));
+  await check(name + ', повтор без доставки', false, writeOrderDoc(add(member), docOf(withoutShipping(order, '', t))));
+  await check(name + ', повтор без знижки', true, writeOrderDoc(add(member), docOf(withoutDiscount(order, 790, t))));
+}
+
 console.log('\nЯК БУЛО — ці відмови й губили замовлення');
 await check('рівень −80, трьох полів немає', false, add(member)(withoutSplit(docOf(cases['рівень −80 без коду'][0]))));
 await check('код і рівень, трьох полів немає', false, add(member)(withoutSplit(docOf(cases['код −100 і рівень −80 разом'][0]))));
@@ -200,6 +209,7 @@ console.log('\nСТАРІ ПРАВИЛА (трьох полів не знают�
 const [plain] = cases['код −100 без рівня'];
 await check('код −100, один запис', false, add(member)(docOf(plain)));
 await check('код −100, із повтором', true, writeOrderDoc(add(member), docOf(plain)));
+await check('повтор без знижки, із нотаткою', true, writeOrderDoc(add(member), docOf(withoutDiscount(greedy, 790, t))));
 await check('гість без знижки, із повтором', true, writeOrderDoc(add(''), docOf(cases['гість без знижки'][0], true)));
 
 console.log(failed ? `\nрозбіжностей: ${failed}` : '\nусе гаразд');

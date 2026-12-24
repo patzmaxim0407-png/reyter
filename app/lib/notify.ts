@@ -38,7 +38,7 @@ export interface NotifyResult {
   telegram: { ok: boolean; sent: number; total: number; error: string };
 }
 
-function workerBody(order: Order, lang: Lang, t: (k: string) => string) {
+export function workerBody(order: Order, lang: Lang, t: (k: string) => string) {
   const c = order.customer;
   return {
     type: 'order',
@@ -75,6 +75,7 @@ function workerBody(order: Order, lang: Lang, t: (k: string) => string) {
     promoCode: order.promoCode || '',
     delivery: addressLine(c),
     comment: c.comment || '',
+    note: order.note || '',
     confirm: confirmLine(c, t),
     source: 'Сайт',
     lang: lang
