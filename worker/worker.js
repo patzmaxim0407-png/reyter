@@ -1393,26 +1393,46 @@ const SEEN_BUYS = new Map();
 const PER_ORDER = 5;
 /** І скільки на весь магазин за хвилину. */
 const PER_MINUTE = 60;
+/** З них одній адресі: одна людина не має зачинити касу всім. */
+const PER_PLACE = 40;
 
-function tooOften(ref, seen = SEEN) {
+/** Лічимо ВИСТАВЛЕНІ рахунки, а не запити: порожній кошик чи збій
+ *  банку нічого не коштують, і карати за них чеканням нема за що.
+ *  Але місце займаємо до роботи, інакше два запити водночас пройшли б
+ *  межу обидва. Рахунок є — bill(), не вийшло — free(); забуте місце
+ *  за хвилину звільняється само. */
+function tooOften(ref, from, seen = SEEN) {
   const now = Date.now();
   // прибираємо старе, щоб мапа не росла нескінченно
-  for (const [k, times] of seen) {
-    const live = times.filter((t) => now - t < 600_000);
+  for (const [k, list] of seen) {
+    const live = list.filter((x) => now - x.at < (x.billed ? 600_000 : 60_000));
     if (live.length) seen.set(k, live);
     else seen.delete(k);
   }
 
-  const all = [...seen.values()].flat().filter((t) => now - t < 60_000);
-  if (all.length >= PER_MINUTE) return 'Забагато запитів на оплату. Спробуйте за хвилину.';
+  const all = [...seen.values()].flat().filter((x) => now - x.at < 60_000);
+  if (all.length >= PER_MINUTE || all.filter((x) => x.from === from).length >= PER_PLACE) {
+    return { error: 'Забагато запитів на оплату. Спробуйте за хвилину.' };
+  }
 
   const key = String(ref || 'без-номера');
-  const mine = (seen.get(key) || []).filter((t) => now - t < 600_000);
+  const mine = seen.get(key) || [];
   if (mine.length >= PER_ORDER) {
-    return 'Для цього замовлення вже виставляли кілька рахунків. Зачекайте десять хвилин або напишіть нам.';
+    return {
+      error: mine.filter((x) => x.billed).length > 1
+        ? 'Для цього замовлення вже виставляли кілька рахунків. Зачекайте десять хвилин або напишіть нам.'
+        : 'Попередні запити на оплату ще виконуються. Спробуйте за хвилину.'
+    };
   }
-  seen.set(key, [...mine, now]);
-  return '';
+  const slot = { at: now, from, billed: false };
+  seen.set(key, [...mine, slot]);
+  return {
+    error: '',
+    bill: () => { slot.billed = true; },
+    free: () => {
+      if (!slot.billed) seen.set(key, (seen.get(key) || []).filter((x) => x !== slot));
+    }
+  };
 }
 
 /* ============================================================
@@ -2159,6 +2179,9 @@ const BANK_SILENT = 'Банк не відповів, що з попередні�
 const PAYING = ['success', 'hold', 'processing'];
 /** Бронь без рахунку, старша за це, — покинута. */
 const ORPHAN_MS = 2 * 60_000;
+/** Скільки разів поспіль питати реєстр, звільняючи чужі броні: за раз
+ *  він називає двадцять, а довше людина біля кнопки не чекатиме. */
+const FREE_ROUNDS = 10;
 const SPEND_RE = /^R-\d{6}-\d{5}$/;
 /** Номер замовлення, з яким приходить браузер. */
 const NUM_RE = /^[A-Za-z0-9-]{1,40}$/;
@@ -2172,6 +2195,9 @@ function isGiftNum(num) {
 function mayGift(num) {
   return isGiftNum(num) || SPEND_RE.test(num);
 }
+
+/** 067… і +38067… — та сама людина. */
+const phone9 = (v) => String(v == null ? '' : v).replace(/\D/g, '').slice(-9);
 
 function giftAdmin(env, d) {
   return !!env.ADMIN_KEY && d.key === env.ADMIN_KEY;
@@ -2290,11 +2316,14 @@ async function giftCredit(env, ctx, w, { ledger, ...look } = {}) {
   return { bank, gift };
 }
 
-/** Стан рахунку або '?', коли банк не сказав. */
-async function invoiceState(env, id) {
+/** Стан рахунку або '?', коли банк не сказав. num — для кого питаємо:
+ *  рахунок за чужу купівлю сертифіката — 'foreign'. */
+async function invoiceState(env, id, num) {
   const r = await monoCall(env, '/invoice/status?invoiceId=' + encodeURIComponent(id), { method: 'GET' });
   // такого рахунку банк уже не знає — отже, і заплатити за ним не можна
   if (r.status === 400 || r.status === 404) return 'expired';
+  const ref = String((r.data && r.data.reference) || '');
+  if (r.ok && num != null && ref !== num && isGiftNum(ref)) return 'foreign';
   // гроші за ним уже віддали всі, і вдруге його не оплатити
   const pay = payOf(r.data);
   if (r.ok && pay.paid > 0 && pay.back >= pay.paid) return 'expired';
@@ -2303,9 +2332,13 @@ async function invoiceState(env, id) {
 
 /** Погасити рахунок. '' — мертвий, інакше стан, у якому гроші вже в
  *  дорозі, або '?' — банк не сказав. Видалення може не вдатись саме
- *  тому, що між двома запитами людина заплатила, — тоді перепитуємо. */
-async function killInvoice(env, id) {
-  let state = await invoiceState(env, id);
+ *  тому, що між двома запитами людина заплатила, — тоді перепитуємо.
+ *
+ *  num — коли рахунок назвав браузер. Номер купівлі G-… вгадується, а
+ *  за ним воркер віддає її сторінку оплати, тож чужого такого рахунку
+ *  не чіпаємо: інакше його гасили б просто під час оплати. */
+async function killInvoice(env, id, num) {
+  let state = await invoiceState(env, id, num);
   if (state !== 'created' && state !== 'failure') return PAYING.includes(state) || state === '?' ? state : '';
   const gone = await monoCall(env, '/invoice/remove', { method: 'POST', body: JSON.stringify({ invoiceId: id }) });
   if (gone.ok) return '';
@@ -2333,7 +2366,7 @@ async function openInvoice(env, ctx, bill, rev, strict) {
   }, { tries: 2 });
   if (mark.ok || (mark.down && !strict)) return made;
   await killInvoice(env, made.invoiceId);
-  return { ok: false, stale: !mark.down, error: mark.down ? GIFT_OFF : TRY_AGAIN };
+  return { ok: false, billed: true, stale: !mark.down, error: mark.down ? GIFT_OFF : TRY_AGAIN };
 }
 
 /* ---------- Купівля ---------- */
@@ -2354,13 +2387,19 @@ function giftBill(cert, lang) {
 }
 
 async function giftBuyNow(env, ctx, request, d) {
-  const fail = (reason, error, more) => ({ ok: false, reason, error, ...more });
+  const fail = (reason, error) => ({ ok: false, reason, error });
   if (!env.MONO_TOKEN) return fail('bank', 'Оплата зараз недоступна. Напишіть нам');
-  if (tooMany('create', request)) return fail('often', 'Забагато спроб. Зачекайте хвилину.');
   const num = clip(d.orderNum, 40).trim();
   // межа — ДО реєстру: немає рахунку — не треба й рядка
-  const often = tooOften(num, SEEN_BUYS);
-  if (often) return fail('often', often);
+  const slot = tooOften(num, fromOf(request), SEEN_BUYS);
+  if (slot.error) return fail('often', slot.error);
+  const res = await giftBuyBill(env, ctx, request, d, num, slot);
+  slot.free();
+  return res;
+}
+
+async function giftBuyBill(env, ctx, request, d, num, slot) {
+  const fail = (reason, error) => ({ ok: false, reason, error });
 
   const who = (x) => (x && typeof x === 'object'
     ? { name: clip(x.name, 200), phone: clip(x.phone, 60), email: clip(x.email, 200) } : {});
@@ -2374,7 +2413,9 @@ async function giftBuyNow(env, ctx, request, d) {
   if (!row.ok) return fail(row.reason, row.error);
 
   /* Людина змінила форму після рахунку: старий гасимо, інакше живі
-     обидва. Право на це — знати і номер, і рахунок. */
+     обидва. Номер і рахунок чужої купівлі можна дізнатись, тож право на
+     це має той, чий телефон або пошта там записані: виправити людина
+     могла щось одне. */
   const old = d.replaces && typeof d.replaces === 'object' ? d.replaces : {};
   const prev = clip(old.orderNum, 40).trim();
   const dead = clip(old.invoiceId, 60).trim();
@@ -2385,7 +2426,11 @@ async function giftBuyNow(env, ctx, request, d) {
     };
     const was = await giftLedger(env, ctx, 'order', { orderNum: prev }, { tries: 2 });
     if (was.down) return stop({ reason: 'off', error: GIFT_OFF });
-    if (was.cert && was.invoice === dead && ['waiting', 'active'].includes(was.cert.state)) {
+    const him = was.cert ? was.cert.info.buyer : {};
+    const me = row.cert.info.buyer;
+    const hers = phone9(him.phone) === phone9(me.phone) ||
+      (!!me.email && String(him.email).toLowerCase() === me.email.toLowerCase());
+    if (was.cert && hers && was.invoice === dead && ['waiting', 'active'].includes(was.cert.state)) {
       const state = was.cert.state === 'active' ? 'success' : await killInvoice(env, dead);
       if (state === '?') return stop({ reason: 'bank', error: BANK_SILENT });
       if (state) {
@@ -2401,6 +2446,7 @@ async function giftBuyNow(env, ctx, request, d) {
   const made = await openInvoice(env, ctx, {
     ...bill, num, lang: d.lang, hook: new URL(request.url).origin + '/mono'
   }, row.rev, true);
+  if (made.ok || made.billed) slot.bill();
   if (!made.ok) {
     await giftLedger(env, ctx, 'drop', { orderNum: num, rev: row.rev });
     return fail(made.stale || made.error === GIFT_OFF ? 'off' : 'bank', made.error);
@@ -2434,8 +2480,8 @@ function giftWhy(r) {
  *  пробуємо ще раз. */
 async function giftHold(env, ctx, ask, dead, pays) {
   let r = {};
-  let looked = false;
-  for (let i = 0; i < 4; i++) {
+  const free = giftFreer(env, ctx, pays);
+  for (let i = 0; i < FREE_ROUNDS; i++) {
     r = await giftLedger(env, ctx, 'hold', { ...ask, dead, who: 'pay' }, { tries: 2 });
     if (r.reason === 'busy') {
       const state = await killInvoice(env, r.invoice);
@@ -2444,9 +2490,7 @@ async function giftHold(env, ctx, ask, dead, pays) {
       dead = r.invoice;
       continue;
     }
-    if (looked || !(r.others || []).length) break;
-    looked = true;
-    if (!(await giftFree(env, ctx, r.others, pays))) break;
+    if (!(await free(r.others))) break;
   }
   if (r.reason === 'empty' && (r.others || []).length) {
     r.error = 'Гроші цього сертифіката тримає інше замовлення, яке саме оплачують. Спробуйте за кілька хвилин';
@@ -2454,24 +2498,43 @@ async function giftHold(env, ctx, ask, dead, pays) {
   return r;
 }
 
-async function giftFree(env, ctx, others, pays) {
-  let freed = false;
-  for (const o of others) {
+/** Звільняти чужі броні, порція за порцією: true — щось звільнилось,
+ *  питайте реєстр ще раз. Спершу ті, за якими немає рахунку: про них
+ *  банк не питаємо, і їх може бути скільки завгодно. До живих рахунків
+ *  доходить, лише коли цього не досить, і тільки раз: кожен — це два
+ *  запити в банк, а їх у воркера на один виклик пʼятдесят. */
+function giftFreer(env, ctx, pays) {
+  let asked = false;
+  const settled = new Set();
+  const paid = async (o) => {
     const list = pays.get(o.orderNum) || [];
-    if (list.some((x) => x.paid > x.back)) {
-      // насправді оплачено, просто вебхук не дійшов
-      await giftSettle(env, ctx, o.orderNum, list, 'pay');
-      continue;
-    }
-    /* Без рахунку — замовлення, яке не дооформили. Та сама людина
-       почала спочатку — чекати нема кого; чужа, може, ще заповнює. */
-    if (o.invoice ? await killInvoice(env, o.invoice) : !o.same && o.age < ORPHAN_MS) continue;
+    if (!list.some((x) => x.paid > x.back)) return false;
+    // насправді оплачено, просто вебхук не дійшов
+    if (!settled.has(o.orderNum)) await giftSettle(env, ctx, o.orderNum, list, 'pay');
+    settled.add(o.orderNum);
+    return true;
+  };
+  const release = async (o) => {
     const r = await giftLedger(env, ctx, 'release', {
       orderNum: o.orderNum, dead: o.invoice, rev: o.rev, who: 'pay'
     }, { tries: 2 });
-    if (r.ok && r.changed) freed = true;
-  }
-  return freed;
+    return !!(r.ok && r.changed);
+  };
+  return async (others = []) => {
+    /* Без рахунку — замовлення, яке не дооформили. Та сама людина
+       почала спочатку — чекати нема кого; чужа, може, ще заповнює. */
+    const idle = others.filter((o) => !o.invoice && (o.same || o.age >= ORPHAN_MS));
+    const gone = await Promise.all(idle.map(async (o) => !(await paid(o)) && release(o)));
+    if (gone.includes(true)) return true;
+    if (asked) return false;
+    const billed = others.filter((o) => o.invoice).slice(0, 5);
+    asked = billed.length > 0;
+    let freed = false;
+    for (const o of billed) {
+      if (!(await paid(o)) && !(await killInvoice(env, o.invoice)) && (await release(o))) freed = true;
+    }
+    return freed;
+  };
 }
 
 /** Рахунки за номером, які щойно показала виписка, — у реєстр. */
@@ -2669,7 +2732,7 @@ function giftShow(book, buy, d) {
     /* Адресу мовою покупця знає лише сайт. Та цей запит публічний, а лист
        іде від магазину: слова беремо в того, хто назвав і пошту, і
        телефон покупця, а не вгадав номер. */
-    const hers = clip(d.to, 200).trim().toLowerCase() === i.buyer.email.toLowerCase() && digits(d.phone).slice(-9) === digits(i.buyer.phone).slice(-9);
+    const hers = clip(d.to, 200).trim().toLowerCase() === i.buyer.email.toLowerCase() && phone9(d.phone) === phone9(i.buyer.phone);
     const got = i.receiver && i.receiver.name + ', ' + i.receiver.phone;
     return {
       warn: c.state === 'waiting' ? '' : c.state === 'active' ? 'ℹ️ Уже оплачено' : bad,
@@ -2693,12 +2756,12 @@ function giftShow(book, buy, d) {
 
   const s = book.spend;
   const off = s ? s.amount - s.returned : 0;
-  const tail = digits(d.phone).slice(-4);
+  const tail = phone9(d.phone);
   /* Номер чужого замовлення можна вгадати. Тому сходитись має все:
      скільки списано, скільки доплатити, разом і телефон, з яким
-     просили списання. */
+     просили списання. Без телефону — теж ні: сайт шле його завжди. */
   const fits = !!s && s.state !== 'back' && Number(digits(d.gift.off)) === off && Number(digits(d.gift.due)) === s.due &&
-    Number(digits(d.total)) === off + s.due && (!s.tail || !tail || s.tail === tail);
+    Number(digits(d.total)) === off + s.due && !!tail && (!s.tail || s.tail === tail);
   if (!fits) return { d: { ...d, gift: null }, warn: bad, mail: true };
   return {
     d: {
@@ -2795,9 +2858,13 @@ async function giftSetNow(env, ctx, d) {
 /** Списати руками. Решту грошей можуть тримати покинуті замовлення —
  *  звільняємо їх так само, як на сайті. */
 async function giftApply(env, ctx, ask) {
-  const r = await giftLedger(env, ctx, 'apply', ask);
-  if (r.reason !== 'less' || !r.others.length || !(await giftFree(env, ctx, r.others, new Map()))) return r;
-  return giftLedger(env, ctx, 'apply', ask);
+  const free = giftFreer(env, ctx, new Map());
+  let r;
+  for (let i = 0; i < FREE_ROUNDS; i++) {
+    r = await giftLedger(env, ctx, 'apply', ask);
+    if (r.reason !== 'less' || !(await free(r.others))) break;
+  }
+  return r;
 }
 
 const giftNoApply = (r) => ({
@@ -3502,10 +3569,12 @@ export default {
     }
 
     if (type === 'gift-check') {
-      if (tooMany('check', request)) {
+      const r = await giftLedger(env, ctx, 'look', { code: clip(d.code, 60) }, { tries: 2 });
+      /* Лічимо й спиняємо лише промахи: за адресою мобільного оператора
+         сидять сотні людей, і справжній код має відповідати завжди. */
+      if (['shape', 'missing'].includes(r.reason) && tooMany('check', request)) {
         return reply({ ok: false, error: 'Забагато спроб. Зачекайте хвилину.' }, 429, cors);
       }
-      const r = await giftLedger(env, ctx, 'look', { code: clip(d.code, 60) }, { tries: 2 });
       if (r.down) return reply({ ok: false, error: GIFT_OFF }, 200, cors);
       return reply(r.ok
         ? { ok: true, valid: true, code: r.code, nominal: r.nominal, left: r.left + r.held }
@@ -3513,15 +3582,14 @@ export default {
     }
 
     /* Замовлення записане — списуємо відкладене. Знає номер і код —
-       той, хто оформлював; межа лічить лише промахи, як у pay-paid. */
+       той, хто оформлював. Лічимо й спиняємо лише промахи: без
+       правильного коду відповідь однакова, вгадувати тут нема чого. */
     if (type === 'gift-take') {
       const num = clip(d.orderNum, 40).trim();
-      if (tooMany('num', request)) {
+      const r = await giftLedger(env, ctx, 'take', { orderNum: num, code: clip(d.code, 60), from: fromOf(request) }, { tries: 2 });
+      if (r.reason === 'often' || (r.reason === 'missing' && tooMany('num', request))) {
         return reply({ ok: false, reason: 'off', left: 0, error: 'Забагато спроб. Зачекайте хвилину.' }, 429, cors);
       }
-      const r = await giftLedger(env, ctx, 'take', { orderNum: num, code: clip(d.code, 60), from: fromOf(request) }, { tries: 2 });
-      if (r.reason === 'often') return reply({ ok: false, reason: 'off', left: 0, error: r.error }, 429, cors);
-      if (r.reason !== 'missing') known('num', request);
       if (r.ok) return reply({ ok: true, gift: giftShare(r) }, 200, cors);
       return reply({
         ok: false, reason: r.down ? 'off' : r.reason, left: r.left || 0, error: r.down ? GIFT_OFF : r.error
@@ -3923,21 +3991,28 @@ export default {
       /* Просили сертифікат — кожна відмова про це каже. Інакше сайт
          не відрізнив би її від старого воркера, який про
          сертифікати не чув. */
-      const refuse = (body, status = 200) => reply({
-        ok: false,
-        ...(wantsGift && !body.paidAlready ? { giftError: true, reason: 'off', left: 0 } : {}),
-        ...body
-      }, status, cors);
+      let slot = { free() {} };
+      const refuse = (body, status = 200) => {
+        slot.free();
+        return reply({
+          ok: false,
+          ...(wantsGift && !body.paidAlready ? { giftError: true, reason: 'off', left: 0 } : {}),
+          ...body
+        }, status, cors);
+      };
       /* Сертифікат закрив усе. Списано — «оплачено»; лише відкладено —
          «covered»: сайт записує замовлення й кличе gift-take. */
-      const paidBy = (h, bill) => reply({
-        ok: true, ...(h.state === 'spent' ? { paid: true } : { covered: true }), amount: 0, invoiceId: '', pageUrl: '',
-        gift: { code: h.code, off: h.amount, left: h.left },
-        ...(bill ? {
-          goods: bill.goods, discount: bill.discount, promoOff: bill.promoOff, loyalty: bill.loyalty, shipping: bill.shipping
-        } : {}),
-        email: { ok: false, skipped: true, error: '' }
-      }, 200, cors);
+      const paidBy = (h, bill) => {
+        slot.free();
+        return reply({
+          ok: true, ...(h.state === 'spent' ? { paid: true } : { covered: true }), amount: 0, invoiceId: '', pageUrl: '',
+          gift: { code: h.code, off: h.amount, left: h.left },
+          ...(bill ? {
+            goods: bill.goods, discount: bill.discount, promoOff: bill.promoOff, loyalty: bill.loyalty, shipping: bill.shipping
+          } : {}),
+          email: { ok: false, skipped: true, error: '' }
+        }, 200, cors);
+      };
       const already = () => refuse({
         paidAlready: true, status: 'success', error: 'Замовлення №' + num + ' уже оплачене. Новий рахунок не виставлено.'
       });
@@ -3980,8 +4055,11 @@ export default {
           });
         }
         const same = await giftLedger(env, ctx, 'hold', { orderNum: num, code, want: 0 }, { tries: 2 });
-        if (same.ok) return paidBy(same);
-        return refuse(giftWhy(same));
+        if (!same.ok) return refuse(giftWhy(same));
+        /* Розклад суми — лише коли кошик той самий, за який списано:
+           повтор міг прийти вже з іншим. */
+        const bill = await priceOrder(d, clip(d.idToken, 4000)).catch(() => null);
+        return paidBy(same, bill && !bill.error && bill.goods - bill.discount === same.amount ? bill : null);
       }
 
       const paid = (pays.get(num) || []).find((x) => x.paid > x.back);
@@ -4001,7 +4079,7 @@ export default {
          має почути саме це. Замовлення могло бути закрите
          сертифікатом, і рахунок узяв би за нього вдруге. */
       if (careful && own.down) {
-        return refuse(wantsGift || isBuy
+        return refuse(wantsGift
           ? { reason: 'off', error: GIFT_OFF }
           : { giftError: true, reason: 'off', error: LATER });
       }
@@ -4022,7 +4100,7 @@ export default {
       /* Сертифікат закривав усе, рахунку не було, а людина передумала й
          платить карткою. Коду вона вже не шле, але телефон той самий. */
       const again = !!book && book.state === 'held' && !own.invoice && book.due === 0 && !!book.tail &&
-        clip(d.phone, 40).replace(/\D/g, '').slice(-4) === book.tail;
+        phone9(d.phone) === book.tail;
 
       /* За цим номером уже є сертифікат або його рахунок. Номер можна
          вгадати, тож розпоряджатись ними має право той, хто знає код
@@ -4061,8 +4139,12 @@ export default {
          відмовляти тому, за кого вже заплатили, немає сенсу, — але до
          того, як гасити старий: чужий запит не має лишати людину без
          жодного. З тієї ж причини тут і кошик. */
-      const often = tooOften(num);
-      if (often) return refuse({ error: often, ...(isBuy ? { reason: 'often' } : {}) }, 429);
+      slot = tooOften(num, fromOf(request));
+      if (slot.error) {
+        const { error } = slot;
+        slot = { free() {} };
+        return refuse({ error, ...(isBuy ? { reason: 'often' } : {}) }, 429);
+      }
 
       /* Рахунок для покупця. Ціни бере з каталогу сам воркер —
          від сайту приймається лише перелік товарів. */
@@ -4074,8 +4156,17 @@ export default {
          ADMIN_KEY сюди потрапляє будь-хто. */
       const fromAdmin = type === 'pay-link' && !!env.ADMIN_KEY && d.key === env.ADMIN_KEY;
       const agreed = fromAdmin && Number.isFinite(d.discount) && d.discount >= 0 ? Math.round(d.discount) : null;
-      const bill = isBuy ? giftBill(own.cert, d.lang) : await priceOrder(d, clip(d.idToken, 4000), agreed).catch(silent);
+      const bill = isBuy ? giftBill(own.cert, d.lang) : await priceOrder(d, clip(d.idToken, 4000), agreed).catch((e) => {
+        slot.free();
+        return silent(e);
+      });
       if (bill.error) return refuse({ error: bill.error }, 400);
+      /* Телефон покупця можна й знати. Тож відпускаємо відкладене під
+         схожу суму, а не під річ за гривню: оплачена гривня замкнула б
+         чуже замовлення. Рівність не вимагаємо — товар міг подешевшати. */
+      if (again && !own.same && !fromShop && bill.total * 2 < book.amount + book.due) {
+        return refuse({ reason: 'num', error: 'Кошик змінився. Оформіть нове замовлення.' });
+      }
       /* Чи код узагалі діє — до того, як гасити рахунок. Уже списаному
          за цим номером вільний залишок не потрібен. */
       if (wantsGift && (own.invoice || older.length) && !(own.same && book.state === 'spent')) {
@@ -4093,7 +4184,7 @@ export default {
          Старий уже оплачено або не вдалось погасити — нового не буде:
          інакше з людини візьмуть двічі. */
       for (const previous of new Set([own.invoice, ...older].filter(Boolean))) {
-        const state = await killInvoice(env, previous);
+        const state = await killInvoice(env, previous, num);
         if (PAYING.includes(state)) return refuse(alreadyPaying(previous, state));
         if (state) return refuse({ reason: 'off', error: BANK_SILENT });
       }
@@ -4104,7 +4195,7 @@ export default {
         }
         const now = await giftLedger(env, ctx, 'price', { orderNum: num, total: d.total, dead }, { tries: 2 });
         if (!now.ok) return refuse({ giftError: true, reason: 'off', error: now.down ? LATER : TRY_AGAIN });
-        if (now.changed) {
+        if (now.spend) {
           book = now.spend;
           own.rev = now.rev;
         }
@@ -4157,6 +4248,7 @@ export default {
         // власна адреса: беремо з самого запиту, щоб не тримати її ще й у налаштуваннях
         hook: new URL(request.url).origin + '/mono'
       }, rev, isBuy || !!hold);
+      if (made.ok || made.billed) slot.bill();
       if (!made.ok) {
         // рахунку немає — тримати гроші на сертифікаті немає за що
         if (hold && hold.state === 'held' && !made.stale) {

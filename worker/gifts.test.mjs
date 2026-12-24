@@ -619,7 +619,7 @@ check('сміття справжніх не витісняє', () => {
   }
   const v = t.run('sync', {});
   assert.deepEqual([Object.keys(v.certs).length, Object.keys(v.spends).length], [500, 500]);
-  assert.deepEqual(v.spends['R-1'], { code, off: 100, returned: 0, due: 0, state: 'spent', tail: '2233' });
+  assert.deepEqual(v.spends['R-1'], { code, off: 100, returned: 0, due: 0, state: 'spent', tail: '971112233' });
   assert.ok(v.spends['R-9599'], 'відпущені приходять теж');
   assert.deepEqual(v.certs[num], {
     code, nominal: 1000, left: 900, state: 'active', kind: 'print', toName: 'Олена', note: '', who: 'other', via: '', at: '',

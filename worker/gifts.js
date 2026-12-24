@@ -234,8 +234,12 @@ export class GiftLedger {
     const d = await request.json().catch(() => null);
     if (!d || !OPS.has(d.op)) return Response.json({ ok: false, error: 'Невідома операція' }, { status: 400 });
     try {
-      if (d.from && this.guessing(d.from)) return Response.json(no('often', 'Забагато спроб. Зачекайте хвилину.'));
+      const often = no('often', 'Забагато спроб. Зачекайте хвилину.');
+      const guess = !!d.from && this.guessing(d.from);
+      // take відчиняє лише правильний код — його чужі промахи не спиняють
+      if (guess && d.op !== 'take') return Response.json(often);
       const r = this.run(d);
+      if (guess && r.reason === 'missing') return Response.json(often);
       if (d.from && (r.kind === '' || r.reason === 'missing')) this.misses.get(d.from).push(this.now());
       return Response.json(r);
     } catch (e) {
@@ -742,7 +746,7 @@ export class GiftLedger {
 
     const own = was && was.state === 'held' ? was.amount : 0;
     const free = this.left(cert) + own;
-    const tail = phoneTail(d.phone).slice(-4);
+    const tail = phoneTail(d.phone);
     const others = () => this.others(code, num, tail);
     if (free <= 0) return no('empty', EMPTY, { left: this.mine(cert, num), others: others() });
 
@@ -763,11 +767,13 @@ export class GiftLedger {
     };
   }
 
-  /** Хто ще тримає гроші цього коду. idle — замовлення не дооформили,
-   *  і рахунку за ним немає; same — почала спочатку та сама людина. */
+  /** Хто ще тримає гроші цього коду. same — почала спочатку та сама
+   *  людина. Попереду ті, за якими рахунку немає: їх звільняють без
+   *  банку, пачками, і живі рахунки не мають їх заступати. */
   others(code, num, tail) {
     return this.rows(
-      `SELECT * FROM spends WHERE code = ? AND state = 'held' AND order_num <> ? ORDER BY changed LIMIT 5`, code, num
+      `SELECT * FROM spends WHERE code = ? AND state = 'held' AND order_num <> ?
+        ORDER BY (invoice <> ''), (due = 0 AND tail <> '' AND tail = ?) DESC, changed LIMIT 20`, code, num, tail
     ).map((r) => ({
       orderNum: r.order_num, invoice: r.invoice, rev: r.changed, age: this.now() - r.changed, amount: r.amount,
       same: r.due === 0 && !!tail && r.tail === tail
@@ -808,13 +814,16 @@ export class GiftLedger {
   }
 
   /** Замовлення подорожчало після списання: менеджер додав річ чи
-   *  доставку. Лише поки карткою за ним нічого не приходило. */
+   *  доставку. Лише поки карткою за ним нічого не приходило. Рядок
+   *  віддаємо й тоді, коли нічого не змінили: перша відповідь могла
+   *  загубитись, а рахунок виставляють саме за ним. */
   price(d) {
     const row = this.spend(d.orderNum);
-    if (!row || row.state !== 'spent' || row.took > 0) return { ok: true, changed: false };
+    const same = () => ({ ...this.order({ orderNum: d.orderNum }), changed: false });
+    if (!row || row.state !== 'spent' || row.took > 0) return same();
     if (row.invoice && row.invoice !== d.dead) return no('busy', 'Є живий рахунок', { invoice: row.invoice });
     const due = whole(d.total) - (row.amount - row.returned);
-    if (due <= 0 || due === row.due) return { ok: true, changed: false };
+    if (due <= 0 || due === row.due) return same();
     this.sql.exec('UPDATE spends SET due = ?, changed = ? WHERE order_num = ?', due, this.stamp(row), d.orderNum);
     return { ...this.order({ orderNum: d.orderNum }), changed: true };
   }
