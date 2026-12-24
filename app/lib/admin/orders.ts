@@ -1794,11 +1794,32 @@ export interface ManualRow {
   qty: number;
   price: number;
   parts?: ManualPart[] | null;
+  /** Позиція, з якою рядок відкрили на редагування. Потрібна тим,
+   *  чого в каталозі немає: сертифікату й знятому з продажу товару. */
+  kept?: OrderItem | null;
+}
+
+/** Позиція поза каталогом, яку треба зберегти такою, як була. */
+export function keptItem(row: ManualRow, c: Catalogue): OrderItem | null {
+  return row.kept && row.kept.id === row.pid && !productById(c, row.pid) ? row.kept : null;
+}
+
+/** Позиції замовлення — рядками форми. */
+export function manualRows(items: OrderItem[] | undefined, uid: () => string): ManualRow[] {
+  return (items || []).map((i) => ({
+    uid: uid(),
+    pid: i.id,
+    size: i.size ?? '',
+    qty: i.qty,
+    price: i.price,
+    parts: (i.parts ?? []).map((x) => ({ id: x.id, size: x.size ?? '' })),
+    kept: i
+  }));
 }
 
 /** Рахуємо лише заповнені рядки — порожні не впливають на підсумок. */
 export function noFilledRows(rows: ManualRow[], c: Catalogue): ManualRow[] {
-  return rows.filter((r) => !!productById(c, r.pid));
+  return rows.filter((r) => !!productById(c, r.pid) || !!keptItem(r, c));
 }
 
 export function noItemsTotal(rows: ManualRow[], c: Catalogue): number {
@@ -2150,7 +2171,19 @@ export function planManualOrder(form: ManualForm, rows: ManualRow[], c: Catalogu
   const items: OrderItem[] = [];
   for (const row of rows) {
     const p = productById(c, row.pid);
-    if (!p) continue; // порожній рядок
+    if (!p) {
+      /* Рядок поза каталогом — не порожній: пропустити його означало
+         б стерти позицію із замовлення, лише поправивши телефон. */
+      const kept = keptItem(row, c);
+      if (kept) {
+        items.push({
+          ...kept,
+          qty: Math.max(1, Math.trunc(Number(row.qty) || 1)),
+          price: Math.max(0, Math.trunc(Number(row.price) || 0))
+        });
+      }
+      continue;
+    }
 
     const parts = setParts(c, p);
     const partSize = (part: { id: string }) =>
@@ -2228,6 +2261,36 @@ export function planManualOrder(form: ManualForm, rows: ManualRow[], c: Catalogu
 /** Скільки коштують самі товари, без доставки й знижок. */
 function goods(items: OrderItem[]): number {
   return Math.max(0, items.reduce((s, i) => s + i.price * i.qty, 0));
+}
+
+/* Поля покупця, які заповнює форма. Решту — чим платили, на чиє
+   імʼя сертифікат, звідки прийшла людина, який поріг діяв, — форма
+   не показує, тож і стирати не має права. */
+const FORM_FIELDS = [
+  'name', 'phone', 'email', 'comment',
+  'carrier', 'carrierId', 'city', 'cityRef', 'branch', 'branchRef', 'intl', 'intlCity'
+];
+
+/** Замовлення після редагування. Адресу беремо лише з форми: інакше
+ *  стара закордонна пережила б заміну на відділення в Україні. */
+export function editedOrder(prev: AdminOrder, d: ManualDraft, source: string): AdminOrder {
+  const rest = Object.fromEntries(
+    Object.entries(prev.customer || {}).filter(([k]) => !FORM_FIELDS.includes(k))
+  );
+  return {
+    ...prev,
+    items: d.items,
+    discount: d.discount,
+    promoCode: d.promoCode,
+    shipping: d.shipping,
+    /* Сума товарів — завжди з нового складу: від неї рахуються
+       бали, а стара лишила б їх за товар, якого вже немає. */
+    subtotal: d.subtotal,
+    total: d.total,
+    customer: { ...rest, ...d.customer },
+    email: d.customer.email,
+    source
+  };
 }
 
 /** Документ orders/<id> для щойно створеного замовлення. */
@@ -2309,16 +2372,8 @@ export async function createManualOrder(
     const key = await trackKey(prev.num || '', d.customer.phone);
 
     const updated: AdminOrder = {
-      ...prev,
-      trackKey: key || prev.trackKey || '',
-      items: d.items,
-      discount: d.discount,
-      promoCode: d.promoCode,
-      shipping: d.shipping,
-      total: d.total,
-      customer: d.customer,
-      email: d.customer.email,
-      source: deps.source
+      ...editedOrder(prev, d, deps.source),
+      trackKey: key || prev.trackKey || ''
     };
     updated.message = buildOrderMessage(
       {
@@ -2352,10 +2407,7 @@ export async function createManualOrder(
         discount: updated.discount,
         promoCode: updated.promoCode,
         shipping: updated.shipping,
-        /* Перезбереження — нагода дописати суму товарів тим
-           замовленням, які створювались, коли цього поля ще не
-           було. Без неї бали за таке замовлення не нарахуються. */
-        subtotal: updated.subtotal ?? goods(updated.items || []),
+        subtotal: updated.subtotal,
         total: updated.total,
         customer: updated.customer,
         email: updated.email,

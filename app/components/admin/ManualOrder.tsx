@@ -17,6 +17,8 @@ import {
   catName,
   createManualOrder,
   findKnownCustomer,
+  keptItem,
+  manualRows,
   noItemsTotal,
   noTotal,
   normalizeSetRows,
@@ -122,16 +124,7 @@ export default function ManualOrder({
       notify: false
     });
     setAddr(toForm(cu as never));
-    setRows(
-      (order.items ?? []).map((i) => ({
-        uid: 'r' + ++seq,
-        pid: i.id,
-        size: i.size ?? '',
-        qty: i.qty,
-        price: i.price,
-        parts: (i.parts ?? []).map((x) => ({ id: x.id, size: x.size ?? '' }))
-      }))
-    );
+    setRows(manualRows(order.items, () => 'r' + ++seq));
     setSource(String((order as { source?: string }).source ?? 'Дзвінок'));
     /* Стежимо за НОМЕРОМ замовлення, а не за обʼєктом.
 
@@ -405,6 +398,7 @@ export default function ManualOrder({
 
             {rows.map((row) => {
               const p = c.products.find((x) => x.id === row.pid) ?? null;
+              const kept = keptItem(row, c);
               const parts = p && isSet(p) ? setParts(c, p) : [];
               const inv = { products: c.products, inv: c.stock ?? {} };
 
@@ -439,6 +433,12 @@ export default function ManualOrder({
                         двічі — і за самим рядком не видно, що саме
                         обрано. Фото знімає це питання одразу, а помилка
                         тут коштує неправильно зібраної посилки. */}
+                    {kept ? (
+                      <span className="a-norow__kept">
+                        <b>{kept.name || kept.id}</b>
+                        <i>{kept.id} · немає в каталозі</i>
+                      </span>
+                    ) : (
                     <Combobox
                       id={'noProd-' + row.uid}
                       label=""
@@ -519,6 +519,7 @@ export default function ManualOrder({
                         });
                       }}
                     />
+                    )}
                   </span>
 
                   <span className="a-norow__size">
@@ -551,8 +552,8 @@ export default function ManualOrder({
                         ))}
                       </span>
                     ) : !p ? (
-                      <select disabled>
-                        <option>—</option>
+                      <select disabled aria-label="Розмір">
+                        <option>{kept?.size || '—'}</option>
                       </select>
                     ) : (
                       <select
