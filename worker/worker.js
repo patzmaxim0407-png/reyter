@@ -4033,7 +4033,7 @@ export default {
           if (left <= 0) {
             return reply({
               ok: false,
-              error: 'За цим рахунком уже повернуто все (' + Math.round(pay.back / 100) + ' грн). Повертати більше нічого.' + going
+              error: !pay.back ? 'Повернення всієї суми вже йде:' + going.replace(' Ще', '') : 'За цим рахунком уже повернуто все (' + Math.round(pay.back / 100) + ' грн). Повертати більше нічого.' + going
             }, 200, cors);
           }
           if (kop > left) {

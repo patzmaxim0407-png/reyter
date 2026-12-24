@@ -1344,6 +1344,8 @@ test('повернення processing: закрито, про пізню від�
   const r = await admin('pay-refund', { invoiceId: c.invoiceId, orderNum: c.orderNum });
   bank.onCancel = null;
   assert.deepEqual([r.ok, r.status, r.gift], [true, 'processing', { state: 'blocked', note: 'Повернення ще йде' }]);
+  const more = await admin('pay-refund', { invoiceId: c.invoiceId, orderNum: c.orderNum });
+  assert.deepEqual([more.ok, more.error], [false, 'Повернення всієї суми вже йде: 1180 грн банк обробляє.']);
   await admin('pay-map');
   assert.deepEqual(await news(), []);
   // відмови у виписці не видно: pay-map мусить спитати про сам рахунок
