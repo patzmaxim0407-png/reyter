@@ -31,7 +31,10 @@ const KNOBS = () => ({
   /** За скільки мс відкривається сторінка рахунку. Не нуль навмисно:
    *  доки вона вантажиться, сайт дописує в базу решту замовлення, і
    *  миттєвий банк обривав би те, що наживо встигає. */
-  pageDelay: 300
+  pageDelay: 300,
+  /** Посилання на рахунок забирає застосунок банку: браузер лишається
+   *  там, де був. */
+  app: false
 });
 
 export async function openBank({ port, site, token, violation }) {
@@ -306,6 +309,10 @@ button.main{background:#111;color:#fff}</style><p>Макет банку · ${esc
     const v = bank.invoice(id);
     if (req.method !== 'POST') {
       bank.opened.push({ invoiceId: id, at: Date.now() });
+      if (bank.knobs.app) {
+        res.writeHead(204).end();
+        return;
+      }
       await sleep(bank.knobs.pageDelay);
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page(v));
       return;
