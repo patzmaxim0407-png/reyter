@@ -120,6 +120,8 @@ export default function OrderCard({
   onGiftFree,
   onGiftDrop,
   onGiftWrite,
+  onGiftPrice,
+  onGiftMail,
   embedded,
   onSendTtn,
   onMakeTtn,
@@ -182,6 +184,10 @@ export default function OrderCard({
   onGiftDrop?(): void;
   /** Дописати в замовлення списання, яке знає лише реєстр. */
   onGiftWrite?(): void;
+  /** Сказати реєстрові нову суму замовлення. */
+  onGiftPrice?(): void;
+  /** Привʼязати куплений сертифікат до іншої пошти. */
+  onGiftMail?(): void;
   /** Картка стоїть під рядком черги, який уже сказав номер,
    *  імʼя, адресу й суму. Повторювати це вдруге — не «докладно»,
    *  а шум; та й розкривати вдруге те, що вже розкрито, нікому
@@ -413,7 +419,16 @@ export default function OrderCard({
               {a.text}
             </p>
           ))}
-          {buy ? <GiftBlock o={trustedOrder(o, gifts)} buy={buy} offline={!gifts} /> : null}
+          {buy ? (
+            <GiftBlock
+              o={trustedOrder(o, gifts)}
+              buy={buy}
+              cert={gifts?.certs[String(o.num || '')]}
+              offline={!gifts}
+              busy={moneyBusy}
+              onMail={onGiftMail}
+            />
+          ) : null}
 
           <div className="ao-card__items">
             {(o.items ?? []).map((i, n) => (
@@ -584,6 +599,18 @@ export default function OrderCard({
                   onClick={() => onGiftBack(st === 'cancelled' ? undefined : cash.over)}
                 >
                   Повернути на сертифікат
+                </button>
+              </span>
+            ) : null}
+            {/* Склад змінили, а реєстр цього не почув: кабінет узяв би з
+                покупця стару доплату. Рядок стоїть, поки не зійдеться. */}
+            {onGiftPrice && cash.wrongDue !== null ? (
+              <span className="ao-pay__twice">
+                <b>
+                  Доплата {fmt(cash.due)} грн, а реєстр сертифікатів досі чекає {fmt(cash.wrongDue)} грн
+                </b>
+                <button className="btn btn--primary btn--sm" type="button" disabled={moneyBusy} onClick={onGiftPrice}>
+                  Оновити доплату
                 </button>
               </span>
             ) : null}

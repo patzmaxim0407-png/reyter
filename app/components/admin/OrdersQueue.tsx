@@ -64,6 +64,8 @@ export default function OrdersQueue({
   onGiftFree,
   onGiftDrop,
   onGiftWrite,
+  onGiftPrice,
+  onGiftMail,
   onStatus,
   onEdit,
   onField,
@@ -102,6 +104,8 @@ export default function OrdersQueue({
   onGiftFree?(o: AdminOrder): void;
   onGiftDrop?(o: AdminOrder): void;
   onGiftWrite?(o: AdminOrder): void;
+  onGiftPrice?(o: AdminOrder): void;
+  onGiftMail?(o: AdminOrder): void;
   onStatus(o: AdminOrder, next: string): void | Promise<void>;
   onEdit?(o: AdminOrder): void;
   onField?(o: AdminOrder, field: 'ttn' | 'note', value: string): void;
@@ -240,6 +244,8 @@ export default function OrdersQueue({
                     onGiftFree={onGiftFree ? () => onGiftFree(order) : undefined}
                     onGiftDrop={onGiftDrop ? () => onGiftDrop(order) : undefined}
                     onGiftWrite={onGiftWrite ? () => onGiftWrite(order) : undefined}
+                    onGiftPrice={onGiftPrice ? () => onGiftPrice(order) : undefined}
+                    onGiftMail={onGiftMail ? () => onGiftMail(order) : undefined}
                     onStatus={(next) => onStatus(order, next)}
                     onEdit={onEdit ? () => onEdit(order) : undefined}
                     onField={onField ? (f, v) => onField(order, f, v) : undefined}

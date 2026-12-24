@@ -25,6 +25,8 @@ import {
   type GiftVia
 } from '../gift';
 import { CARRIERS, addressLine, type Address } from '../address';
+import { EMAIL_RE } from '../order';
+import { parcelState } from './np';
 import type { GiftCert, GiftRow, GiftSpend } from '../gift-api';
 import type { GiftMap, GiftMapCert, GiftMapSpend, PaySum, RefundGift } from '../pay';
 import { telegramOf } from '../site-config';
@@ -103,6 +105,10 @@ export interface OrderMoney {
   /** Скільки не вистачає після часткового повернення, поки
    *  замовлення ще в роботі. */
   debt: number;
+  /** Доплата, яку памʼятає реєстр, коли вона вже не та: склад змінили
+   *  після списання. Саме її взяв би з покупця кабінет. null — усе
+   *  сходиться або міняти вже пізно. */
+  wrongDue: number | null;
 }
 
 /** Телефон для порівняння: +380…, 380… і 0… — той самий номер. */
@@ -135,6 +141,13 @@ export function usesGift(o: GiftOrder, gifts?: GiftMap | null): boolean {
   return isGiftBuy(o) || !!giftPayOf(o) || !!spendOf(o, gifts);
 }
 
+/** Сума замовлення для реєстру: цілі гривні, доставка — її частина.
+ *  Одна на посилання, списання й зміну доплати. */
+export function billOf(o: Pick<GiftOrder, 'total' | 'shipping'>): { total: number; shipping: number } {
+  const total = Math.max(0, Math.round(Number(o.total) || 0));
+  return { total, shipping: Math.min(total, Math.max(0, Math.round(Number(o.shipping) || 0))) };
+}
+
 /** Гроші замовлення. gifts: null — реєстр мовчить. */
 export function orderMoney(
   o: GiftOrder,
@@ -142,7 +155,7 @@ export function orderMoney(
   pay?: PaySum | null,
   now: Date = new Date()
 ): OrderMoney {
-  const total = Math.max(0, Math.round(Number(o.total) || 0));
+  const { total, shipping } = billOf(o);
   const card = pay ? Math.max(0, pay.paid - pay.refunded) : 0;
   const said = giftPayOf(o);
   const spend = spendOf(o, gifts);
@@ -151,7 +164,7 @@ export function orderMoney(
      гасять доставки, а мають вернутись на баланс. Тим самим
      обрізаємо й вписане: замовлення здешевшало, зайве повернули —
      і картка не має шукати гривень, яких більше не треба. */
-  const goods = Math.max(0, total - Math.max(0, Math.round(Number(o.shipping) || 0)));
+  const goods = total - shipping;
   const claimed = Math.min(said?.off ?? 0, goods);
 
   // під номером кілька замовлень — чиє списання, вирішує людина
@@ -194,6 +207,10 @@ export function orderMoney(
   const asked = Math.max(spend?.due ?? 0, card);
   const debt = state === 'ok' && returned > 0 && o.status !== 'done' && due > asked + 1 ? due - asked : 0;
 
+  // карткою вже є гроші — реєстр доплати не міняє, різницю веде картка
+  const open = o.status !== 'done' && o.status !== 'cancelled';
+  const wrongDue = open && confirmed > 0 && !card && spend && spend.due !== raw ? spend.due : null;
+
   /* Без реєстру різницю не рахуємо: він міг закрити більше, ніж
      видно звідси, і повернення вийшло б навмання. Так само, коли
      невідомо, чиє це замовлення. */
@@ -212,7 +229,8 @@ export function orderMoney(
     over: Math.max(0, confirmed - goods),
     covered: state === 'ok' && due === 0,
     unwritten: !said && !!spend && state !== 'none',
-    debt
+    debt,
+    wrongDue
   };
 }
 
@@ -748,7 +766,10 @@ export function mergeRow(map: GiftMap | null | undefined, num: string, row: Gift
         buyer: { name: info.buyer.name, phone: info.buyer.phone },
         ...(info.receiver ? { receiver: info.receiver } : {})
       },
-      delivery: info.delivery, email: info.buyer.email, comment: info.comment, paid: Date.parse(c.paid) || 0
+      delivery: info.delivery, email: info.buyer.email, comment: info.comment, paid: Date.parse(c.paid) || 0,
+      ...(c.mail !== undefined ? { mail: c.mail } : {}),
+      ...(c.given !== undefined ? { given: c.given } : {}),
+      ...(c.kept !== undefined ? { kept: c.kept } : {})
     };
   }
   if (s) {
@@ -871,13 +892,58 @@ export function applyPlan(
   m: Pick<OrderMoney, 'card'>,
   left: number
 ): { want: number; total: number; card: number; shipping: number; take: number; rest: number } {
-  const total = Math.max(0, Math.round(Number(o.total) || 0));
-  const shipping = Math.min(total, Math.max(0, Math.round(Number(o.shipping) || 0)));
+  const { total, shipping } = billOf(o);
   const card = Math.round(m.card);
   // уже сплачене карткою вдруге не беремо
   const want = Math.min(total - shipping, Math.max(0, total - card));
   const take = Math.min(want, left);
   return { want, total, card, shipping, take, rest: Math.max(0, total - take - card) };
+}
+
+/** Чи треба сказати реєстрові нову суму після збереження. Звичайне
+ *  замовлення його не цікавить. */
+export function priceMoved(was: GiftOrder, now: GiftOrder, gifts: GiftMap | null | undefined): boolean {
+  if (isGiftBuy(now) || !usesGift(now, gifts)) return false;
+  const a = billOf(was), b = billOf(now);
+  return a.total !== b.total || a.shipping !== b.shipping;
+}
+
+/** Старий воркер нової дії не знає й каже про це по-своєму. */
+const workerSaid = (error: string) =>
+  error === 'Невідома дія'
+    ? 'Воркер старий — викладіть його командою npx wrangler deploy із теки worker.'
+    : error;
+
+/** Що сказати про доплату. Порожньо — нічого: реєстр змін не
+ *  потребував. byHand — натиснули «Оновити доплату». */
+export function priceText(
+  r: { ok: boolean; changed: boolean; error: string; lost: boolean; spend?: Pick<GiftSpend, 'amount' | 'returned' | 'due'> },
+  o: GiftOrder,
+  byHand: boolean
+): string {
+  if (!r.ok) {
+    const why = r.lost
+      ? 'Відповідь не дійшла.'
+      : workerSaid(r.error);
+    return (
+      (byHand ? 'Доплату не оновлено.' : 'Замовлення збережено, а доплата в реєстрі лишилась старою.') +
+      ' ' + why + (/[.!?]$/.test(why) ? '' : '.') + ' Повторити — кнопкою «Оновити доплату» в картці'
+    );
+  }
+  if (!r.changed) {
+    return byHand ? 'Реєстр доплати не змінив: карткою за замовленням уже платили або сума та сама' : '';
+  }
+  const { total, shipping } = billOf(o);
+  const net = r.spend ? Math.max(0, r.spend.amount - r.spend.returned) : 0;
+  const due = r.spend ? r.spend.due : total;
+  const over = Math.max(0, net - (total - shipping));
+  return (
+    (due ? 'Доплата тепер ' + uah(due) : 'Доплачувати нічого') +
+    (over
+      ? '. Із сертифіката списано на ' + uah(over) + ' більше, ніж коштує товар, — у картці натисніть ' +
+        '«Повернути на сертифікат»'
+      : '')
+  );
 }
 
 /** Чим скінчилось повернення. Відповідь загубилась — гроші могли вже
@@ -892,6 +958,100 @@ export function refundSaidText(
     ? (r.lost ? 'Відповідь не дійшла.' : r.error) +
         ' Перевірте в банку, чи повернення вже пройшло, перш ніж повторювати.'
     : 'Не вдалося: ' + r.error;
+}
+
+/* ============================================================
+   Кабінет отримувача
+   ------------------------------------------------------------
+   Подарунок видно в кабінеті лише тоді, коли він уже в людини:
+   раніше кабінет виказав би сюрприз. Реєстр цієї миті не знає —
+   її знають статус і перевізник, тож каже адмінка.
+   ============================================================ */
+
+/** Купівлі, про які реєстрові час сказати «вже в отримувача». */
+export function givenNums(
+  orders: (GiftOrder & { ttn?: string })[],
+  gifts: GiftMap | null | undefined,
+  parcels: ReadonlyMap<string, { code?: string | null }>
+): string[] {
+  const out = new Set<string>();
+  for (const o of orders) {
+    const num = String(o.num || '');
+    const cert = gifts?.certs[num];
+    // старий воркер given не має: йому й казати нема чого
+    if (!cert || cert.given !== 0 || cert.state === 'waiting') continue;
+    // під номером два документи — котрий справді вручили, невідомо
+    if (!isGiftBuy(o) || o.status === 'cancelled' || gifts?.shared?.has(num)) continue;
+    const ttn = cert.kind === 'print' ? String(o.ttn || '').replace(/\D/g, '') : '';
+    if (o.status === 'done' || (ttn && parcelState(parcels.get(ttn)?.code) === 'received')) out.add(num);
+  }
+  return [...out];
+}
+
+type Cabinet = Pick<GiftMapCert, 'kind' | 'state' | 'mail' | 'given' | 'kept'>;
+
+const inCabinets = (n: number) => 'в ' + n + (n % 10 === 1 && n % 100 !== 11 ? ' кабінеті' : ' кабінетах');
+
+/** Рядок «Кабінет». null — воркер старий і про кабінети не знає. */
+export function cabinetLine(c: Cabinet & { who?: 'self' | 'other' }): { mail: string; say: string; kept: string } | null {
+  if (c.mail === undefined) return null;
+  return {
+    mail: c.mail,
+    say: !c.mail
+      ? 'не привʼязано: ' + (c.who === 'self' ? 'покупець' : 'отримувач') + ' додасть кодом'
+      : c.state === 'waiting'
+        ? 'зʼявиться після оплати'
+        : c.state === 'blocked'
+          ? 'заблокований, заплатити ним не можна'
+          : c.given
+            ? 'видно'
+            : c.kind === 'print'
+              ? 'зʼявиться, щойно отримають'
+              : 'зʼявиться, щойно надішлете',
+    kept: c.kept ? 'код додали ' + inCabinets(c.kept) : ''
+  };
+}
+
+/** «Змінити пошту»: що послати й про що спитати. Пошта в кабінеті —
+ *  це доступ до грошей, тому наслідки називаємо до, а не після. */
+export function mailPlan(
+  raw: string,
+  c: Cabinet & { code: string }
+): { error: string } | { mail: string; title: string; text: string; okText: string; done: string } {
+  const mail = raw.trim().toLowerCase();
+  const was = (c.mail ?? '').trim().toLowerCase();
+  if (mail && !EMAIL_RE.test(mail)) return { error: 'Перевірте пошту: «' + raw.trim() + '» не схоже на адресу' };
+  if (mail === was) return { error: mail ? 'Сертифікат уже привʼязано до цієї пошти' : 'Сертифікат і так ні до чого не привʼязано' };
+
+  const seen = !!was && !!c.given;
+  const kept = c.kept ? '\n\nКод уже додали руками ' + inCabinets(c.kept) + ' — там він лишиться.' : '';
+  if (!mail) {
+    return {
+      mail,
+      title: 'Відвʼязати сертифікат від пошти?',
+      text:
+        (seen ? 'Сертифікат зникне з кабінету ' + was + '.' : 'У кабінеті ' + was + ' сертифікат не зʼявиться.') +
+        ' Людина зможе додати його сама — кодом. Гроші на ньому лишаються.' + kept,
+      okText: 'Відвʼязати',
+      done: 'Сертифікат відвʼязано від пошти ✓'
+    };
+  }
+  return {
+    mail,
+    title: 'Привʼязати сертифікат до іншої пошти?',
+    text:
+      (seen
+        ? 'Сертифікат зникне з кабінету ' + was + ' і зʼявиться в кабінеті ' + mail + '.'
+        : 'Сертифікат зʼявиться в кабінеті ' + mail + (c.given ? '.' : ' одразу, навіть якщо подарунок ще не вручили.')) +
+      '\n\nХто має цю пошту, той бачить код і може ним заплатити.' + kept,
+    okText: 'Привʼязати',
+    done: 'Сертифікат привʼязано до ' + mail + ' ✓'
+  };
+}
+
+export function mailRefusal(r: { error: string; reason: string; lost: boolean }): string {
+  if (r.lost) return 'Відповідь не дійшла. Подивіться, яка пошта в рядку «Кабінет», перш ніж повторювати';
+  return 'Пошту не змінено. ' + (r.reason === 'mail' ? 'Перевірте пошту: реєстр її не прийняв' : workerSaid(r.error));
 }
 
 export const LOST_GIFT =
@@ -929,8 +1089,8 @@ export function searchCode(q: string): string {
 
 /** Сума з поля вводу: лише цілі гривні в межах того, що можна. */
 export function askedSum(raw: unknown, max: number): number {
-  const n = Math.round(giftMoney(raw));
-  return n > 0 && n <= max ? n : 0;
+  const n = giftMoney(raw);
+  return Number.isInteger(n) && n > 0 && n <= max ? n : 0;
 }
 
 /* ============================================================

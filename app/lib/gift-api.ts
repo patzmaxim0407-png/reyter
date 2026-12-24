@@ -365,6 +365,13 @@ export interface GiftCert {
   paid: string;
   /** Скільки з оплаченого карткою лишилось у магазині, грн. */
   got?: number;
+  /* Трьох наступних старий воркер не знає: тоді їх немає. */
+  /** Пошта власника: у чиєму кабінеті сертифікат. '' — ні в чиєму. */
+  mail?: string;
+  /** Відколи власник його бачить, мс; 0 — ще ні. */
+  given?: number;
+  /** У скількох кабінетах код додали руками. */
+  kept?: number;
   info: {
     who: GiftWho;
     receiver?: { name: string; phone: string };
@@ -443,6 +450,9 @@ function toCert(v: unknown): GiftCert {
     made: when(c.made),
     paid: when(c.paid),
     ...(typeof c.got === 'number' ? { got: c.got } : {}),
+    ...(typeof c.mail === 'string' ? { mail: c.mail } : {}),
+    ...(typeof c.given === 'number' ? { given: c.given } : {}),
+    ...(typeof c.kept === 'number' ? { kept: c.kept } : {}),
     info,
     spends: (Array.isArray(c.spends) ? c.spends : []).map(toSpend).filter((s) => s.orderNum)
   };
@@ -533,6 +543,12 @@ export type GiftOp =
   /** Списати відкладене: замовлення записане, а браузер покупця до
    *  списання не дійшов. */
   | { op: 'take'; orderNum: string }
+  /** Замовлення змінили після списання: total — усе, з доставкою,
+   *  до сертифіката. Доплату реєстр рахує сам. */
+  | { op: 'price'; orderNum: string; total: number; shipping: number }
+  /** Привʼязати до іншого кабінету; '' — відвʼязати. orderNum —
+   *  номер КУПІВЛІ (G-…). */
+  | { op: 'mail'; orderNum: string; mail: string }
   /** orderNum — номер КУПІВЛІ (G-…). */
   | { op: 'block' | 'unblock'; orderNum: string; note: string };
 
@@ -545,6 +561,8 @@ export async function giftSet(
   error: string;
   reason: string;
   lost: boolean;
+  /** op 'price': доплата в реєстрі тепер інша. */
+  changed: boolean;
   /** reason 'less': скільки вільно просто зараз. */
   left: number;
   /** reason 'less': номер замовлення, що тримає решту. */
@@ -561,6 +579,7 @@ export async function giftSet(
     error: ok ? '' : str(r.error) || SILENT,
     reason: ok ? '' : str(r.reason),
     lost: r.lost === true,
+    changed: r.changed === true,
     left: giftMoney(r.left),
     holder: str(r.holder),
     ...(cert.orderNum ? { cert } : {}),

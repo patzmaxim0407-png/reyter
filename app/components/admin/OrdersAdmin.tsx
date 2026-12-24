@@ -66,10 +66,15 @@ import {
   backQuestion,
   LOST_GIFT,
   applyPlan,
+  askedSum,
+  billOf,
   cancelRow,
   cancelSummary,
   certRoom,
   certSales,
+  givenNums,
+  mailPlan,
+  mailRefusal,
   mergeRow,
   usesGift,
   type CertSale,
@@ -79,6 +84,8 @@ import {
   giftBadge,
   noParcel,
   orderMoney,
+  priceMoved,
+  priceText,
   readyToConfirm,
   refundGiftText,
   refundSaidText,
@@ -822,7 +829,7 @@ export default function OrdersAdmin() {
         shipping: buying ? 0 : Number(o.shipping) || 0,
         /* Повна сума потрібна там, де вже щось списано: до замовлення
            могли додати річ, і різницю має взяти рахунок. */
-        ...(gift ? { gift, total: Math.round(Number(o.total) || 0) } : {}),
+        ...(gift ? { gift, total: billOf(o).total } : {}),
         email: to,
         phone: String(who.phone || ''),
         name: String(who.name || ''),
@@ -912,6 +919,9 @@ export default function OrdersAdmin() {
   const giftsRef = useRef(gifts);
   giftsRef.current = gifts;
   const lookMoney = useRef<() => void | Promise<void>>(() => {});
+  /** Подарунки, що вже в отримувача, а реєстр цього ще не знає. */
+  const givenNow = useRef<string[]>([]);
+  givenNow.current = useMemo(() => givenNums(orders, gifts, tracked), [orders, gifts, tracked]);
 
   /* Чек. Відкриваємо в сусідній вкладці: менеджер або друкує, або
      пересилає покупцеві — і те, і те з готового PDF робиться
@@ -945,7 +955,7 @@ export default function OrdersAdmin() {
     const look = async () => {
       if (document.hidden) return;
       const { payMap } = await import('@/lib/pay');
-      const r = await payMap(url, workerKey);
+      const r = await payMap(url, workerKey, givenNow.current);
       if (!alive) return;
       if (r.ok) setMoney(r.map);
       /* Виписка банку могла не прийти, а реєстр — відповісти: він живе
@@ -964,6 +974,14 @@ export default function OrdersAdmin() {
       document.removeEventListener('visibilitychange', wake);
     };
   }, [settings.workerUrl, workerKey]);
+
+  /* Вручили — кажемо реєстрові одразу, а не з наступним обходом:
+     людина відкриває кабінет, щойно прочитала листа. Ключ той самий
+     (воркер не записав) — вдруге звідси не питаємо, скаже обхід. */
+  const givenKey = givenNow.current.join();
+  useEffect(() => {
+    if (givenKey) void lookMoney.current();
+  }, [givenKey]);
 
   const sumOf = useCallback((o: AdminOrder) => (o.num ? money[o.num] : undefined), [money]);
 
@@ -1178,8 +1196,10 @@ export default function OrdersAdmin() {
         placeholder: String(left)
       });
       if (typeof answer !== 'string') return;
-      const part = Math.max(0, Math.round(Number(String(answer).replace(',', '.')) || 0));
-      if (part > left) return toast('Повернути можна не більше ніж ' + fmt(left) + ' грн');
+      /* Порожнє — повернути все. А от «300,5», «-5» чи зайва літера —
+         це описка, і читати її як «усе» не можна. */
+      const part = answer.trim() ? askedSum(answer, Math.floor(left)) : 0;
+      if (answer.trim() && !part) return toast('Впишіть цілу суму від 1 до ' + fmt(Math.floor(left)) + ' грн');
 
       const r = await sendRefund(
         { invoiceId: row.invoiceId, orderNum: o.num || '', amount: part },
@@ -1226,6 +1246,66 @@ export default function OrdersAdmin() {
       if (d) await logGift(d, String(o.num || ''), { op, amount, by: user.email ?? '' }, o._id);
     },
     [user.email]
+  );
+
+  /** Замовлення змінили після списання — кажемо реєстрові нову суму:
+   *  доплату в кабінеті беруть за ним, а кошикові покупця не вірять. */
+  const giftPrice = useCallback(
+    (o: AdminOrder, byHand = false): Promise<void> => withMoneyLock<void>(undefined, async () => {
+      const num = String(o.num || '');
+      const m = orderMoney(o, giftsRef.current);
+      if (m.state === 'alien' || twins.has(num)) {
+        return toast('Доплату в реєстрі не змінено: спершу зʼясуйте, чиє списання під №' + num);
+      }
+      const r = await giftSet(String(settings.workerUrl || ''), workerKey, { op: 'price', orderNum: num, ...billOf(o) });
+      if (r.ok && r.spend) showSpend(num, r.spend, m.code);
+      else void lookMoney.current();
+      // рахунок на стару суму воркер погасив
+      if (r.changed && o.payInvoiceId) void askPays([String(o.payInvoiceId)]);
+      const text = priceText(r, o, byHand);
+      if (text) toast(text, r.ok ? 'success' : 'plain');
+    }),
+    [askPays, settings.workerUrl, showSpend, toast, twins, withMoneyLock, workerKey]
+  );
+
+  /** У чиєму кабінеті куплений сертифікат. */
+  const giftMail = useCallback(
+    async (o: AdminOrder) => {
+      const num = String(o.num || '');
+      const cert = giftsRef.current?.certs[num];
+      if (!cert) return;
+      /* Документ під чужим номером міг записати будь-хто — і попросити
+         «змінити пошту» на свою. */
+      if (giftAlarms(o, giftsRef.current, twins).length) {
+        return toast('Пошту не змінено: спершу зʼясуйте попередження в картці №' + num);
+      }
+      const answer = await askDialog({
+        title: 'Пошта кабінету',
+        text: 'До якої пошти привʼязати ' + cert.code + '? Порожнє поле — відвʼязати.',
+        okText: 'Далі',
+        input: cert.mail ?? '',
+        label: 'Пошта',
+        placeholder: 'olena@example.com'
+      });
+      if (typeof answer !== 'string') return;
+      const plan = mailPlan(answer, cert);
+      if ('error' in plan) return toast(plan.error);
+      if ((await askDialog({ title: plan.title, text: plan.text, okText: plan.okText, danger: true })) !== true) return;
+      await withMoneyLock<void>(undefined, async () => {
+        const r = await giftSet(String(settings.workerUrl || ''), workerKey, { op: 'mail', orderNum: num, mail: plan.mail });
+        if (!r.ok) {
+          toast(mailRefusal(r));
+          if (r.lost) void lookMoney.current();
+          return;
+        }
+        const fresh = r.cert;
+        if (fresh) setGifts((g) => (g ? mergeRow(g, num, { cert: fresh, spend: null }) : g));
+        void lookMoney.current();
+        toast(plan.done, 'success');
+        void note(o, 'mail', 0).catch(() => toast('Пошту змінено, але запис в історію не ліг'));
+      });
+    },
+    [askDialog, note, settings.workerUrl, toast, twins, withMoneyLock, workerKey]
   );
 
   /** Повернути без питань: спитали вже раніше. */
@@ -2464,6 +2544,8 @@ export default function OrdersAdmin() {
               onGiftFree={(o) => void giftFree(o as never)}
               onGiftDrop={(o) => void giftDrop(o as never)}
               onGiftWrite={(o) => void giftWrite(o as never)}
+              onGiftPrice={(o) => void giftPrice(o as never, true)}
+              onGiftMail={(o) => void giftMail(o as never)}
               onStatus={(o, next) => void onStatus(o as never, next)}
               onEdit={(o) => void editOrder(o as never)}
               onField={(o, field, value) => void saveField(o as never, field, value)}
@@ -2594,6 +2676,8 @@ export default function OrdersAdmin() {
                       onGiftFree={() => void giftFree(o)}
                       onGiftDrop={() => void giftDrop(o)}
                       onGiftWrite={() => void giftWrite(o)}
+                      onGiftPrice={() => void giftPrice(o, true)}
+                      onGiftMail={() => void giftMail(o)}
                       onSendTtn={() => void sendTtnLetter(o, String(o.ttn || '').trim())}
                       onMakeTtn={() => setTtnFor(o)}
                       onDropTtn={() => void cancelWaybill(o)}
@@ -2745,6 +2829,9 @@ export default function OrdersAdmin() {
         by={user.email ?? ''}
         onGift={(o, code) => void giftApply(o, code)}
         onGiftDrop={(o) => void giftDrop(o)}
+        onSaved={(was, now) => {
+          if (priceMoved(was, now, giftsRef.current)) void giftPrice(now);
+        }}
         gifts={gifts}
         onClose={() => setManual(undefined)}
         onDone={() => setManual(undefined)}
