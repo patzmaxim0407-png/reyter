@@ -243,6 +243,8 @@ D.saveDraft(gone);
 D.giftBought('G-1');
 same('памʼять без форми (попередня версія сайту): теж забуто', D.readDraft().toName, '');
 
+same('той самий подарунок: доставка подорожчала', [F.giftSame(gone, { ...gone }), F.giftSame(gone, { ...gone, amount: '9 000' }), F.giftSame(gone, { ...gone, receiverName: 'Інша' })], [true, false, false]);
+
 /* ---------- Delete перед пробілом тисяч ---------- */
 
 const del = (prev: string, raw: string, at: number) => F.giftAmountTyped(prev, F.giftAmountDelete(prev, raw, at));
@@ -258,7 +260,7 @@ for (const [name, tariff, want] of [
 ] as const) {
   const o = F.giftOrder({ f: { ...BASE, kind: 'print', who: 'self', payShip: 'later', mine: KYIV }, num: 'G-1', tariff: tariff as F.GiftTariff, fee: 100, invoiceId: '', now: new Date(0), lang: 'uk', t });
   same(`при отриманні, ${name}`, o.customer.shipLater, want);
-  same(`лист, ${name}`, plain(String(workerBody(o, 'uk', t).shipLater)), want === true ? 'true' : '≈94 грн');
+  same(`лист, ${name}`, plain(String(workerBody(o, 'uk', t).shipLater)), want === true ? 'за тарифом перевізника' : '≈94 грн');
 }
 
 /* ---------- Кабінет після оплати ---------- */

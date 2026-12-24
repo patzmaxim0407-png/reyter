@@ -356,7 +356,7 @@ same('повтор без сертифіката на повну суму', agai
   same('суми не знали — без неї', C.shipLaterLine(later(true), 'uk'), t('giftpay.atBranchPlain'));
   same('безкоштовна, сплачена, звичайне замовлення, порожньо — мовчимо', [later(undefined), later(94, { shipping: 94 }), { ...plain, shipping: 0 }, null].map((o) => C.shipLaterLine(o, 'uk')), ['', '', '', '']);
   const body = (o: Order) => workerBody(o, 'uk', t) as Record<string, unknown>;
-  same('у лист: з ціною, без ціни, звичайне', [body(later(94)).shipLater, body(later(true)).shipLater, 'shipLater' in body({ ...plain, shipping: 0 })], ['≈94 грн', true, false]);
+  same('у лист: з ціною, без ціни, звичайне', [body(later(94)).shipLater, body(later(true)).shipLater, 'shipLater' in body({ ...plain, shipping: 0 })], ['≈94 грн', 'за тарифом перевізника', false]);
   const buy = (kind: 'print' | 'online', who: 'self' | 'other') => ({ num: 'G-261224-1', shipping: 0, items: giftItems(1000, kind), customer: { giftBuy: { nominal: 1000, kind, who, toName: 'О', ...(kind === 'online' ? { via: 'telegram', at: '@olena' } : { receiver: { name: 'Olena', phone: '1' } }) } } });
   same('друкований собі — так, електронний і чужому — ні', [buy('print', 'self'), buy('online', 'self'), buy('print', 'other')].map((o) => !!C.shipLaterLine(o, 'uk')), [true, false, false]);
   const en = (workerBody({ ...plain, ...buy('online', 'other') } as never, 'en', (k) => ui(k, 'en')) as { giftBuy: { to: string; toBuyer: string } }).giftBuy;

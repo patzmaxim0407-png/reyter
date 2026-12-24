@@ -318,6 +318,13 @@ export function giftStamp(r: GiftCreateInput): string {
   return JSON.stringify({ ...r, orderNum: '', meta: undefined, lang: '' });
 }
 
+/** Чи той самий це подарунок. Ціна доставки не рахується: її міняє
+ *  Нова Пошта, а не людина. */
+export function giftSame(a: GiftForm, b: GiftForm): boolean {
+  const key = (f: GiftForm) => giftStamp(giftRequest(f, '', { state: 'none' }, 'uk'));
+  return key(a) === key(b);
+}
+
 export function giftOrder(input: {
   f: GiftForm;
   num: string;

@@ -42,7 +42,7 @@ export default {
     await page.waitText('Оплатити 2 050');
     const bills = bank.invoices.size;
     await page.clickOn(PAY);
-    await page.waitText(`№${first.reference} уже оплачено`);
+    await page.waitText(`(№${first.reference}) уже оплачено`);
     t.ok('лишились на формі', (await page.url()).includes('/gift'), await page.url());
     t.eq('рахунку ще немає', bank.invoices.size, bills);
     for (const [id, v] of Object.entries(second)) t.eq(`вписане на місці: ${id}`, await val(page, id), v);
@@ -69,7 +69,7 @@ export default {
     await page.fill('#giftAmount', '900');
     await page.waitText('Оплатити 950');
     await page.clickOn(PAY);
-    await page.waitText('ще обробляється');
+    await page.waitText(`(№${third.reference}) уже оплачено або оплата ще обробляється`);
     t.ok('без «за цей сертифікат»', !(await page.has('За цей сертифікат')));
     t.eq('вписане на місці', await val(page, 'giftToName'), 'Соломія');
     t.eq('і тепер купити можна', (await giftToBank(s)).amount, 95000);
@@ -92,6 +92,23 @@ export default {
     await page.open('/gift');
     await page.waitText('Оплатити 1 250');
     t.eq('подяка першого другого не стерла', await val(page, 'giftToName'), 'Дарина');
+
+    /* --- повернув форму, як була: другого рахунку за той самий немає --- */
+    const fifthBill = await giftToBank(s);
+    await page.back();
+    await page.waitUrl('/gift');
+    await page.waitText('Оплатити 1 250');
+    await sleep(1500);
+    await bank.pay(fifthBill.invoiceId);
+    await code(fifthBill);
+    await page.fill('#giftToName', 'Дарія');
+    await page.clickOn(PAY);
+    await page.waitText(`(№${fifthBill.reference}) уже оплачено`);
+    const count = bank.invoices.size;
+    await page.fill('#giftToName', 'Дарина');
+    await page.clickOn(PAY);
+    await page.waitUrl('/thanks?num=' + fifthBill.reference);
+    t.eq('та сама форма — подяка, без нового рахунку', bank.invoices.size, count);
 
     /* --- база мовчить: і замовлення, і відстеження доходять потім --- */
     await page.eval('sessionStorage.clear()');
