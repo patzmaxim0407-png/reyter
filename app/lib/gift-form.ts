@@ -8,7 +8,7 @@
 
 import { EMPTY_FORM, addressLine, checkAddress, fromForm, type AddressForm } from './address';
 import { fmt } from './catalog';
-import { GIFT_FEE, giftNominal, type GiftBuy, type GiftKind, type GiftVia, type GiftWho } from './gift';
+import { GIFT_FEE, giftBuyOf, giftNominal, isGiftBuy, type GiftBuy, type GiftKind, type GiftVia, type GiftWho } from './gift';
 import type { GiftCreateInput, GiftCreateReason } from './gift-api';
 import { EMAIL_RE, buildGiftOrder, checkCustomer, type Customer, type Order } from './order';
 import type { Lang } from './types';
@@ -392,4 +392,15 @@ export function giftForget(f: GiftForm, was: GiftForm = f): GiftForm {
     out.via = EMPTY_GIFT.via;
   }
   return out;
+}
+
+/** Що сказати про кабінет після оплаченої купівлі. here — людина вже
+ *  в ньому, інакше просимо увійти саме з тією поштою, на яку купували.
+ *  Подарунок іншому не лягає в кабінет покупця, а про купівлю, якої
+ *  цей браузер не памʼятає, не вигадуємо, — тоді null. */
+export function giftCabinet(order: Record<string, unknown> | null, signedIn: string): { here: boolean; mail: string } | null {
+  if (!order || !isGiftBuy(order) || giftBuyOf(order)?.who !== 'self') return null;
+  const mail = String((order.customer as { email?: unknown }).email || '').trim();
+  if (!mail) return null;
+  return { here: signedIn.trim().toLowerCase() === mail.toLowerCase(), mail };
 }

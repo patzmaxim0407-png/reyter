@@ -16,6 +16,19 @@ const TYPING = 700;
 /** Частіше по повернених на вкладку не перепитуємо. */
 const FRESH = 60_000;
 
+/** Код щойно пустили в хід — хай залишок буде видно й у кабінеті.
+ *  Гостеві нічого не робить, і нікому про себе не каже. */
+export async function keepQuietly(code: string): Promise<void> {
+  try {
+    const a = fb.auth();
+    await a?.authStateReady();
+    const idToken = await a?.currentUser?.getIdToken();
+    if (idToken) await giftKeep(await url(), { idToken, code });
+  } catch {
+    /* сертифікат застосується й без цього */
+  }
+}
+
 /** Сертифікати людини — для кабінету й оформлення.
  *
  *  user: undefined — вхід ще не зʼясовано, null — гість.

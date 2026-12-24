@@ -431,8 +431,12 @@ export default function GiftForm() {
 
       /* Форму змінили після рахунку: попередній гасне, інакше живі
          обидва, і зі старої вкладки банку легко заплатити вдруге. */
+      /* Купує собі, увійшовши, — сертифікат одразу ляже в кабінет. Не
+         дали токена за дві секунди — продаємо без нього. */
+      const idToken = user && f.who === 'self' ? await within(2000, user.getIdToken().catch(() => ''), '') : '';
       const more = {
         meta: metaBrowserContext(),
+        ...(idToken ? { idToken } : {}),
         ...(last?.invoiceId ? { replaces: { orderNum: last.num, invoiceId: last.invoiceId } } : {})
       };
       const create = () => within(BILL_WAIT, giftCreate(url, { ...ask, ...more }), null);

@@ -219,11 +219,23 @@ same('а решта від першого — ні', [kept.amount, kept.comment,
 const renamed = F.giftForget({ ...gone, toName: 'Ігор', amount: '2 000' }, gone);
 same('змінили лише імʼя й суму: отримувача першого немає', [renamed.toName, renamed.amount, renamed.who, renamed.atPhone], ['Ігор', '2 000', 'self', '']);
 
+/* ---------- Кабінет після оплати ---------- */
+
+const bought = (who: 'self' | 'other', email: unknown = 'Taras@Example.com') => ({
+  num: 'G-261224-10001', items: [{ id: 'GIFT-CARD', price: 1000, qty: 1 }], customer: { email, giftBuy: { nominal: 1000, kind: 'print', toName: 'О', who } }
+});
+same('собі, увійшовши: уже в кабінеті', F.giftCabinet(bought('self'), 'taras@example.com'), { here: true, mail: 'Taras@Example.com' });
+same('собі, гість: увійти з цією поштою', F.giftCabinet(bought('self'), ''), { here: false, mail: 'Taras@Example.com' });
+same('собі, але зайшли іншою поштою', F.giftCabinet(bought('self'), 'olena@example.com')?.here, false);
+same('іншому — про кабінет ні слова', F.giftCabinet(bought('other'), 'taras@example.com'), null);
+same('купівлі браузер не памʼятає', F.giftCabinet(null, 'taras@example.com'), null);
+same('купівля без пошти', F.giftCabinet(bought('self', ''), ''), null);
+
 /* ---------- Тексти й розмітка ---------- */
 
 const read = (p: string) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
-const used = ['components/GiftForm.tsx', 'components/GiftCheck.tsx', 'components/GiftPreview.tsx', 'components/GiftBanner.tsx', 'components/GiftThanks.tsx', 'views/GiftView.tsx', 'lib/gift-form.ts']
-  .flatMap((p) => [...read(p).matchAll(/'((?:gift|addr|cart|dlv|promo)\.[a-zA-Z0-9]+)'/g)].map((m) => m[1]));
+const used = ['components/GiftForm.tsx', 'components/GiftCheck.tsx', 'components/GiftPreview.tsx', 'components/GiftBanner.tsx', 'components/GiftThanks.tsx', 'components/Wallet.tsx', 'components/PromosTab.tsx', 'views/GiftView.tsx', 'lib/gift-form.ts']
+  .flatMap((p) => [...read(p).matchAll(/'((?:gift|addr|cart|dlv|promo|wal|acc)\.[a-zA-Z0-9]+)'/g)].map((m) => m[1]));
 for (const lang of LANGS)
   same(`тексти: усі ключі є (${lang})`, [...new Set(used)].filter((k) => !(k in UI[lang])), []);
 for (const w of [800, 1200, 1600]) ok(`картинка ${w} на місці`, existsSync(new URL(`../public/img/gift/card-${w}.webp`, import.meta.url)));

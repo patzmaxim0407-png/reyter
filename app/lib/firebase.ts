@@ -352,6 +352,18 @@ export async function promoFetch(code: string): Promise<Record<string, unknown> 
   }
 }
 
+/** Пошту щойно підтвердили, а токен памʼятає старе ще до години, і
+ *  правила бази ховають від людини її ж знижки. Чекаємо недовго:
+ *  без звʼязку читання однаково нічого не дасть. */
+export async function freshToken(user: User): Promise<void> {
+  if (!user.emailVerified) return;
+  const fresh = async () => {
+    const { claims } = await user.getIdTokenResult();
+    if (claims.email_verified !== true) await user.getIdToken(true);
+  };
+  await Promise.race([fresh().catch(() => {}), new Promise((r) => setTimeout(r, 5000))]);
+}
+
 export async function promoMine(email: string) {
   const d = db();
   if (!d || !email) return [];

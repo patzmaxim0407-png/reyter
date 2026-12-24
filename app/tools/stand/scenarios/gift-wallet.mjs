@@ -1,0 +1,135 @@
+import { giftPurchase, BUYER, buyCard, cert, fillGift, flat, giftToBank, grn, left, payCreate } from './steps.mjs';
+import { sleep } from '../gift-steps.mjs';
+
+export default {
+  title: 'кабінет: сертифікати — куплений, витрачений, доданий кодом, чужий',
+  size: 'phone',
+  limit: 300_000,
+  async run(s, t) {
+    const { page, db } = s;
+    const price = s.product.price;
+    const olena = { email: 'olena@example.com', uid: 'uid-olena', name: 'Олена' };
+    const buyer = { email: BUYER.email, uid: 'uid-buyer', name: BUYER.name };
+    const promo = (code, email) => db.set('promos/' + code, { active: true, type: 'percent', value: 10, scope: 'all', usageLimit: 0, usedCount: 0, startsAt: '', endsAt: '', email });
+    const cards = () => page.eval("[...document.querySelectorAll('.wallet-cert')].map((e) => e.dataset.code).join()");
+    const card = async (code) => flat(await page.eval(`document.querySelector('[data-code="${code}"]')?.innerText || ''`));
+    const stat = () => page.eval("document.querySelector('.account__stat--accent dd')?.innerText || ''");
+    const wallet = async () => {
+      await page.open('/account?tab=promos');
+      await page.waitText('Додати сертифікат');
+    };
+
+    /* --- купила собі, увійшовши --- */
+    await promo('OLENA10', olena.email);
+    await page.login(olena);
+    await page.open('/gift');
+    await fillGift(s, { kind: 'online', via: 'Telegram', amount: 1000, toName: 'Олена', buyer: { ...BUYER, email: olena.email } });
+    const { code } = await giftPurchase(s, t, { name: 'собі', nominal: 1000, fee: 50, tell: [] });
+    await page.waitText('Сертифікат уже у вашому кабінеті');
+    await page.shotBoth('подяка, увійшла');
+    await page.click('Відкрити «Мої знижки»');
+    await page.waitUrl('/account?tab=promos');
+    await page.waitText(code);
+    t.ok('кабінет: повний залишок', (await card(code)).includes(grn(1000)), await card(code));
+    await page.waitText('OLENA10');
+    await t.until('шапка лічить обох', async () => (await stat()) === '2');
+    await page.shotBoth('кабінет, куплений собі');
+
+    /* --- витратила частину --- */
+    const order = await payCreate(s, { gift: code });
+    t.ok('списали', (await s.worker.ask({ type: 'gift-take', orderNum: order.num, code })).ok);
+    await wallet();
+    await page.waitText(code);
+    t.ok('кабінет: залишок менший', (await card(code)).includes(grn(1000 - price)), await card(code));
+    t.eq('і той самий, що в реєстрі', await left(s, code), 1000 - price);
+
+    /* --- «Застосувати»: порожній кошик — у каталог, повний — в оформлення --- */
+    await page.click('Застосувати', { within: '.wallet-cert' });
+    await page.waitUrl('/#catalog');
+    t.eq('код чекає оформлення', await page.eval("localStorage.getItem('reyter:gift')"), code);
+    await page.eval(`localStorage.setItem('reyter:cart', ${JSON.stringify(JSON.stringify([{ id: s.product.id, size: s.product.sizes[0], qty: 1 }]))})`);
+    await wallet();
+    await page.waitText(code);
+    await page.click('Застосувати', { within: '.wallet-cert' });
+    await page.waitUrl('/checkout');
+    await page.eval("localStorage.removeItem('reyter:gift')");
+
+    /* --- воркер мовчить: промокоди живуть, грошей не ховаємо мовчки --- */
+    const worker = new URL((await db.get('settings/public')).workerUrl).host;
+    await page.mute(worker);
+    await page.open('/account?tab=promos');
+    await page.waitText('гроші на них цілі', 20_000);
+    await page.waitText('OLENA10');
+    t.ok('промокоди на місці', true);
+    await page.shotBoth('воркер мовчить');
+    await page.mute(worker, false);
+    await page.click('Спробувати ще раз');
+    await page.waitText(code);
+    t.ok('скаргу прибрано', !(await page.has('гроші на них цілі')));
+
+    /* --- «Застосувати» промокод: більше не каже «скопійовано» --- */
+    await page.clickOn('.mypromo:not(.wallet-cert) .btn--primary');
+    await page.waitText('Промокод застосується під час оформлення');
+    t.ok('без «скопійовано»', !(await page.has('Код скопійовано')));
+
+    /* --- вийшла; зайшла інша людина --- */
+    await page.click('Вийти');
+    await page.waitGone(code);
+    t.eq('вийшла: карток немає', await cards(), '');
+    await page.login(buyer);
+    await wallet();
+    await sleep(1500);
+    t.eq('чужа людина: порожньо', await cards(), '');
+    t.ok('і чужого промокоду немає', !(await page.has('OLENA10')));
+    await page.shotBoth('чужа людина');
+
+    /* --- додала кодом --- */
+    const other = await buyCard(s, 700);
+    // куплений на пошту цієї ж людини — є і без коду
+    await wallet();
+    await page.waitText(other);
+    await page.fill('.wallet-add input', 'RG-22222-22222');
+    await page.click('Додати', { within: '.wallet-add' });
+    await page.waitText('Такого сертифіката немає');
+    await page.fill('.wallet-add input', code.toLowerCase());
+    await page.click('Додати', { within: '.wallet-add' });
+    await page.waitText('Сертифікат додано у ваш кабінет');
+    t.ok('додали: картка одразу', (await cards()).includes(code));
+    await page.shotBoth('додано кодом');
+    await wallet();
+    await page.waitText(code);
+    t.ok('додане лишилось після перезавантаження', (await cards()).includes(code));
+
+    /* --- «Використати» на /gift, увійшовши --- */
+    await page.login(olena);
+    const third = await buyCard(s, 560);
+    await page.open('/gift');
+    await page.fill('#giftCode', third);
+    await page.click('Перевірити');
+    await page.waitText(grn(560), 10_000);
+    await page.click('Використати', { within: '.gift-check' });
+    await page.waitUrl('/#catalog');
+    await wallet();
+    await page.waitText(third);
+    t.ok('використане на /gift — у кабінеті', (await cards()).includes(third));
+    t.ok('і куплене раніше — теж', (await cards()).includes(code));
+    await page.eval('localStorage.clear()');
+
+    /* --- закритий --- */
+    const sold = (await cert(s, third)).orderNum;
+    await s.worker.admin({ type: 'gift-set', op: 'block', orderNum: sold, note: 'перевірка' });
+    await wallet();
+    await page.waitText('Цей сертифікат заблоковано');
+    t.ok('закритий: кнопок немає', !(await page.eval(`!!document.querySelector('[data-code="${third}"] button')`)));
+
+    /* --- іншій людині: про кабінет ні слова --- */
+    await page.open('/gift');
+    await fillGift(s, { kind: 'online', via: 'Пошта', at: 'ihor@example.com', other: { name: 'Ігор', phone: '+380501112233' }, amount: 600, toName: 'Ігор', buyer: { ...BUYER, email: olena.email } });
+    await giftToBank(s);
+    await page.click('Оплатити');
+    await page.waitUrl('/thanks');
+    await page.waitText('Робимо його вручну');
+    await sleep(800);
+    t.eq('подарунок іншому: про кабінет ні слова', await page.eval("document.querySelectorAll('.gift-cabinet').length"), 0);
+  }
+};

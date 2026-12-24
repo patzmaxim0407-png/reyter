@@ -4,6 +4,7 @@ import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useLang } from './LangProvider';
 import { useToast } from './Toasts';
+import { keepQuietly } from './useWallet';
 import * as fb from '@/lib/firebase';
 import { uah } from '@/lib/catalog';
 import { giftCheck, type GiftCheckReason, type GiftChecked } from '@/lib/gift-api';
@@ -61,6 +62,7 @@ export default function GiftCheck() {
   function use() {
     if (!found) return;
     giftSaveCode(found.code);
+    void keepQuietly(found.code);
     toast(t('gift.used'), 'success');
     router.push((lang === 'en' ? '/en' : '') + '/#catalog');
   }
