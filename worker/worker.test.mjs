@@ -244,7 +244,8 @@ try {
 
   globalThis.setTimeout = (fn, ms, ...rest) => {
     pauses.push(ms);
-    return realTimer(fn, 0, ...rest);
+    // межа часу мусить лишатись довшою за саму відповідь
+    return realTimer(fn, ms >= 5000 ? 40 : 0, ...rest);
   };
   globalThis.fetch = async (url, init) => {
     const u = String(url);
@@ -264,6 +265,7 @@ try {
       return json({ invoiceId: 'new', pageUrl: 'https://pay.test/new' });
     }
     if (u.includes('api.telegram.org')) {
+      if (net.tgHang && net.tgHang--) return new Promise(() => {});
       const took = net.tgOk;
       if (took) net.tg.push(JSON.parse(init.body).text);
       if (net.tgHeal) net.tgOk = true;
@@ -287,10 +289,10 @@ try {
   };
   const context = JSON.stringify({ orderNum: 'R-1', eventId: 'e1', userData: { em: ['x'] } });
   /* Свіжий воркер на випадок; kv — спільне сховище «між ізолятами» */
-  const setup = async (kv = store()) => {
+  const setup = async (kv = store(), ours = true) => {
     const worker = await freshWorker();
-    kv?.map?.set('purchase:inv-1', context);
-    Object.assign(net, { tries: 0, tg: [], tgOk: true, meta: [], bills: [], statement: [] });
+    if (ours) kv?.map?.set('purchase:inv-1', context);
+    Object.assign(net, { tries: 0, tg: [], tgOk: true, tgHang: 0, meta: [], bills: [], statement: [] });
     pauses = [];
     const env = { MONO_TOKEN: 'test', TG_TOKEN: 't', TG_CHAT: '1', META_CAPI_TOKEN: 'm', CAPI_PENDING: kv };
     const call = async (path, body, headers = {}, more = {}) => {
@@ -352,13 +354,19 @@ try {
     for (const status of [400, 404]) {
       bankSays({ errText: 'invoice not found' }, status);
       for (const news of ['success', 'reversed']) {
-        w = await setup();
+        w = await setup(store(), false);
         warned.length = 0;
         await w.letter({ status: news });
         assert.deepEqual([net.tg, net.meta, net.tries], [[], [], 1], 'чужий рахунок ' + status);
         assert.equal(warned[0][0], 'mono_webhook_foreign_invoice');
         assert.ok(!JSON.stringify(warned).includes('R-1'), 'у журналі без номера замовлення');
+        assert.equal(warned[0][1].invoiceId, 'inv-1', 'а рахунок названо');
       }
+      // той самий «не знайдено», але рахунок виставляли ми
+      w = await setup();
+      await w.letter({ status: 'success' });
+      assert.equal(net.tg.length, 1, 'свій рахунок не губиться: ' + status);
+      assert.match(net.tg[0], /^⚠️ НЕ ЗВІРЕНО З БАНКОМ: оплата 1000 грн/);
     }
 
     // --- банк мовчить: три спроби, і пишемо з позначкою
@@ -425,6 +433,19 @@ try {
     }
     assert.deepEqual(net.tg.map((x) => x.split('\n')[0]), [part, '↩️ ПОВЕРНЕНО 500 грн із 1000, лишилось 500 грн']);
 
+    // звірка відстала на одне повернення — віримо листу
+    const twice = [
+      [{ cancelList: [{ amount: 20000 }] }, { cancelList: [{ amount: 20000 }, { amount: 30000 }] }],
+      [{ finalAmount: 80000 }, { finalAmount: 50000 }]
+    ];
+    for (const [first, second] of twice) {
+      w = await setup();
+      bankSays({ status: 'reversed', ...first });
+      await w.letter({ status: 'reversed', ...first });
+      await w.letter({ status: 'reversed', ...second });
+      assert.deepEqual(net.tg.map((x) => x.split('\n')[0]), [part, '↩️ ПОВЕРНЕНО 500 грн із 1000, лишилось 500 грн']);
+    }
+
     // --- сховища немає або воно впало — усе одно пишемо
     bankSays({ status: 'success' });
     const broken = { get: async () => { throw new Error('KV'); }, put: async () => { throw new Error('KV'); } };
@@ -441,6 +462,12 @@ try {
     net.tgHeal = false;
     assert.equal(net.tg.length, 1, 'друга спроба в Telegram');
     assert.ok(pauses.includes(2000));
+
+    // Telegram завис: не чекаємо вічно, друга спроба йде
+    w = await setup();
+    net.tgHang = 1;
+    await Promise.race([w.letter({ status: 'success' }), new Promise((done) => realTimer(done, 3000))]);
+    assert.equal(net.tg.length, 1, 'після завислого Telegram пишемо вдруге');
 
     // Telegram не прийняв — позначки немає, повтор банку дійде
     w = await setup();
@@ -475,20 +502,25 @@ try {
       }
       return r.ok ? r.amount : r.error;
     };
-    const link = { type: 'pay-link', key: 'k' };
+    const link = { type: 'pay-link', key: 'k', subtotal: 1940 };
     assert.equal(await ask({ ...link, discount: 155 }), 1785, 'знижка рівня із замовлення');
     assert.equal(await ask({ ...link, promo: 'GONE', discount: 139 }), 1801, 'код уже закінчився');
     assert.equal(await ask({ ...link, promo: 'TEN', discount: 139, shipping: 90 }), 1891);
     assert.equal(await ask({ ...link, promo: 'TEN', discount: 0 }), 1940, 'менеджер зняв знижку');
     assert.equal(await ask({ ...link, discount: 99999 }), 1, 'не більша за товари');
+    /* Замовлення пише браузер: ціни ×10 проходять правила бази.
+       Сума товарів не з каталогу (або її не прислали) — рахуємо самі. */
+    for (const subtotal of [19400, 1941, 0, undefined, null, '1940'])
+      assert.equal(await ask({ ...link, promo: 'TEN', subtotal, discount: 1940 }), 1746, 'subtotal ' + subtotal);
     // стара адмінка й сміття — рахуємо самі, як раніше
     assert.equal(await ask({ ...link, promo: 'TEN' }), 1746);
     for (const junk of [null, '1000', -5, {}]) assert.equal(await ask({ ...link, promo: 'TEN', discount: junk }), 1746);
     // хто не довів, що він адмін, знижки собі не напише
     assert.equal(await ask({ ...link, discount: 1000 }, {}), 1940, 'ADMIN_KEY не заданий');
+    assert.equal(await ask({ ...link, key: undefined, discount: 1000 }, {}), 1940, 'ADMIN_KEY не заданий, і ключа не прислали');
     assert.match(String(await ask({ ...link, key: 'x', discount: 1000 })), /ключ/);
-    assert.equal(await ask({ type: 'pay-create', key: 'k', discount: 1000 }), 1940, 'pay-create із ключем');
-    assert.equal(await ask({ type: 'pay-create', discount: 1000 }), 1940, 'pay-create із підкинутим discount');
+    assert.equal(await ask({ type: 'pay-create', key: 'k', subtotal: 1940, discount: 1000 }), 1940, 'pay-create із ключем');
+    assert.equal(await ask({ type: 'pay-create', subtotal: 1940, discount: 1000 }), 1940, 'pay-create із підкинутим discount');
     console.log = quiet.log;
     console.log('✓ Посилання з адмінки: сума замовлення, і лише з ключем');
   } finally {

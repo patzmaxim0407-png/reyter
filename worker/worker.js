@@ -934,7 +934,8 @@ function firstImage(p) {
  *  доставка — від сайту, але в межах здорового глузду.
  *
  *  agreed — знижка, вже записана в замовленні: з нею коду й рівня
- *  не перераховуємо. Лише для запитів із ключем адміністратора. */
+ *  не перераховуємо. Лише для запитів із ключем адміністратора і
+ *  лише коли сума товарів (subtotal) збігається з каталогом. */
 async function priceOrder(d, idToken, agreed = null) {
   const products = await catalogueNow(idToken);
   const byId = new Map(products.map((p) => [String(p.id), p]));
@@ -962,6 +963,12 @@ async function priceOrder(d, idToken, agreed = null) {
   if (!lines.length) return { error: 'У замовленні немає жодного товару з каталогу' };
 
   const goods = lines.reduce((s, l) => s + l.price * l.qty, 0);
+
+  /* Замовлення пише браузер покупця, а правила бази звіряють знижку
+     лише з ЙОГО Ж сумою товарів: ціни ×10 і «знижка» на весь кошик
+     дали б рахунок на 1 грн. Тому беремо записане, тільки коли
+     товари там коштують стільки ж, скільки в каталозі. */
+  if (agreed !== null && d.subtotal !== goods) agreed = null;
 
   let off = agreed === null ? 0 : agreed;
   const code = String(d.promo || '').trim().toUpperCase().replace(/\s+/g, '');
@@ -1548,10 +1555,16 @@ const TOLD_TTL = 7 * 24 * 60 * 60;
 /* Банк уже дістав 200 і вдруге не напише: якби здались одразу,
    новина про гроші зникла б через секундний збій Telegram. */
 async function tgSure(env, text, entities) {
-  const sent = await tgSend(env, text, entities);
+  /* Telegram буває й не відмовляє, а мовчить: без межі часу до
+     другої спроби не дійшло б ніколи. */
+  const send = () => Promise.race([
+    tgSend(env, text, entities),
+    sleep(5000).then(() => ({ ok: false, error: 'Telegram мовчить' }))
+  ]);
+  const sent = await send();
   if (sent.ok) return sent;
   await sleep(2000);
-  return tgSend(env, text, entities);
+  return send();
 }
 
 /** true — про це вже знають: сказали щойно або раніше. */
@@ -1594,8 +1607,14 @@ async function moneyNews(env, ctx, w, credit) {
     ({ gift, bank } = await giftCredit(env, ctx, w, { pauses: [500, 1500, 3000], ledger: { tries: 2 } }));
   }
   if (bank === 'foreign') {
-    console.warn('mono_webhook_foreign_invoice', { status: w.status });
-    return;
+    /* Виставляючи рахунок, ми лишаємо про нього запис у KV. Є запис —
+       рахунок наш, хай банк на мить його й «не знайшов»: пишемо як
+       незвірене, бо вдруге банк про ці гроші не нагадає. */
+    const ours = env.CAPI_PENDING ? await env.CAPI_PENDING.get(metaKey(id)).catch(() => null) : null;
+    console.warn('mono_webhook_foreign_invoice', { status: w.status, invoiceId: id, ours: !!ours });
+    if (!ours) return;
+    bank = null;
+    gift = { ...gift, unsure: true };
   }
   if (!buy && gift.unsure) {
     const book = await giftLedger(env, ctx, 'order', { orderNum: ref }, { ms: 1500 });
@@ -1646,7 +1665,11 @@ async function moneyNews(env, ctx, w, credit) {
     }
   } else {
     const amount = Number(inv.amount) || 0;
-    const back = refundedKop(inv);
+    /* Стан той самий, а банк ще не знає про друге повернення — тоді
+       більша сума в листі. Без cancelList і finalAmount лист про суму
+       не каже нічого, і брати з нього нема чого. */
+    const said = w.cancelList || w.finalAmount != null ? refundedKop(w) : 0;
+    const back = Math.max(refundedKop(inv), said);
     const told = tellOnce(
       env,
       // часткових повернень буває кілька, і про кожне треба знати
