@@ -11,6 +11,7 @@ import { giftList, giftSet, type GiftCert, type GiftOp, type GiftSpend, type Gif
 import {
   CERT_GROUPS,
   askedSum,
+  buysToCheck,
   certGroup,
   findCerts,
   listTrouble,
@@ -90,7 +91,10 @@ export default function GiftsAdmin({ by }: { by: string }) {
     if (!certs || !d) return;
     let alive = true;
     void (async () => {
-      const nums = spendsToCheck(certs, new Date()).filter((x) => !present.current.has(x));
+      const now = new Date();
+      const nums = [...new Set([...spendsToCheck(certs, now), ...buysToCheck(certs, now)])].filter(
+        (x) => !present.current.has(x)
+      );
       try {
         for (let i = 0; i < nums.length; i += 30) {
           const snap = await getDocsFromServer(
@@ -166,7 +170,7 @@ export function GiftsView({
   );
   const shown = found.slice(0, limit);
 
-  async function run(op: GiftOp, amount: number, done: string) {
+  async function run(op: GiftOp, amount: number, done: string, free = false) {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
@@ -183,7 +187,7 @@ export function GiftsView({
         return;
       }
       toast(done, 'success');
-      await log(op.orderNum, op.op, amount).catch(() =>
+      await log(op.orderNum, free ? 'free' : op.op, amount).catch(() =>
         toast('Зроблено, але запис в історію замовлення не ліг')
       );
       await onRefresh();
@@ -216,6 +220,26 @@ export function GiftsView({
       { op: 'back', orderNum: s.orderNum, returned: s.returned, ...(part < max ? { amount: part } : {}) },
       part,
       fmt(part) + ' грн повернуто на ' + c.code + ' ✓'
+    );
+  }
+
+  async function onFree(c: GiftCert, s: GiftSpend) {
+    const sum = Math.max(0, s.amount - s.returned);
+    const yes = await ask({
+      title: 'Звільнити ' + fmt(sum) + ' грн на ' + c.code + '?',
+      text:
+        'Замовлення №' + s.orderNum + (s.due ? ' чекає доплати ' + fmt(s.due) + ' грн карткою' : ' ще не дійшло до списання') +
+        '. Після звільнення цими грошима можна буде розрахуватись деінде' +
+        (s.due ? ', а рахунок на доплату погасне.' : ', а за замовленням доведеться платити заново.'),
+      okText: 'Звільнити ' + fmt(sum) + ' грн',
+      danger: true
+    });
+    if (yes !== true) return;
+    await run(
+      { op: 'back', orderNum: s.orderNum, returned: s.returned },
+      sum,
+      fmt(sum) + ' грн звільнено на ' + c.code + ' ✓',
+      true
     );
   }
 
@@ -274,6 +298,7 @@ export function GiftsView({
 
   const { totals } = load;
   const lost = lostSpends(load.certs, missing);
+  const unsent = load.certs.filter((c) => c.state === 'active' && !c.spends.length && missing.has(c.orderNum));
   return (
     <>
       {lost.length ? (
@@ -299,6 +324,29 @@ export function GiftsView({
           </ul>
         </div>
       ) : null}
+      {unsent.length ? (
+        <div className="ao-error gf-lost" role="alert">
+          <b>Сертифікат оплачено, а замовлення немає в базі — покупець досі чекає</b>
+          <ul>
+            {unsent.map((c) => (
+              <li key={c.orderNum}>
+                <span>
+                  №{c.orderNum} · {c.code} · {fmt(c.nominal)} грн
+                  {c.info.buyer.name ? ' · ' + c.info.buyer.name : ''}
+                  {c.info.buyer.phone ? ' · ' + c.info.buyer.phone : ''}
+                </span>
+                <button className="btn btn--ghost btn--sm" type="button" onClick={() => setSearch(c.orderNum)}>
+                  Показати сертифікат
+                </button>
+              </li>
+            ))}
+          </ul>
+          <span>
+            Напишіть покупцеві й надішліть код за даними нижче. Якщо замовлення видалили навмисно, а гроші
+            повернули — заблокуйте сертифікат, і він звідси зникне.
+          </span>
+        </div>
+      ) : null}
       <div className="ao-stats">
         <div className="ao-stat">
           <b>{fmt(totals.sold)} грн</b>
@@ -312,6 +360,25 @@ export function GiftsView({
           <b>{fmt(totals.left)} грн</b>
           <span>на балансах — ще прийдуть товаром</span>
         </div>
+        {/* Старий воркер цих трьох не рахує — тоді й не показуємо. */}
+        {totals.held ? (
+          <div className="ao-stat">
+            <b>{fmt(totals.held)} грн</b>
+            <span>відкладено під неоплачені замовлення</span>
+          </div>
+        ) : null}
+        {totals.frozen ? (
+          <div className="ao-stat">
+            <b>{fmt(totals.frozen)} грн</b>
+            <span>на заблокованих</span>
+          </div>
+        ) : null}
+        {totals.refunded ? (
+          <div className="ao-stat">
+            <b>{fmt(totals.refunded)} грн</b>
+            <span>повернуто покупцям — у «продано» не входить</span>
+          </div>
+        ) : null}
         <div className="ao-stat">
           <b>{fmt(totals.waiting)}</b>
           <span>не оплачено</span>
@@ -358,6 +425,7 @@ export function GiftsView({
                 missing={missing}
                 busy={busy}
                 onBack={(s) => void onBack(c, s)}
+                onFree={(s) => void onFree(c, s)}
                 onBlock={() => void onBlock(c)}
                 onUnblock={() => void onUnblock(c)}
               />
@@ -404,6 +472,7 @@ function CertCard({
   missing,
   busy,
   onBack,
+  onFree,
   onBlock,
   onUnblock
 }: {
@@ -411,6 +480,7 @@ function CertCard({
   missing: ReadonlySet<string>;
   busy: boolean;
   onBack(s: GiftSpend): void;
+  onFree(s: GiftSpend): void;
   onBlock(): void;
   onUnblock(): void;
 }) {
@@ -440,7 +510,7 @@ function CertCard({
 
       {c.held ? (
         <p className="ao-note">
-          Ще {fmt(c.held)} грн відкладено під замовлення, які чекають доплати.
+          Ще {fmt(c.held)} грн відкладено під неоплачені замовлення.
         </p>
       ) : null}
       {c.note ? <p className="ao-note">Примітка: {c.note}</p> : null}
@@ -491,7 +561,9 @@ function CertCard({
                 {lost ? <b>№{s.orderNum}</b> : <a href={orderHref(s.orderNum)}>№{s.orderNum}</a>}
                 <span>
                   {s.state === 'held'
-                    ? 'чекає доплати ' + fmt(s.due) + ' грн'
+                    ? s.due
+                      ? 'відкладено, чекає доплати ' + fmt(s.due) + ' грн'
+                      : 'відкладено, ще не списано'
                     : s.state === 'back' || !net
                       ? 'повернуто'
                       : s.returned
@@ -501,6 +573,11 @@ function CertCard({
                   {lost ? <em>Замовлення немає в базі — поверніть гроші на сертифікат</em> : null}
                 </span>
                 <b>{fmt(s.state === 'back' ? s.amount : net)} грн</b>
+                {s.state === 'held' && net > 0 ? (
+                  <button className="btn btn--ghost btn--sm" type="button" disabled={busy} onClick={() => onFree(s)}>
+                    Звільнити
+                  </button>
+                ) : null}
                 {s.state === 'spent' && net > 0 ? (
                   <button
                     className={'btn btn--sm ' + (lost ? 'btn--primary' : 'btn--ghost')}

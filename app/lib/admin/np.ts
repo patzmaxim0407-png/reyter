@@ -602,6 +602,11 @@ export async function placeByRef(
   };
 }
 
+/** Чи посилання веде туди ж, що й текст адреси. */
+export function placeMatches(place: NpPlace, city: string, number: string): boolean {
+  return place.number === number && city.toLowerCase().includes(place.cityName.toLowerCase());
+}
+
 /** Створити накладну. Повертає її номер. */
 export async function createWaybill(
   cab: Cabinet | null,

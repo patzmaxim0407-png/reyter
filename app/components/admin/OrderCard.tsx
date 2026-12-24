@@ -25,6 +25,7 @@ import {
   giftBadge,
   giftNote,
   noParcel,
+  strayText,
   orderMoney,
   trustedOrder
 } from '@/lib/admin/gifts';
@@ -114,6 +115,9 @@ export default function OrderCard({
   moneyBusy,
   onGiftBack,
   onGiftApply,
+  onGiftTake,
+  onGiftFree,
+  onGiftDrop,
   embedded,
   onSendTtn,
   onMakeTtn,
@@ -168,6 +172,12 @@ export default function OrderCard({
   onGiftBack?(amount?: number): void;
   /** Списати із сертифіката за кодом. */
   onGiftApply?(): void;
+  /** Списати відкладене, коли доплати не треба. */
+  onGiftTake?(): void;
+  /** Звільнити відкладене під неоплачене замовлення. */
+  onGiftFree?(): void;
+  /** Прибрати код, за яким нічого не списано. */
+  onGiftDrop?(): void;
   /** Картка стоїть під рядком черги, який уже сказав номер,
    *  імʼя, адресу й суму. Повторювати це вдруге — не «докладно»,
    *  а шум; та й розкривати вдруге те, що вже розкрито, нікому
@@ -195,6 +205,7 @@ export default function OrderCard({
   const giftOff = Math.max(0, Math.round(Number(o.total) || 0) - cash.due);
   const giftMark = giftBadge(cash);
   const giftSays = giftNote(cash);
+  const stray = strayText(o, gifts);
   const hasTtn = !!String(o.ttn || '').trim();
   /* Відправлено без накладної — найдорожча забудькуватість у
      цьому вікні: покупець уже чекає, а сказати йому нічого.
@@ -397,7 +408,7 @@ export default function OrderCard({
               {a.text}
             </p>
           ))}
-          {buy ? <GiftBlock o={o} buy={buy} offline={!gifts} /> : null}
+          {buy ? <GiftBlock o={trustedOrder(o, gifts)} buy={buy} offline={!gifts} /> : null}
 
           <div className="ao-card__items">
             {(o.items ?? []).map((i, n) => (
@@ -513,6 +524,7 @@ export default function OrderCard({
             {giftSays ? (
               <p className={'ao-note' + (giftSays.bad ? ' ao-note--gap' : '')}>{giftSays.text}</p>
             ) : null}
+            {stray ? <p className="ao-note ao-note--gap">{stray}</p> : null}
             {/* Тривога стоїть саме тут, під числами, яких вона
                 стосується: інакше менеджер прочитає її й піде
                 шукати, про що вона. */}
@@ -586,8 +598,13 @@ export default function OrderCard({
             ) : null}
 
             <span className="ao-pay__acts">
-              {onPayLink && !(pay && isPaid(pay.state)) && !cash.covered ? (
-                <button className="btn btn--ghost btn--sm" type="button" onClick={onPayLink}>
+              {onGiftTake && cash.state === 'pending' && st !== 'cancelled' ? (
+                <button className="btn btn--primary btn--sm" type="button" disabled={moneyBusy} onClick={onGiftTake}>
+                  Списати {fmt(cash.held)} грн
+                </button>
+              ) : null}
+              {onPayLink && !(pay && isPaid(pay.state)) && !cash.covered && cash.state !== 'pending' ? (
+                <button className="btn btn--ghost btn--sm" type="button" disabled={moneyBusy} onClick={onPayLink}>
                   Надіслати посилання на оплату
                 </button>
               ) : null}
@@ -621,6 +638,16 @@ export default function OrderCard({
               ['none', 'missing', 'back'].includes(cash.state) ? (
                 <button className="btn btn--ghost btn--sm" type="button" disabled={moneyBusy} onClick={onGiftApply}>
                   Списати з сертифіката
+                </button>
+              ) : null}
+              {onGiftFree && cash.held > 0 ? (
+                <button className="btn btn--ghost btn--sm" type="button" disabled={moneyBusy} onClick={onGiftFree}>
+                  Звільнити відкладене
+                </button>
+              ) : null}
+              {onGiftDrop && st !== 'done' && st !== 'cancelled' && ['missing', 'back'].includes(cash.state) ? (
+                <button className="btn btn--ghost btn--sm" type="button" disabled={moneyBusy} onClick={onGiftDrop}>
+                  Прибрати сертифікат із замовлення
                 </button>
               ) : null}
               {onGiftBack && cash.confirmed > 0 && st !== 'cancelled' ? (

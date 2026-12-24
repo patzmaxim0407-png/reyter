@@ -29,8 +29,9 @@ import {
   type NoPromoHint,
   type OrderDialogs
 } from '@/lib/admin/orders';
-import { noParcel } from '@/lib/admin/gifts';
-import { giftNormalize, giftPayOf, isGiftBuy, isGiftItem } from '@/lib/gift';
+import { noParcel, orderMoney, receiverOf } from '@/lib/admin/gifts';
+import { giftBuyOf, giftNormalize, giftPayOf, isGiftBuy, isGiftItem } from '@/lib/gift';
+import type { GiftMap } from '@/lib/pay';
 import { hasInvDoc, sizeQty, unitQty } from '@/lib/admin/stock';
 import { promoFetch } from '@/lib/firebase';
 import { t } from '@/lib/i18n';
@@ -60,6 +61,8 @@ export default function ManualOrder({
   orders,
   by,
   onGift,
+  onGiftDrop,
+  gifts,
   onClose,
   onDone
 }: {
@@ -72,6 +75,9 @@ export default function ManualOrder({
   by: string;
   /** Списати щойно створене замовлення із сертифіката. */
   onGift?(o: AdminOrder, code: string): void;
+  /** Прибрати із замовлення код, за яким нічого не списано. */
+  onGiftDrop?(o: AdminOrder): void;
+  gifts?: GiftMap | null;
   onClose(): void;
   onDone(): void;
 }) {
@@ -93,6 +99,8 @@ export default function ManualOrder({
   const [status, setStatus] = useState<OrderStatus>('new');
   const [source, setSource] = useState('Дзвінок');
   const [giftCode, setGiftCode] = useState('');
+  /* Хто забере друкований, куплений у подарунок. */
+  const [taker, setTaker] = useState({ name: '', phone: '' });
   const [progress, setProgress] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -131,6 +139,7 @@ export default function ManualOrder({
       notify: false
     });
     setAddr(toForm(cu as never));
+    setTaker(giftBuyOf(order)?.receiver ? receiverOf(order) : { name: '', phone: '' });
     setRows(manualRows(order.items, () => 'r' + ++seq));
     setSource(String((order as { source?: string }).source ?? 'Дзвінок'));
     /* Стежимо за НОМЕРОМ замовлення, а не за обʼєктом.
@@ -214,7 +223,12 @@ export default function ManualOrder({
   /* Номінал, послугу й доставку сертифіката тримає реєстр: рахунок
      виставляють за ним, і правка тут лише розвела б два числа. */
   const buying = !!order && isGiftBuy(order);
-  const paidByGift = giftPayOf(order);
+  /* Сертифікат — із живого замовлення: поки форма відкрита, його
+     могли списати чи прибрати з картки. */
+  const live = order ? orders.find((x) => x._id === order._id) ?? order : null;
+  const paidByGift = giftPayOf(live);
+  const unused = !!live && !!paidByGift && ['missing', 'back'].includes(orderMoney(live, gifts).state);
+  const forOther = buying && !noParcel(order!) && giftBuyOf(order)?.who === 'other';
 
   if (!open) return null;
 
@@ -251,10 +265,14 @@ export default function ManualOrder({
       return toast('Код сертифіката набрано не повністю: після RG має бути десять знаків');
     }
 
+    if (forOther && !sealed && (!taker.name.trim() || taker.phone.replace(/\D/g, '').length < 10)) {
+      return toast('Впишіть імʼя й повний телефон отримувача');
+    }
+
     setBusy(true);
     try {
       const res = await createManualOrder(
-        { ...form, address: fromForm(addr) },
+        { ...form, address: fromForm(addr), ...(forOther ? { receiver: taker } : {}) },
         normalized,
         c,
         {
@@ -264,7 +282,8 @@ export default function ManualOrder({
           by,
           status,
           source,
-          editing: order,
+          editing: live,
+          gift: !!giftNormalize(giftCode),
           onProgress: setProgress
         }
       );
@@ -374,7 +393,7 @@ export default function ManualOrder({
           {buying ? (
             <p className="ao-note ao-note--locked">
               Це купівля сертифіката: номінал, послугу, доставку й імʼя на ньому тримає реєстр, тож
-              тут їх не змінити. Поправити можна дані покупця{noParcel(order!) ? '' : ' й адресу'}.
+              тут їх не змінити. Поправити можна дані покупця{noParcel(order!) ? '' : forOther ? ', отримувача й адресу' : ' й адресу'}.
             </p>
           ) : null}
 
@@ -396,6 +415,31 @@ export default function ManualOrder({
               v={addr}
               set={(patch) => setAddr((a) => ({ ...a, ...patch }))}
             />
+            {forOther ? (
+              <div className="a-grid-2">
+                <div className="field">
+                  <label htmlFor="noTaker">Отримувач *</label>
+                  <input
+                    id="noTaker"
+                    autoComplete="off"
+                    value={taker.name}
+                    onChange={(e) => setTaker((v) => ({ ...v, name: e.target.value }))}
+                  />
+                  <p className="field__hint">Хто забере сертифікат — на нього й накладна.</p>
+                </div>
+                <div className="field">
+                  <label htmlFor="noTakerPhone">Телефон отримувача *</label>
+                  <input
+                    id="noTakerPhone"
+                    type="tel"
+                    autoComplete="off"
+                    placeholder="+380..."
+                    value={taker.phone}
+                    onChange={(e) => setTaker((v) => ({ ...v, phone: e.target.value }))}
+                  />
+                </div>
+              </div>
+            ) : null}
           </fieldset>
           </>
           )}
@@ -747,7 +791,14 @@ export default function ManualOrder({
               <span>{paidByGift ? 'Разом' : 'До сплати'}</span>
               <span>{fmt(total)} грн</span>
             </div>
-            {paidByGift ? (
+            {unused && onGiftDrop ? (
+              <p className="ao-note">
+                Вписано сертифікат {paidByGift!.code}, але за ним нічого не списано.{' '}
+                <button className="btn btn--ghost btn--sm" type="button" onClick={() => onGiftDrop(live!)}>
+                  Прибрати сертифікат із замовлення
+                </button>
+              </p>
+            ) : paidByGift ? (
               <p className="ao-note">
                 Частину суми закриває сертифікат {paidByGift.code}. Скільки доплатити й чи не списано
                 зайвого, після збереження покаже картка замовлення.
