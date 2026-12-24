@@ -70,6 +70,13 @@ function ukrainian(): Term[] {
       ]
     },
     {
+      title: 'Подарунковий сертифікат',
+      body: [
+        'За покупку, оплачену сертифікатом, бали нараховуються повністю — так само, як за оплачену карткою.',
+        'За купівлю самого сертифіката балів немає: їх отримає той, хто ним розрахується.'
+      ]
+    },
+    {
       title: 'Рівні та знижка',
       body: ['Чим більше балів — тим вищий рівень, а рівень дає постійну знижку на все.'],
       list: ladder('uk'),
@@ -149,6 +156,13 @@ function english(): Term[] {
         'One hryvnia spent — one point. Points are counted from what you actually paid: after every discount and without the delivery cost.',
         'Points are credited once the order is completed — that is, once you have received it. Not before: an order can still be cancelled or left uncollected.',
         'Kopiykas do not count: ₴999.90 earns 999 points.'
+      ]
+    },
+    {
+      title: 'Gift cards',
+      body: [
+        'A purchase paid with a gift card earns points in full — just like one paid by card.',
+        'Buying the gift card itself earns none: the points go to whoever pays with it.'
       ]
     },
     {

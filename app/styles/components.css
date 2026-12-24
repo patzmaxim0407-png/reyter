@@ -1309,6 +1309,92 @@
   color: var(--c-red);
 }
 
+/* ---------- Оплата сертифікатом ----------
+   Код із 14 знаків не має ламатись посеред групи, а хрестик на
+   бейджі — вимагати влучання нігтем. */
+.checkout-code {
+  white-space: nowrap;
+}
+
+.checkout .promo input,
+.checkout .promo .btn {
+  min-height: 44px;
+}
+
+.checkout .promo--on {
+  align-items: center;
+}
+
+.checkout .promo__badge {
+  min-width: 0;
+}
+
+.checkout .promo__badge b {
+  white-space: nowrap;
+}
+
+.checkout .promo__sum {
+  white-space: nowrap;
+}
+
+.checkout .promo__remove {
+  width: 44px;
+  height: 44px;
+  margin: -0.45rem -0.5rem -0.45rem 0;
+}
+
+.checkout .promo__remove:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--c-blue) 45%, transparent);
+  outline-offset: -3px;
+}
+
+/* «Разом» перед сертифікатом — уже не підсумок, але ще й не
+   рядок товару. */
+.checkout-summary .checkout-total {
+  font-weight: 700;
+}
+
+.checkout-leaving {
+  padding-block: clamp(36px, 8vh, 88px);
+  text-align: center;
+  color: var(--c-muted);
+}
+
+.checkout-later {
+  margin: 10px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--c-muted);
+}
+
+.paybox__gift {
+  flex: 1 0 100%;
+  font-size: 0.86rem;
+  font-weight: 500;
+}
+
+.order-card__money {
+  display: grid;
+  gap: 0.2rem;
+  margin: 0 0 0.5rem;
+  font-size: 0.86rem;
+}
+
+.order-card__money div {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.order-card__money dt {
+  color: var(--c-muted);
+}
+
+.order-card__money dd {
+  margin: 0;
+  white-space: nowrap;
+}
+
 /* ---------- Персональні знижки в кабінеті ---------- */
 .mypromo {
   background: var(--c-paper);

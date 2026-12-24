@@ -6,10 +6,17 @@ import { useLang } from './LangProvider';
 /* Крокомір доставки. Порожній список кроків означає скасоване
    замовлення: шлях обірвався, і замість нього — один рядок. */
 
-export default function Tracker({ status }: { status?: string | null }) {
+export default function Tracker({
+  status,
+  online
+}: {
+  status?: string | null;
+  /** Електронний сертифікат: без пакування й посилки. */
+  online?: boolean;
+}) {
   const { t } = useLang();
-  const steps = trackerSteps(status, t);
-  const hint = trackerHint(status, t);
+  const steps = trackerSteps(status, t, online);
+  const hint = trackerHint(status, t, online);
 
   if (!steps.length) return <div className="tracker tracker--cancelled">{hint}</div>;
 

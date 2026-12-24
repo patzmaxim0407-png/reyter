@@ -13,6 +13,8 @@ import { useCart } from './CartProvider';
 import * as cart from '@/lib/cart';
 import * as fb from '@/lib/firebase';
 import { repeatOrder } from '@/lib/account';
+import { giftBuyOf } from '@/lib/gift';
+import { payAgainOrder, type PayAgainOrder } from '@/lib/gift-checkout';
 import type { Catalogue } from '@/lib/catalog';
 import type { OrderItem } from '@/lib/types';
 
@@ -35,16 +37,16 @@ export interface Row extends OrderView {
   message?: string;
   /** Чинний рахунок Monobank, як його бачить магазин. */
   payInvoiceId?: string;
-  /* Без цих трьох повторний рахунок виходив на іншу суму, ніж
-     стоїть у замовленні. */
-  promoCode?: string;
-  shipping?: number;
-  loyaltyOff?: number;
+  /** Усе для повторного рахунку на ту саму суму. */
+  pay: PayAgainOrder;
+  /** Скільки з суми заплатили грошима, а не сертифікатом. */
+  due: number;
 }
 
 export type OrdersMode = 'cloud' | 'local' | 'down';
 
 export function toRow(o: Record<string, unknown>): Row {
+  const pay = payAgainOrder(o);
   return {
     num: String(o.num ?? ''),
     date: String(o.date ?? ''),
@@ -57,9 +59,17 @@ export function toRow(o: Record<string, unknown>): Row {
        спроба оплати — інакше посилання з листа лишалося б живим
        поруч із новим, і заплатити можна було б двічі. */
     payInvoiceId: typeof o.payInvoiceId === 'string' ? o.payInvoiceId : '',
-    promoCode: typeof o.promoCode === 'string' ? o.promoCode : '',
-    shipping: Number(o.shipping) || 0,
-    loyaltyOff: Number(o.loyaltyOff) || 0
+    pay,
+    due: pay.due,
+    money: {
+      goods: Number(o.subtotal) || 0,
+      discount: Number(o.discount) || 0,
+      promoCode: pay.promo,
+      shipping: pay.shipping,
+      gift: pay.gift,
+      due: pay.due
+    },
+    online: pay.buy && giftBuyOf(o)?.kind === 'online'
   };
 }
 
@@ -176,11 +186,7 @@ export default function OrdersTab({
                  було б запрошенням до помилки. */
               o.items?.length ? (
                 <PayAgain
-                  num={o.num}
-                  items={o.items.map((i) => ({ id: i.id, size: i.size ?? '', qty: Number(i.qty) || 1 }))}
-                  promo={o.promoCode}
-                  shipping={o.shipping}
-                  loyalty={!!o.loyaltyOff}
+                  order={o.pay}
                   invoiceId={o.payInvoiceId}
                   lang={lang}
                   small
@@ -188,7 +194,8 @@ export default function OrdersTab({
                 />
               ) : null
             }
-            onRepeat={() => repeat(o)}
+            // сертифікат у кошик не покладеш — його купують на своїй сторінці
+            onRepeat={o.pay.buy ? undefined : () => repeat(o)}
             onCopy={o.message ? () => void copy(o.message ?? '', toast, t) : undefined}
             onCopyTtn={() => void copy(o.ttn ?? '', toast, t)}
           />

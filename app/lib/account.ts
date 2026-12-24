@@ -88,14 +88,33 @@ function currentIndex(steps: StatusInfo[], status: string | null | undefined): n
   return i < 0 ? 0 : i;
 }
 
+/* Електронний сертифікат нікуди не їде: пакування й посилки в
+   нього немає, тож кроків три і підказки свої. */
+const ONLINE_HINTS: Partial<Record<OrderStatus, string>> = {
+  new: 'giftpay.stNew',
+  confirmed: 'giftpay.stConfirmed',
+  done: 'giftpay.stDone'
+};
+
+/** Менеджер міг за звичкою поставити «Пакуємо» — для покупця це
+ *  однаково «готуємо сертифікат». */
+export function onlineStatus(status: string | null | undefined): OrderStatus {
+  if (status === 'packing' || status === 'shipped') return 'confirmed';
+  return ORDER_STATUSES.find((s) => s === status) ?? 'new';
+}
+
 /** Кроки доставки з поточним положенням замовлення.
  *  Порожній масив — замовлення скасоване: шлях обірвався, і
  *  показувати пройдені кроки було б неправдою. */
-export function trackerSteps(status: string | null | undefined, t: Translate): TrackerStep[] {
+export function trackerSteps(
+  status: string | null | undefined,
+  t: Translate,
+  online = false
+): TrackerStep[] {
   if (status === 'cancelled') return [];
 
-  const steps = pathSteps(t);
-  const idx = currentIndex(steps, status);
+  const steps = pathSteps(t).filter((s) => !online || ONLINE_HINTS[s.id]);
+  const idx = currentIndex(steps, online ? onlineStatus(status) : status);
   return steps.map((s, i) => ({
     id: s.id,
     title: s.title,
@@ -107,8 +126,9 @@ export function trackerSteps(status: string | null | undefined, t: Translate): T
 /** Рядок під крокоміром: чого чекати на поточному кроці.
  *  У скасованого замовлення кроків немає, тож підказка заміняє
  *  собою весь крокомір — як і в старому кабінеті. */
-export function trackerHint(status: string | null | undefined, t: Translate): string {
+export function trackerHint(status: string | null | undefined, t: Translate, online = false): string {
   if (status === 'cancelled') return t('st.cancelledFull');
+  if (online) return t(ONLINE_HINTS[onlineStatus(status)] ?? 'giftpay.stNew');
 
   const steps = pathSteps(t);
   return steps[currentIndex(steps, status)].hint;

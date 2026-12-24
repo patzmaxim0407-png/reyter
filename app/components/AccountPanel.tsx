@@ -253,7 +253,9 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
 
   const stats = useMemo(() => {
     const orders = rows?.length ?? 0;
-    const spent = (rows ?? []).reduce((sum, o) => sum + (Number(o.total) || 0), 0);
+    /* Без сплаченого сертифікатом: ті гроші вже враховані, коли
+       його купували. */
+    const spent = (rows ?? []).reduce((sum, o) => sum + o.due, 0);
     const live = (promos ?? []).filter((p) => promoLive(p, t).ok).length;
     return { orders, spent, live };
   }, [rows, promos, t]);

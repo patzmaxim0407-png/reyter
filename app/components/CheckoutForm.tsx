@@ -24,13 +24,39 @@ import {
   type AddressForm,
   type SavedAddress
 } from '@/lib/address';
-import { buildOrder, checkCustomer, withoutShipping, MESSENGERS, type Confirm, type Customer } from '@/lib/order';
+import { buildOrder, checkCustomer, orderNumber, withoutShipping, MESSENGERS, type Confirm, type Customer } from '@/lib/order';
 import { freeReached, quote, underwearSum, type Quote } from '@/lib/delivery';
 import { customsBlock, parcelWeight } from '@/lib/customs';
 import { orderPlaced } from '@/lib/notify';
+import type { PayInvoice } from '@/lib/pay';
 import PayAgain from './PayAgain';
 import CheckoutGoogleAuth from './CheckoutGoogleAuth';
-import { promoCheck, promoMessage, promoSaveCode, promoSavedCode, type Promo } from '@/lib/promo';
+import {
+  giftSaveCode,
+  giftSavedCode,
+  promoCheck,
+  promoMessage,
+  promoSaveCode,
+  promoSavedCode,
+  type Promo
+} from '@/lib/promo';
+import { giftCheck } from '@/lib/gift-api';
+import {
+  giftBill,
+  giftReasonKey,
+  giftSplit,
+  giftTryDone,
+  giftTryRead,
+  giftTrySave,
+  giftUsable,
+  payAgainOrder,
+  readCode,
+  withGift,
+  type GiftApplied,
+  type GiftTry,
+  type GiftVerdict,
+  type PayAgainOrder
+} from '@/lib/gift-checkout';
 import { metaCartParams, trackMeta } from '@/lib/meta';
 
 /* ============================================================
@@ -74,6 +100,16 @@ export default function CheckoutForm() {
   const [promoMsg, setPromoMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [promoBusy, setPromoBusy] = useState(false);
 
+  /* Сертифікат — окремо від промокоду: це не знижка, а гроші, і
+     діють вони разом. Залишок від кошика не залежить, тож воркера
+     на кожну зміну кількості не питаємо. */
+  const [gift, setGift] = useState<GiftApplied | null>(null);
+  const [giftBusy, setGiftBusy] = useState(false);
+  /* Номер, під яким сертифікат уже пробували списати. Живе, доки
+     замовлення не записане: загублена відповідь і повтор під новим
+     номером списали б гроші двічі. */
+  const giftTry = useRef<GiftTry>({ nums: {}, previous: [] });
+
   const [user, setUser] = useState<User | null>(null);
   /* Окремий прапорець не дає гостьовому Google-блоку мигнути
      залогіненому покупцеві, поки Firebase відновлює сесію. */
@@ -86,6 +122,9 @@ export default function CheckoutForm() {
 
   const [bad, setBad] = useState<{ field: string; text: string } | null>(null);
   const [sending, setSending] = useState(false);
+  /* Замовлення прийняте, /thanks відкривається: кошик уже порожній,
+     але «у кошику порожньо» — не те, що людина має зараз побачити. */
+  const [leaving, setLeaving] = useState(false);
 
   const nameRef = useRef<HTMLInputElement>(null);
   const phoneRef = useRef<HTMLInputElement>(null);
@@ -208,7 +247,7 @@ export default function CheckoutForm() {
     };
   }
 
-  async function applyPromo(code: string, silent = false) {
+  async function applyPromo(code: string, silent = false): Promise<boolean> {
     setPromoBusy(true);
     const who = user?.email ?? '';
     const found = (await fb.promoFetch(code)) as Promo | null;
@@ -226,7 +265,7 @@ export default function CheckoutForm() {
       setPartial(!!res.partial);
       setPromoMsg(null);
       promoSaveCode(code);
-      return;
+      return true;
     }
     setPromo(null);
     setDiscount(0);
@@ -235,6 +274,68 @@ export default function CheckoutForm() {
     /* Мовчки — коли код підтягнувся зі сховища сам: покупець
        щойно нічого не вводив, і докір йому ні за що */
     if (!silent) setPromoMsg({ ok: false, text: promoMessage(res, found, promoDeps(!who)) });
+    return false;
+  }
+
+  async function workerUrl(): Promise<string> {
+    const settings = (await fb.loadNotifySettings()) as { workerUrl?: string } | null;
+    return String(settings?.workerUrl || '');
+  }
+
+  function dropGift() {
+    setGift(null);
+    giftSaveCode('');
+  }
+
+  async function applyGift(code: string): Promise<boolean> {
+    if (!code) {
+      setPromoMsg({ ok: false, text: t('giftpay.shape') });
+      return false;
+    }
+    setGiftBusy(true);
+    try {
+      const url = await workerUrl();
+      const res = await giftCheck(url, code);
+      let left = res.valid ? res.left : 0;
+
+      /* Код уже пробували під нашим номером, а відповіді не
+         дочекались — можливо, гроші списались саме тоді. */
+      const mine = giftTry.current.nums[code];
+      if (mine && res.ok && (res.valid || res.reason === 'empty')) {
+        const { orderPaid } = await import('@/lib/pay');
+        left = giftUsable(left, await orderPaid(url, mine));
+      }
+
+      if (left > 0) {
+        setGift({ code, left });
+        setPromoMsg(null);
+        giftSaveCode(code);
+        return true;
+      }
+      /* Немає звʼязку — про сам код нічого не відомо, тож збережений
+         не стираємо. */
+      if (res.ok) giftSaveCode('');
+      setPromoMsg({
+        ok: false,
+        text: t(giftReasonKey(!res.ok ? '' : res.valid ? 'empty' : res.reason))
+      });
+      return false;
+    } finally {
+      setGiftBusy(false);
+    }
+  }
+
+  /* Поле одне: котрий це код, вирішуємо за його виглядом. */
+  async function applyCode(raw: string): Promise<boolean> {
+    const input = readCode(raw);
+    if (!input) return false;
+    const taken = input.kind === 'gift' ? gift : promo;
+    if (taken) {
+      const text = t(input.kind === 'gift' ? 'giftpay.second' : 'giftpay.secondPromo');
+      setPromoMsg({ ok: false, text });
+      return false;
+    }
+    return input.kind === 'gift' ? applyGift(input.code) : applyPromo(input.code);
   }
 
   /* Раніше застосований код перечитуємо з бази: адмін міг його
@@ -242,6 +343,12 @@ export default function CheckoutForm() {
   useEffect(() => {
     const saved = promoSavedCode();
     if (saved) void applyPromo(saved, true);
+
+    /* Про сертифікат, на відміну від промокоду, кажемо й тоді, коли
+       він не підійшов: інакше людина певна, що ним уже платить. */
+    giftTry.current = giftTryRead();
+    const card = giftSavedCode();
+    if (card) void applyGift(card);
     // разово, на монтуванні
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -366,7 +473,13 @@ export default function CheckoutForm() {
   const shipInTotal = payShip === 'order' ? shipCost : 0;
   const total = goods + shipInTotal;
 
-  const canSubmit = lines.length > 0 && !sending;
+  const split = gift ? giftSplit(goods, shipInTotal, gift) : null;
+  /** Платити карткою нічого: ні банку, ні його сторінки не буде. */
+  const covered = !!split && split.due === 0;
+
+  /* Поки сертифікат перевіряється, форму не відправляємо: людина
+     заплатила б повну суму, маючи код у руках. */
+  const canSubmit = lines.length > 0 && !sending && !giftBusy;
 
   async function submit() {
     if (!canSubmit) return;
@@ -493,7 +606,7 @@ export default function CheckoutForm() {
          лежати в самому замовленні — телефон потім відредагують
          в адмінці, і порахувати його заново вже не вийде. */
       const { trackKey, trackCreate } = await import('@/lib/track');
-      const key = await trackKey(order.num, customer.phone);
+      let key = await trackKey(order.num, customer.phone);
 
       /* Рахунок виставляємо ДО запису замовлення: його номер має
          лягти в сам документ, а дописати поле потім покупець уже
@@ -511,18 +624,47 @@ export default function CheckoutForm() {
          повірити браузеру на слово. */
       const idToken = user ? await user.getIdToken().catch(() => '') : '';
 
-      const bill = await payCreate(String(settings?.workerUrl || ''), {
-        idToken,
-        loyalty: loyaltyOn && !!member,
-        orderNum: order.num,
-        items: order.items.map((i) => ({ id: i.id, size: i.size || '', qty: i.qty })),
-        promo: code,
-        shipping: shipInTotal,
-        email: customer.email,
-        phone: customer.phone,
-        meta: metaBrowserContext(),
-        lang: 'uk'
-      });
+      const invoice = (num: string, previous: string[], card?: string) =>
+        payCreate(String(settings?.workerUrl || ''), {
+          idToken,
+          loyalty: loyaltyOn && !!member,
+          orderNum: num,
+          items: order.items.map((i) => ({ id: i.id, size: i.size || '', qty: i.qty })),
+          promo: code,
+          shipping: shipInTotal,
+          email: customer.email,
+          phone: customer.phone,
+          meta: metaBrowserContext(),
+          lang: 'uk',
+          previous,
+          gift: card
+        });
+
+      const memo = giftTry.current;
+      let bill: PayInvoice;
+      if (gift) {
+        const done = await giftBill({
+          goods,
+          shipping: shipInTotal,
+          gift,
+          memo,
+          save: (m) => giftTrySave(m),
+          newNum: () => orderNumber(new Date(), undefined, { digits: 5 }),
+          create: (num, previous) => invoice(num, previous, gift.code)
+        });
+        /* Далі — лише коли воркер підтвердив рівно ті числа, що на
+           екрані. Інакше замовлення не пишемо: без рахунку воно
+           лишилось би неоплаченим, а сертифікат — списаним. */
+        if (done.verdict.do !== 'write') {
+          giftStop(done.verdict, done.num);
+          return;
+        }
+        bill = done.bill;
+        order = withGift(order, done.num, { code: gift.code, off: done.verdict.off }, t);
+        key = await trackKey(order.num, customer.phone);
+      } else {
+        bill = await invoice(order.num, memo.previous);
+      }
       if (bill.ok && bill.invoiceId) {
         order.payInvoiceId = bill.invoiceId;
         rememberInvoice(order.num, bill.invoiceId);
@@ -564,13 +706,22 @@ export default function CheckoutForm() {
       saved.unshift({ ...order, _id: id, trackKey: key } as never);
       cart.saveOrders(saved.slice(0, 50));
 
+      /* Замовлення віддано магазинові: наступне з цим самим кодом —
+         уже інше, і номер йому потрібен свій. */
+      if (gift || memo.previous.length) {
+        giftTryDone(memo, gift?.code ?? '');
+        giftTrySave(memo);
+      }
+
       if (code) void fb.promoConsume(code, order.customer.email || user?.email || '');
       void fb
         .loadNotifySettings()
-        .then((s) => orderPlaced(s as { workerUrl?: string } | null, order, 'uk', t));
+        .then((s) => orderPlaced(s as { workerUrl?: string } | null, order, 'uk', t, bill.gift?.left));
 
+      if (bill.paid) setLeaving(true);
       clear();
       promoSaveCode('');
+      giftSaveCode('');
 
       /* Рахунок виставлено — ведемо покупця платити. Замовлення
          вже в базі: якщо він передумає просто на сторінці банку,
@@ -581,6 +732,15 @@ export default function CheckoutForm() {
          подяку, а не на форму оформлення. */
       if (bill.ok && bill.pageUrl) {
         window.location.assign(bill.pageUrl);
+        return;
+      }
+
+      const mail = customer.email ? `&mail=${encodeURIComponent(customer.email)}` : '';
+
+      /* Усе закрив сертифікат: рахунку немає, бо платити нічого. */
+      if (bill.paid) {
+        const base = lang === 'en' ? '/en' : '';
+        router.push(`${base}/thanks?num=${encodeURIComponent(order.num)}${mail}`);
         return;
       }
 
@@ -595,11 +755,38 @@ export default function CheckoutForm() {
 
       // Номер потрібен на сторінці подяки, а стан між сторінками
       // не переживе перезавантаження — передаємо адресою
-      const mail = customer.email ? `&mail=${encodeURIComponent(customer.email)}` : '';
       router.push(`/thanks?num=${encodeURIComponent(order.num)}${mail}`);
     } finally {
       setSending(false);
     }
+  }
+
+  /** Воркер не підтвердив сертифікат так, як він на екрані. Лишаємо
+   *  людину на формі й кажемо, що сталось і що робити далі. */
+  function giftStop(v: GiftVerdict, num: string) {
+    if (v.do === 'drop') {
+      setGift(null);
+      const why = giftReasonKey(v.reason);
+      // збій реєстру — не вада коду: після оновлення сторінки він повернеться
+      if (why !== 'giftpay.offline') giftSaveCode('');
+      setPromoMsg({ ok: false, text: t(why) });
+      setBad({ field: 'gift', text: t('giftpay.dropped') });
+      return;
+    }
+    if (v.do === 'ask') {
+      setGift(v.gift);
+      const next = giftSplit(goods, shipInTotal, v.gift);
+      const text = t('giftpay.changed')
+        .replace('{off}', uah(next.off, lang))
+        .replace('{due}', uah(next.due, lang));
+      setBad({ field: 'gift', text });
+      return;
+    }
+    const text =
+      v.do === 'spent'
+        ? t('giftpay.spent').replace('{off}', uah(v.off, lang)).replace('{n}', num)
+        : t(v.do === 'old' ? 'giftpay.old' : 'giftpay.retry');
+    setBad({ field: 'gift', text });
   }
 
   /* Останнє замовлення цього браузера — його ми й пропонуємо
@@ -610,32 +797,17 @@ export default function CheckoutForm() {
      сховища не бачить, і якби перший кадр у браузері вже містив
      цю панель, React вважав би розмітку розбіжною й перемальовував
      би сторінку цілком. Саме таку помилку я собі й зробив. */
-  const [pending, setPending] = useState<{
-    num: string;
-    items: { id: string; size: string; qty: number }[];
-    promo: string;
-    shipping: number;
-    email: string;
-    loyalty: boolean;
-  } | null>(null);
+  const [pending, setPending] = useState<PayAgainOrder | null>(null);
 
   useEffect(() => {
     if (lines.length) {
       setPending(null);
       return;
     }
-    const last = (cart.getOrders() || [])[0] as
-      | {
-          num?: string;
-          items?: { id: string; size?: string; qty: number }[];
-          promoCode?: string;
-          shipping?: number;
-          loyaltyOff?: number;
-          customer?: { email?: string };
-          trackKey?: string;
-        }
-      | undefined;
-    if (!last?.num || !last.items?.length) return;
+    const last = (cart.getOrders() || [])[0] as (Record<string, unknown> & { trackKey?: string }) | undefined;
+    const again = payAgainOrder(last || {});
+    // закрите сертифікатом повністю доплачувати нема чим
+    if (!last || !again.num || !again.items.length || (again.gift && !again.due)) return;
 
     /* Памʼять браузера — не джерело правди про замовлення.
        Магазин міг його вже скасувати чи видалити, а тут і далі
@@ -655,14 +827,7 @@ export default function CheckoutForm() {
         if (!alive) return;
         const dead = !state.alive || state.status === 'cancelled' || state.status === 'done';
         if (dead) return;
-        setPending({
-          num: String(last.num),
-          items: (last.items || []).map((i) => ({ id: i.id, size: i.size ?? '', qty: Number(i.qty) || 1 })),
-          promo: last.promoCode || '',
-          shipping: Number(last.shipping) || 0,
-          email: String(last.customer?.email || ''),
-          loyalty: !!Number(last.loyaltyOff)
-        });
+        setPending(again);
       });
     return () => {
       alive = false;
@@ -691,6 +856,8 @@ export default function CheckoutForm() {
     [lines, c]
   );
 
+  if (leaving) return <p className="checkout-leaving" role="status">{t('cart.sending')}</p>;
+
   if (!lines.length) {
     /* Кошик порожній не завжди означає «нічого не купував».
        Найчастіше сюди повертаються кнопкою «назад» зі сторінки
@@ -700,15 +867,7 @@ export default function CheckoutForm() {
       <div className="empty-state checkout-empty">
         {pending ? (
           <div className="checkout-empty__pending">
-            <PayAgain
-              num={pending.num}
-              items={pending.items}
-              promo={pending.promo}
-              shipping={pending.shipping}
-              email={pending.email}
-              loyalty={pending.loyalty}
-              lang="uk"
-            />
+            <PayAgain order={pending} lang="uk" />
           </div>
         ) : null}
 
@@ -1013,20 +1172,58 @@ export default function CheckoutForm() {
                 </span>
               </div>
 
-              <div className="sum">
-                <span>{t('cart.total')}</span>
-                <span>{uah(total, lang)}</span>
-              </div>
+              {gift && split ? (
+                <>
+                  <div className="checkout-total">
+                    <span>{t('cart.total')}</span>
+                    <span>{uah(total, lang)}</span>
+                  </div>
+                  <div className="is-off">
+                    <span>
+                      {t('giftpay.row')} · <span className="checkout-code">{gift.code}</span>
+                      {split.after ? (
+                        <em className="checkout-parts">
+                          {t('giftpay.after').replace('{sum}', uah(split.after, lang))}
+                        </em>
+                      ) : null}
+                    </span>
+                    <span>−{uah(split.off, lang)}</span>
+                  </div>
+                  <div className="sum" aria-live="polite">
+                    <span>{t('giftpay.due')}</span>
+                    <span>{uah(split.due, lang)}</span>
+                  </div>
+                </>
+              ) : (
+                <div className="sum">
+                  <span>{t('cart.total')}</span>
+                  <span>{uah(total, lang)}</span>
+                </div>
+              )}
             </div>
+
+            {/* «До сплати 0» разом із доставкою у відділенні читається
+                як обіцянка, якої ми не давали. */}
+            {gift && shipCost && payShip === 'branch' ? (
+              <p className="checkout-later">
+                {t('giftpay.atBranch').replace('{sum}', '≈' + uah(shipCost, lang))}
+              </p>
+            ) : null}
 
             <PromoField
               promo={promo}
               discount={discount}
               partial={partial}
+              gift={gift && split ? { code: gift.code, left: gift.left, off: split.off } : null}
               message={promoMsg}
-              busy={promoBusy}
-              onApply={(code) => void applyPromo(code)}
-              onDrop={() => {
+              busy={promoBusy || giftBusy}
+              onApply={applyCode}
+              onDropGift={() => {
+                dropGift();
+                setPromoMsg(null);
+                setBad(null);
+              }}
+              onDropPromo={() => {
                 setPromo(null);
                 setDiscount(0);
                 setPartial(false);
@@ -1151,10 +1348,14 @@ export default function CheckoutForm() {
 
         <div className="checkout-go">
           <button className="btn btn--primary btn--order" type="submit" disabled={!canSubmit}>
-            {sending ? t('cart.sending') : t('cart.submit')}
+            {sending ? t('cart.sending') : t(covered ? 'giftpay.confirm' : 'cart.submit')}
           </button>
           <p className="pinfo__order-note">
-            {confirm.method === 'none' ? t('co.noContactHint') : t('cart.submitNote')}
+            {covered
+              ? t('giftpay.covered')
+              : confirm.method === 'none'
+                ? t('co.noContactHint')
+                : t('cart.submitNote')}
           </p>
         </div>
       </form>

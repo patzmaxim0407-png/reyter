@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import PayResult from '@/components/PayResult';
+import { isGiftBuy } from '@/lib/gift';
 import { t } from '@/lib/i18n';
 import type { Lang } from '@/lib/types';
 
@@ -11,7 +12,9 @@ export default function ThanksView({ num, mail, lang }: { num?: string; mail?: s
     {/* Перше, що людина хоче знати після банку, — пройшли гроші
         чи ні. Тому стан оплати стоїть вище за все інше. */}
     <PayResult num={num} lang={lang} />
-    <p>{t('cart.doneText', lang)}</p>
+    {/* Купівлю сертифіката менеджер не підтверджує: що буде далі,
+        каже PayResult — він знає, чи оплата вже пройшла. */}
+    {isGiftBuy({ num }) ? null : <p>{t('cart.doneText', lang)}</p>}
     {mail ? <p>{t('cart.doneMail', lang)} <b>{mail}</b> 📩</p> : null}
     <p className="order-done__track">{t('cart.trackNote', lang)}{' '}<Link href={`${base}/track${num ? `?num=${encodeURIComponent(num)}` : ''}`}>{t('trk.find', lang)}</Link></p>
     <Link className="btn btn--primary" href={`${base}/account?tab=orders`}>{t('cart.myOrders', lang)}</Link>

@@ -1,8 +1,10 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { auth, loadNotifySettings } from '@/lib/firebase';
-import { invoiceOf, isPaid, orderPaid, payCreate, payStatus, rememberInvoice, type PayLine } from '@/lib/pay';
+import { invoiceOf, isPaid, orderPaid, payCreate, payStatus, rememberInvoice } from '@/lib/pay';
+import { giftReasonKey, payAgainInput, payAgainVerdict, type PayAgainOrder } from '@/lib/gift-checkout';
+import { uah } from '@/lib/catalog';
 import { t } from '@/lib/i18n';
 import type { Lang } from '@/lib/types';
 
@@ -25,26 +27,14 @@ import type { Lang } from '@/lib/types';
    ============================================================ */
 
 export default function PayAgain({
-  num,
-  items,
-  promo,
-  shipping,
-  email,
-  loyalty,
+  order,
   invoiceId,
   lang,
   small,
   closed
 }: {
-  num: string;
   /** Що саме оплачується. Цін тут немає — їх бере воркер. */
-  items: PayLine[];
-  promo?: string;
-  shipping?: number;
-  email?: string;
-  /** Чи була в замовленні знижка за рівнем. Відмовився покупець
-   *  від неї в кошику — не нав'язуємо й тут. */
-  loyalty?: boolean;
+  order: PayAgainOrder;
   /** Рахунок, який магазин вважає чинним (з бази). Може
    *  відрізнятися від того, що памʼятає браузер: менеджер міг
    *  виставити новий і надіслати листом. */
@@ -56,8 +46,19 @@ export default function PayAgain({
    *  нього не пропонуємо — це було б запрошенням до помилки. */
   closed?: boolean;
 }) {
+  const { num, gift, buy } = order;
   const [state, setState] = useState<'check' | 'pay' | 'paid' | 'back' | 'busy'>('check');
   const [error, setError] = useState('');
+  /* Сплачене самим сертифікатом «оплатою отримано» не назвеш:
+     грошей на картку ніхто не слав. */
+  const [byGift, setByGift] = useState(false);
+  /* Сертифікат відмовив — платити пропонуємо повну суму, але
+     тільки окремою кнопкою, на якій ця сума написана. */
+  const [noGift, setNoGift] = useState(false);
+  /* Рахунок на іншу суму, ніж у картці: чекає на згоду. */
+  const [asked, setAsked] = useState<{ invoiceId: string; amount: number } | null>(null);
+  /* Виставлені, але не показані рахунки: наступний їх погасить. */
+  const unused = useRef<string[]>([]);
 
   /* Стан оплати міняється не в цій вкладці: покупець платить у
      банку в сусідньому вікні, менеджер повертає кошти зі своєї
@@ -86,7 +87,9 @@ export default function PayAgain({
          магазин вважає чинним. Оплачений хоч один — платити
          більше нема за що. */
       const list = [...new Set([invoiceId || '', invoiceOf(num)].filter(Boolean))];
-      if (!list.length) {
+      /* Повністю закрите сертифікатом рахунку не має взагалі, а
+         купівлю могли оплатити з іншого пристрою. */
+      if (!list.length && !gift && !buy) {
         if (alive) setState('pay');
         return;
       }
@@ -99,6 +102,7 @@ export default function PayAgain({
       const byOrder = await orderPaid(url, num);
       if (!alive) return;
       if (byOrder.ok && byOrder.paid) {
+        setByGift(!!byOrder.gift && !byOrder.amount);
         setState('paid');
         return;
       }
@@ -131,11 +135,20 @@ export default function PayAgain({
      мовчати теж не можна: покупець приходить у кабінет саме щоб
      побачити, що з його грошима. */
   if (state === 'paid') {
-    return <span className="paytag paytag--ok">✓ {t('pay.done', lang)}</span>;
+    return <span className="paytag paytag--ok">✓ {t(byGift ? 'giftpay.paid' : 'pay.done', lang)}</span>;
   }
   if (state === 'back') {
     return <span className="paytag paytag--back">{t('pay.back', lang)}</span>;
   }
+
+  /* Сума на кнопці: після відмови сертифіката — повна, після
+     розбіжності — та, яку назвав банк. */
+  const sum = asked ? asked.amount : noGift ? order.total : order.due;
+
+  const open = (id: string, url = 'https://pay.monobank.ua/' + id) => {
+    rememberInvoice(num, id);
+    window.location.assign(url);
+  };
 
   const go = async () => {
     setState('busy');
@@ -146,42 +159,63 @@ export default function PayAgain({
     /* Спершу пробуємо чинний рахунок: якщо він ще чекає на
        оплату, нового не треба — і другого живого посилання теж.
        Порядок важливий: спершу той, що магазин надіслав листом. */
-    const list = [...new Set([invoiceId || '', invoiceOf(num)].filter(Boolean))];
+    const list = [...new Set([asked?.invoiceId || '', invoiceId || '', invoiceOf(num)].filter(Boolean))];
     for (const one of list) {
       const was = await payStatus(where, one);
       if (was.ok && (was.state === 'created' || was.state === 'processing')) {
-        window.location.assign('https://pay.monobank.ua/' + one);
+        open(one);
         return;
       }
     }
 
     /* Виставляємо новий — і разом із ним гасимо всі, які знаємо:
        посилання з листа інакше лишилося б робочим, і за замовлення
-       можна було б заплатити двічі. */
-    /* Без токена воркер не бачить рівня покупця й рахує повну
+       можна було б заплатити двічі.
+
+       Без токена воркер не бачить рівня покупця й рахує повну
        ціну: у кабінеті одна сума, у банку — більша. */
     const idToken = (await auth()?.currentUser?.getIdToken().catch(() => '')) || '';
-    const bill = await payCreate(where, {
-      orderNum: num, items, promo, shipping, email, lang, previous: list,
-      idToken, loyalty: !!loyalty
-    });
-    if (bill.ok && bill.pageUrl) {
-      rememberInvoice(num, bill.invoiceId);
-      window.location.assign(bill.pageUrl);
+    const previous = [...new Set([...list, ...unused.current])];
+    const bill = await payCreate(where, payAgainInput(order, { lang, idToken, previous, skipGift: noGift }));
+
+    const verdict = payAgainVerdict(bill, sum, !!gift && !noGift);
+    if (verdict === 'go') {
+      open(bill.invoiceId, bill.pageUrl);
       return;
     }
 
-    /* Банк відмовив, бо замовлення вже оплачене. Це не помилка —
-       це саме те, заради чого перевірка й стоїть. Прибираємо
-       кнопку, щоб людина не тиснула її вдруге. */
-    if (bill.paidAlready) {
+    /* Замовлення вже оплачене — банком чи сертифікатом. Це не
+       помилка, а саме те, заради чого перевірка й стоїть.
+       Прибираємо кнопку, щоб людина не тиснула її вдруге. */
+    if (verdict === 'paid') {
+      setByGift(bill.paid && !bill.paidAlready);
       setState('paid');
       return;
     }
-    /* Кнопка, яка мовчки повернулась на місце, виглядає як зламана */
-    setError(t('pay.notOpened', lang));
+
+    if (bill.ok && bill.invoiceId) unused.current = [bill.invoiceId];
+    setAsked(null);
+    if (verdict === 'ask') {
+      setAsked({ invoiceId: bill.invoiceId, amount: bill.amount });
+      setError(t('giftpay.newSum', lang).replace('{sum}', uah(bill.amount, lang)));
+    } else if (verdict === 'nogift') {
+      const why = giftReasonKey(bill.reason);
+      setNoGift(true);
+      // технічний збій — не вада сертифіката
+      setError(t(why === 'giftpay.offline' ? 'giftpay.notNow' : why, lang));
+    } else {
+      /* Кнопка, яка мовчки повернулась на місце, виглядає як зламана */
+      setError(t(verdict === 'old' ? 'giftpay.notNow' : 'pay.notOpened', lang));
+      if (verdict === 'old') setNoGift(true);
+    }
     setState('pay');
   };
+
+  const label = noGift
+    ? t('giftpay.without', lang).replace('{sum}', uah(sum, lang))
+    : asked
+      ? t('giftpay.pay', lang).replace('{sum}', uah(sum, lang))
+      : t('pay.again', lang);
 
   const button = (
     <button
@@ -190,7 +224,7 @@ export default function PayAgain({
       disabled={state === 'busy' || state === 'check'}
       onClick={() => void go()}
     >
-      {state === 'busy' ? t('pay.opening', lang) : t('pay.again', lang)}
+      {state === 'busy' ? t('pay.opening', lang) : label}
     </button>
   );
 
@@ -208,7 +242,7 @@ export default function PayAgain({
   return (
     <div className="payagain">
       <b>{t('pay.pendingTitle', lang).replace('{n}', num)}</b>
-      <span>{t('pay.pendingText', lang)}</span>
+      <span>{t(buy ? 'giftpay.buyPending' : 'pay.pendingText', lang)}</span>
       {button}
       {trouble}
     </div>
