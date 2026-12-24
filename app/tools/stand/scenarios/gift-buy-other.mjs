@@ -24,10 +24,10 @@ export default {
     t.ok('перший рахунок погашено', first.invoiceId === inv.invoiceId || s.bank.invoice(first.invoiceId).status === 'expired');
     t.eq('замовлення одне', (await db.list('orders')).length, 1);
 
-    // форма ще заповнена: друге натискання не продає вдруге
+    // форма вже забула подарунок: друге натискання не продає вдруге
     await page.open('/gift');
     await page.clickOn('.gift-form .btn--order');
-    await page.waitUrl('/thanks?num=' + num);
+    await page.waitText('Впишіть суму');
     t.eq('рахунків не додалось', s.bank.byOrder(num).filter((x) => x.status === 'success').length, 1);
     t.eq('і замовлень теж', (await db.list('orders')).length, 1);
 

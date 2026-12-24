@@ -5,6 +5,7 @@ import { loadNotifySettings } from '@/lib/firebase';
 import { invoiceOf, orderPaid, payStatus, type PayState } from '@/lib/pay';
 import { t } from '@/lib/i18n';
 import type { Lang } from '@/lib/types';
+import GiftThanks from './GiftThanks';
 import { getOrders } from '@/lib/cart';
 import { uah } from '@/lib/catalog';
 import { dueOf, giftPayOf, isGiftBuy } from '@/lib/gift';
@@ -152,6 +153,7 @@ export default function PayResult({ num, lang }: { num?: string; lang: Lang }) {
       {buy && state !== 'reversed' ? (
         <p>{t(state === 'success' ? 'giftpay.buyPaid' : 'giftpay.buyWait', lang)}</p>
       ) : null}
+      {buy && state === 'success' ? <GiftThanks num={num} lang={lang} /> : null}
     </>
   );
 }
