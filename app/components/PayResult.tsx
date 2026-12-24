@@ -9,7 +9,10 @@ import GiftThanks from './GiftThanks';
 import { getOrders } from '@/lib/cart';
 import { uah } from '@/lib/catalog';
 import { dueOf, giftPayOf, isGiftBuy } from '@/lib/gift';
+import { giftTake } from '@/lib/gift-api';
+import { payAgainOrder, shipLaterLine, within } from '@/lib/gift-checkout';
 import { metaCartParams, trackMetaOnce } from '@/lib/meta';
+import PayAgain from './PayAgain';
 
 /* ============================================================
    Чим скінчилась оплата
@@ -31,11 +34,14 @@ const TRIES = 7;
 const PAUSE = 2000;
 
 export default function PayResult({ num, lang }: { num?: string; lang: Lang }) {
-  const [state, setState] = useState<PayState | 'wait' | 'none'>('wait');
+  const [state, setState] = useState<PayState | 'wait' | 'none' | 'again'>('wait');
   const [why, setWhy] = useState('');
   const [sum, setSum] = useState(0);
   /* left null — реєстр ще не відповів, скільки лишилось. */
   const [gift, setGift] = useState<{ off: number; left: number | null } | null>(null);
+  /* Замовлення з памʼяті браузера: на сервері його немає, тож
+     читаємо після монтування. */
+  const [order, setOrder] = useState<Record<string, unknown> | null>(null);
   const [buy, setBuy] = useState(() => isGiftBuy({ num }));
 
   useEffect(() => {
@@ -49,16 +55,26 @@ export default function PayResult({ num, lang }: { num?: string; lang: Lang }) {
     let alive = true;
     let tries = 0;
 
-    /* Закрите сертифікатом повністю записується лише після
-       підтвердження реєстру, тож чекати тут нема на що: кажемо
-       одразу, а залишок допише відповідь воркера. */
     const mine = num ? getOrders().find((item) => item.num === num) : undefined;
     const card = giftPayOf(mine);
+    /** Карткою платити нічого: лишилось списати з сертифіката. */
     const covered = !!card && dueOf(mine) === 0;
-    if (card && covered) {
-      setGift({ off: card.off, left: null });
+    setOrder(mine ?? null);
+
+    /* Замовлення прийняте, а чи списалось — ще не знаємо: оформлення
+       могло не дочекатись відповіді. Повтор двічі не спише. */
+    const settle = async (url: string) => {
+      const { trackStatus } = await import('@/lib/track');
+      const at = await within(trackStatus(String(mine?.trackKey || '')), 4000);
+      if (!alive) return;
+      // за скасованим не списуємо, хай навіть сторінку відкрили знову
+      if (at?.status === 'cancelled') return setState('none');
+      const r = await giftTake(url, { orderNum: num!, code: card!.code });
+      if (!alive) return;
+      if (!r.ok) return setState('again');
+      setGift({ off: r.off, left: r.left });
       setState('success');
-    }
+    };
 
     /* Purchase відправляємо тільки після відповіді банку
        «success». Номер замовлення одночасно є ключем локальної
@@ -108,7 +124,7 @@ export default function PayResult({ num, lang }: { num?: string; lang: Lang }) {
           setState('reversed');
           return;
         }
-        if (covered) return;
+        if (covered) return settle(url);
       }
 
       /* Рахунку цей браузер може й не знати — тоді лишається лише
@@ -145,9 +161,16 @@ export default function PayResult({ num, lang }: { num?: string; lang: Lang }) {
     };
   }, [num]);
 
+  const later = shipLaterLine(order, lang);
+
   return (
     <>
-      <Box state={state} why={why} sum={sum} gift={gift} lang={lang} />
+      {state === 'again' && order ? (
+        <PayAgain order={payAgainOrder(order)} lang={lang} />
+      ) : (
+        <Box state={state} why={why} sum={sum} gift={gift} lang={lang} />
+      )}
+      {later && state !== 'reversed' && state !== 'none' ? <p className="checkout-later">{later}</p> : null}
       {/* Купівля сертифіката: менеджер нічого не підтверджує,
           тож і обіцяємо інше — і різне до оплати й після. */}
       {buy && state !== 'reversed' ? (
@@ -165,13 +188,13 @@ function Box({
   gift,
   lang
 }: {
-  state: PayState | 'wait' | 'none';
+  state: PayState | 'wait' | 'none' | 'again';
   why: string;
   sum: number;
   gift: { off: number; left: number | null } | null;
   lang: Lang;
 }) {
-  if (state === 'none') return null;
+  if (state === 'none' || state === 'again') return null;
 
   if (state === 'wait' || state === 'created' || state === 'processing') {
     return (
@@ -193,7 +216,7 @@ function Box({
         ) : (
           <>
             ✓ {t('pay.done', lang)}
-            {sum ? <b> · {sum} {lang === 'en' ? 'UAH' : 'грн'}</b> : null}
+            {sum ? <b> · {uah(sum, lang)}</b> : null}
           </>
         )}
         {gift ? (

@@ -91,7 +91,7 @@ export default {
     await page.click('Оплатити');
     await page.waitUrl('/thanks?num=' + second.reference);
     await page.waitText('Оплату отримано');
-    await page.waitText('робимо вручну').then(() => t.ok('подяка чесно каже про строк', true), () => t.ok('подяка чесно каже про строк', false));
+    await page.waitText('Робимо його вручну').then(() => t.ok('подяка чесно каже про строк', true), () => t.ok('подяка чесно каже про строк', false));
     t.ok('і називає номер', (await page.text()).includes(second.reference));
     await page.shotBoth('подяка');
 

@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { auth, loadNotifySettings } from '@/lib/firebase';
 import { invoiceOf, isPaid, orderPaid, payCreate, payStatus, rememberInvoice } from '@/lib/pay';
-import { giftRefusal, payAgainInput, payAgainVerdict, type PayAgainOrder } from '@/lib/gift-checkout';
+import { giftTake, type GiftTaken } from '@/lib/gift-api';
+import { giftRefusal, giftTakeRefusal, payAgainInput, payAgainVerdict, type PayAgainOrder } from '@/lib/gift-checkout';
 import { uah } from '@/lib/catalog';
 import { t } from '@/lib/i18n';
 import type { Lang } from '@/lib/types';
@@ -31,7 +32,8 @@ export default function PayAgain({
   invoiceId,
   lang,
   small,
-  closed
+  closed,
+  onPaid
 }: {
   /** Що саме оплачується. Цін тут немає — їх бере воркер. */
   order: PayAgainOrder;
@@ -45,8 +47,13 @@ export default function PayAgain({
   /** Скасоване замовлення: стан оплати показуємо, а платити за
    *  нього не пропонуємо — це було б запрошенням до помилки. */
   closed?: boolean;
+  /** Замовлення із сертифікатом оплачено. Числа — з реєстру: у
+   *  документі лишились ті, що були при оформленні. */
+  onPaid?: (sum: { off: number; due: number }) => void;
 }) {
   const { num, gift, buy } = order;
+  /** Карткою платити нічого: лишилось списати з сертифіката. */
+  const covered = !!gift && !order.due;
   const [state, setState] = useState<'check' | 'pay' | 'paid' | 'back' | 'busy'>('check');
   const [error, setError] = useState('');
   /* Сплачене самим сертифікатом «оплатою отримано» не назвеш:
@@ -59,6 +66,12 @@ export default function PayAgain({
   /* Рахунок на іншу суму, ніж у картці: чекає на згоду. full —
      виставлений без сертифіката. */
   const [asked, setAsked] = useState<{ invoiceId: string; amount: number; full: boolean } | null>(null);
+  /* Сам списувати пробуємо раз: далі людина вже вирішує, чим
+     платити, і списання навздогін узяло б гроші двічі. */
+  const took = useRef(false);
+  /** Скільки з сертифіката людина погодилась віддати, якщо не те, що
+   *  в замовленні. */
+  const agreed = useRef<number | null>(null);
   /* Виставлені, але не показані рахунки: наступний їх погасить. */
   const unused = useRef<string[]>([]);
 
@@ -81,6 +94,21 @@ export default function PayAgain({
       window.removeEventListener('focus', again);
     };
   }, []);
+
+  /** Скільки з чого взято — власникові картки. */
+  const done = (sum?: { off: number; due: number }) => {
+    setState('paid');
+    if (sum) onPaid?.(sum);
+  };
+
+  /** Замовлення прийнято, а сертифікат відмовив: сказати чому й дати
+   *  заплатити карткою. */
+  const refused = (r: GiftTaken) => {
+    if (r.reason !== 'due') setError(t('giftpay.notTaken', lang) + ' ' + giftTakeRefusal(r, lang));
+    if (r.reason === 'empty') setNoGift('also');
+    if (r.reason === 'blocked' || r.reason === 'missing' || r.reason === 'back') setNoGift('only');
+    setState('pay');
+  };
 
   useEffect(() => {
     let alive = true;
@@ -105,7 +133,8 @@ export default function PayAgain({
       if (!alive) return;
       if (byOrder.ok && byOrder.paid) {
         setByGift(!!byOrder.gift && !byOrder.amount);
-        setState('paid');
+        // без gift у відповіді — усе заплатили карткою
+        done(gift ? { off: byOrder.gift?.off ?? 0, due: byOrder.amount } : undefined);
         return;
       }
       if (byOrder.ok && byOrder.refunded) {
@@ -118,12 +147,24 @@ export default function PayAgain({
         const r = await payStatus(url, one);
         if (!alive) return;
         if (r.ok && isPaid(r.state)) {
-          setState('paid');
+          done();
           return;
         }
         // повернення памʼятаємо, але шукаємо далі: за замовлення
         // могли платити двічі, і друга оплата може бути живою
         if (r.ok && r.state === 'reversed') returned = true;
+      }
+      if (!returned && covered && !closed && !took.current) {
+        took.current = true;
+        const r = await giftTake(url, { orderNum: num, code: gift.code });
+        // не відповів — спробуємо й наступної хвилини
+        if (r.reason === 'off') took.current = false;
+        if (!alive) return;
+        if (r.ok) {
+          setByGift(true);
+          done({ off: r.off, due: 0 });
+        } else refused(r);
+        return;
       }
       setState(returned ? 'back' : 'pay');
     })();
@@ -153,6 +194,7 @@ export default function PayAgain({
     /* Сума, яку людина бачила перед натисканням. */
     const seen = mine ? mine.amount : full ? order.total : order.due;
 
+    took.current = true;
     setState('busy');
     setError('');
     const settings = (await loadNotifySettings()) as { workerUrl?: string } | null;
@@ -193,7 +235,26 @@ export default function PayAgain({
        Прибираємо кнопку, щоб людина не тиснула її вдруге. */
     if (verdict === 'paid') {
       setByGift(bill.paid && !bill.paidAlready);
-      setState('paid');
+      done(bill.paid && bill.gift ? { off: bill.gift.off, due: 0 } : undefined);
+      return;
+    }
+
+    if (verdict === 'take' && gift) {
+      /* Ціна в каталозі могла змінитись: інше число, ніж у замовленні,
+         списуємо лише після згоди. */
+      const off = bill.gift?.off ?? 0;
+      if (off !== (agreed.current ?? gift.off)) {
+        agreed.current = off;
+        setError(t('giftpay.changed', lang).replace('{off}', uah(off, lang)).replace('{due}', uah(0, lang)));
+        setState('pay');
+        return;
+      }
+      const r = await giftTake(where, { orderNum: num, code: gift.code });
+      if (r.ok) {
+        setNoGift('');
+        setByGift(true);
+        done({ off: r.off, due: 0 });
+      } else refused(r);
       return;
     }
 
@@ -225,10 +286,10 @@ export default function PayAgain({
       {noGift === 'only' ? null : (
         <button className={'btn btn--primary' + size} type="button" disabled={wait} onClick={() => void go()}>
           {state === 'busy'
-            ? t('pay.opening', lang)
+            ? t(covered && !asked ? 'giftpay.taking' : 'pay.opening', lang)
             : asked && !asked.full
               ? t('giftpay.pay', lang).replace('{sum}', uah(asked.amount, lang))
-              : t('pay.again', lang)}
+              : t(covered && error ? 'giftpay.takeAgain' : 'pay.again', lang)}
         </button>
       )}
       {noGift ? (
@@ -249,6 +310,10 @@ export default function PayAgain({
   // скасоване: гроші показали вище, кнопки тут бути не може
   if (closed) return null;
 
+  if (state === 'check' && covered && !error) {
+    return <span className="paytag">{t('giftpay.taking', lang)}</span>;
+  }
+
   const trouble = error ? (
     <p className="payagain__error" role="alert">
       {error}
@@ -263,9 +328,10 @@ export default function PayAgain({
   return (
     <div className="payagain">
       <b>{t('pay.pendingTitle', lang).replace('{n}', num)}</b>
-      <span>{t(buy ? 'giftpay.buyPending' : 'pay.pendingText', lang)}</span>
+      {covered && error ? null : <span>{t(buy ? 'giftpay.buyPending' : 'pay.pendingText', lang)}</span>}
+      {covered ? trouble : null}
       {button}
-      {trouble}
+      {covered ? null : trouble}
     </div>
   );
 }

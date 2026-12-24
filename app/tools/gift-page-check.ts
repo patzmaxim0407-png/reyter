@@ -10,6 +10,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { EMPTY_FORM, type AddressForm } from '../lib/address.ts';
 import { giftBuyOf } from '../lib/gift.ts';
+import { shipLaterLine } from '../lib/gift-checkout.ts';
 import * as F from '../lib/gift-form.ts';
 import { LANGS, t as ui, UI } from '../lib/i18n.ts';
 import { orderDoc } from '../lib/order-doc.ts';
@@ -190,6 +191,8 @@ const el = build({ ...online, via: 'telegram' }, 50);
 same('документ: електронний без адреси', [el.customer.city, el.shipping, el.total], [undefined, 0, 1050]);
 ok('документ: жодного undefined для бази', !/undefined/.test(JSON.stringify(orderDoc(el), (_, v) => (v === undefined ? 'undefined' : v))));
 same('документ: послуга — з рахунку воркера', build(selfLater, 120).total, 1120);
+same('документ: доставку при отриманні видно з ціною', plain(shipLaterLine(build(selfLater), 'uk')), 'Доставку (≈90 грн) оплатите у відділенні при отриманні.');
+same('документ: сплачена чи електронна — без неї', [doc.customer.shipLater, el.customer.shipLater], [undefined, undefined]);
 
 /* ---------- Та сама купівля ---------- */
 

@@ -6,7 +6,7 @@ import { useSearchParams } from 'next/navigation';
 import type { User } from 'firebase/auth';
 import ProfileTab from './ProfileTab';
 import PromosTab from './PromosTab';
-import OrdersTab, { toRow, type OrdersMode, type Row } from './OrdersTab';
+import OrdersTab, { toRow, withPaid, type OrdersMode, type PaidNow, type Row } from './OrdersTab';
 import AuthPanel from './AuthPanel';
 import FriendlyTab from './FriendlyTab';
 import PageTop from './PageTop';
@@ -95,7 +95,10 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
 
   /* ---------- Дані обох вкладок ---------- */
 
-  const [rows, setRows] = useState<Row[] | null>(null);
+  const [loaded, setRows] = useState<Row[] | null>(null);
+  /* Що про оплату відповів реєстр: переживає перечитування списку. */
+  const [paid, setPaid] = useState<PaidNow>({});
+  const rows = useMemo(() => loaded?.map((o) => withPaid(o, paid)) ?? null, [loaded, paid]);
   const [mode, setMode] = useState<OrdersMode>('local');
   const [promos, setPromos] = useState<Promo[] | null>(null);
   /** undefined — ще не знаємо; null — точно не учасник. Різниця
@@ -462,7 +465,14 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
               onInstagram={(login) => void setInsta(login)}
             />
           ) : (
-            <OrdersTab c={c} user={user} online={online} rows={rows} mode={mode} />
+            <OrdersTab
+              c={c}
+              user={user}
+              online={online}
+              rows={rows}
+              mode={mode}
+              onPaid={(num, sum) => setPaid((v) => ({ ...v, [num]: sum }))}
+            />
           )}
         </section>
       </div>

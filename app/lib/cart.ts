@@ -126,6 +126,12 @@ export function snapshot(): CartLine[] {
   return snap;
 }
 
+/** Чи порожній кошик у сховищі зараз: інша вкладка могла вже
+ *  оформити його, а ця про те ще не знає. */
+export function emptied(): boolean {
+  return !read<CartLine[]>(KEY_CART, []).length;
+}
+
 export function subscribe(fn: Listener): () => void {
   listeners.add(fn);
   return () => {
@@ -318,7 +324,10 @@ export function saveProfile(profile: Profile): void {
 }
 
 export function getOrders(): Order[] {
-  return read<Order[]>(KEY_ORDERS, []);
+  /* Зіпсоване сховище (рукою, розширенням, старою версією) не має
+     валити сторінку подяки. */
+  const list = read<unknown>(KEY_ORDERS, []);
+  return Array.isArray(list) ? list.filter((o): o is Order => !!o && typeof o === 'object' && !Array.isArray(o)) : [];
 }
 
 export function saveOrders(orders: Order[]): void {

@@ -5,6 +5,7 @@ import { useLang } from './LangProvider';
 import OrderCard, { type OrderView } from './OrderCard';
 import { useToast } from './Toasts';
 import { copyText } from '@/lib/copy';
+import { isGiftBuy } from '@/lib/gift';
 import { trackFind, type TrackFailReason } from '@/lib/track';
 
 /* Відстеження без акаунта.
@@ -70,6 +71,8 @@ export default function TrackForm({
         qty: i.qty || 1,
         parts: i.parts
       })),
+      // везти нічого — сертифікат електронний
+      online: isGiftBuy(o) && !o.carrier,
       where: [o.carrier, o.city].filter(Boolean).join(', ')
     });
     setWhy('');
