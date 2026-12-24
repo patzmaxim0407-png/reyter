@@ -409,11 +409,10 @@ export async function createOrder(
       { ...order, customer: withFrom(order.customer) },
       { uid: user?.uid, userEmail: user?.email, trackKey: opts.trackKey, lang: opts.lang }
     );
-    const ref = await writeOrderDoc(
-      (x) => addDoc(collection(d, 'orders'), { ...x, created: serverTimestamp() }),
+    return await writeOrderDoc(
+      async (x) => (await addDoc(collection(d, 'orders'), { ...x, created: serverTimestamp() })).id,
       body
     );
-    return ref.id;
   } catch (e) {
     /* Тиша тут коштувала замовлення. Хоч у консоль, але сказати
        треба: без причини наступний такий випадок доведеться

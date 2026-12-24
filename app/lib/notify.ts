@@ -67,7 +67,7 @@ function giftBody(order: Order, lang: Lang, t: (k: string) => string, left?: num
   };
 }
 
-function workerBody(order: Order, lang: Lang, t: (k: string) => string, giftLeft?: number) {
+export function workerBody(order: Order, lang: Lang, t: (k: string) => string, giftLeft?: number) {
   const c = order.customer;
   return {
     type: 'order',
@@ -104,6 +104,7 @@ function workerBody(order: Order, lang: Lang, t: (k: string) => string, giftLeft
     promoCode: order.promoCode || '',
     delivery: addressLine(c),
     comment: c.comment || '',
+    note: order.note || '',
     confirm: confirmLine(c, t),
     source: 'Сайт',
     lang: lang,

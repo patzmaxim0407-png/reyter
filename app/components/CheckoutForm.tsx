@@ -24,7 +24,16 @@ import {
   type AddressForm,
   type SavedAddress
 } from '@/lib/address';
-import { buildOrder, checkCustomer, orderNumber, withoutShipping, MESSENGERS, type Confirm, type Customer } from '@/lib/order';
+import {
+  buildOrder,
+  checkCustomer,
+  orderNumber,
+  withoutDiscount,
+  withoutShipping,
+  MESSENGERS,
+  type Confirm,
+  type Customer
+} from '@/lib/order';
 import { freeReached, quote, underwearSum, type Quote, type QuoteInput } from '@/lib/delivery';
 import { customsBlock, parcelWeight } from '@/lib/customs';
 import { orderPlaced } from '@/lib/notify';
@@ -712,16 +721,21 @@ export default function CheckoutForm() {
       let id = await fb.createOrder(order, { trackKey: key, lang: 'uk' });
 
       /* Остання лінія оборони: якщо базі щось не сподобалось —
-         пробуємо ще раз без поля доставки взагалі. Мовчки
-         втратити замовлення не можна: воно вже пішло в Telegram і
-         листом, тобто магазин про нього знає, а в адмінці його
-         немає — і саме так одне міжнародне замовлення й зникло. */
+         пробуємо ще раз без того, що їй могло не сподобатись. Це
+         знижка; немає знижки — доставка в сумі. Мовчки втратити
+         замовлення не можна: людина от-от заплатить у банку, — і
+         саме так одне міжнародне замовлення й зникло. */
       if (!id) {
         /* Рахунок банку вже міг узяти доставку — менеджер має це
            прочитати, інакше оплата «не зійдеться» із сумою. */
         const inBill = bill.ok && shipInTotal > 0 ? ', уже в рахунку банку' : '';
-        order = withoutShipping(order, shipNow ? `≈${shipNow} грн${inBill}` : '', t);
-        id = await fb.createOrder(order, { trackKey: key, lang: 'uk' });
+        const bare = order.discount > 0
+          ? withoutDiscount(order, bill.ok ? bill.amount : 0, t)
+          : withoutShipping(order, shipNow ? `≈${shipNow} грн${inBill}` : '', t);
+        id = await fb.createOrder(bare, { trackKey: key, lang: 'uk' });
+        /* Лист і Telegram кажуть те, що лягло в базу. Не лягло
+           нічого — лишається те, що людина бачила на екрані. */
+        if (id) order = bare;
       }
 
       /* І якщо навіть це не пройшло — кажемо прямо. «Прийнято»

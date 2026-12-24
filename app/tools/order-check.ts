@@ -21,6 +21,7 @@ import {
   confirmLine,
   orderNumber,
   checkCustomer,
+  withoutDiscount,
   withoutShipping,
   type Customer
 } from '../lib/order.ts';
@@ -35,6 +36,7 @@ import {
 } from '../lib/address.ts';
 import { freeShipOf, nextTask, payerOf, statusLock } from '../lib/admin/orders.ts';
 import { carrierHasIt, parcelState } from '../lib/admin/np.ts';
+import { workerBody } from '../lib/notify.ts';
 import { t } from '../lib/i18n.ts';
 import type { CartLine } from '../lib/types.ts';
 
@@ -337,6 +339,73 @@ ok('порожніх полів у документі немає',
   };
   const lost = await writeOrderDoc(offline, siteDoc).then(() => false, () => true);
   ok('обрив звʼязку не повторюємо — вийшло б два замовлення', lost && calls === 1);
+}
+
+/* Відповідь загубилась, SDK надіслав документ удруге. Замовлення в
+   базі, і другого писати не можна — а null тут саме це й означав би:
+   форма вирішила б, що запис не вдався. */
+{
+  const warn = console.warn;
+  const heard: string[] = [];
+  console.warn = (x: unknown) => void heard.push(String(x));
+  const echo = () => Promise.reject(Object.assign(new Error('є'), { code: 'already-exists' }));
+  let calls = 0;
+  const id = await writeOrderDoc(() => (calls++, echo()), siteDoc).catch(() => null);
+  ok('«уже існує» — це наш запис, а не невдача', id === order.num && calls === 1, String(id));
+  let step = 0;
+  const later = await writeOrderDoc(
+    () => (step++ ? echo() : Promise.reject(Object.assign(new Error('ні'), { code: 'permission-denied' }))),
+    siteDoc
+  ).catch(() => null);
+  ok('те саме на повторі у старій формі', later === order.num && step === 2, String(later));
+  console.warn = warn;
+  ok('і в консолі про це сказано', heard.length === 2 && heard[0].includes(order.num));
+
+  const src = readFileSync(new URL('../lib/firebase.ts', import.meta.url), 'utf8');
+  ok('createOrder повертає саме цю відповідь', /return await writeOrderDoc\(/.test(src));
+}
+
+/* База відхилила знижку: замовлення лягає без неї, а нотатка каже
+   менеджерові, чому рахунок у банку інший. */
+{
+  const cut = {
+    ...order, promoOff: 60, loyaltyOff: 40, loyaltyLevel: 3, shipping: 90, payInvoiceId: 'inv',
+    total: order.subtotal - 100 + 90
+  };
+  const bare = withoutDiscount(cut, cut.total, t);
+  const doc = orderDoc(bare as NewOrder);
+  ok('знижки в документі не лишилось',
+     [doc.discount, doc.promoOff, doc.loyaltyOff, doc.loyaltyLevel].every((x) => x === 0) && doc.promoCode === '');
+  ok('доставка на місці, сума = товари + доставка',
+     doc.shipping === 90 && doc.total === order.subtotal + 90 && doc.payInvoiceId === 'inv', String(doc.total));
+  const note = `Знижка −100 грн не записалась у замовлення. Рахунок у банку — ${fmt(cut.total)} грн, уже з нею.`;
+  ok('нотатка в картці називає знижку й рахунок', doc.note === note, String(doc.note));
+  ok('те саме в тексті замовлення',
+     !!bare.message?.includes(`Разом: ${fmt(order.subtotal + 90)} грн\n⚠️ ${note}`) && !bare.message.includes('Промокод'));
+  ok('рахунку немає — суми не вигадуємо', withoutDiscount(cut, 0, t).note === 'Знижка −100 грн не записалась у замовлення.');
+  ok('рахунок на іншу суму — «уже з нею» не кажемо',
+     withoutDiscount(cut, 1234, t).note === `Знижка −100 грн не записалась у замовлення. Рахунок у банку — ${fmt(1234)} грн.`);
+  /* Частину закрив сертифікат — у банку лише доплата */
+  const mixed = { ...cut, customer: { ...cut.customer, gift: { code: 'RG-4K7PM-9QXTD', off: 200 } } };
+  ok('із сертифікатом рахунок звіряємо з доплатою, а не з усією сумою',
+     !!withoutDiscount(mixed, cut.total - 200, t).note?.endsWith('уже з нею.') &&
+     !withoutDiscount(mixed, cut.total, t).note?.endsWith('уже з нею.'));
+  ok('у звичайному замовленні нотатки немає', !('note' in siteDoc) && !order.message?.includes('⚠️'));
+
+  /* Лист і Telegram складає воркер — справжнім кодом із того самого тіла */
+  const src = readFileSync(new URL('../../worker/worker.js', import.meta.url), 'utf8');
+  const { orderText, letterHTML } = (
+    await import('data:text/javascript;base64,' + Buffer.from(src + '\nexport const __t = { orderText, letterHTML };').toString('base64'))
+  ).__t as Record<string, (d: unknown) => string>;
+  const body = workerBody(bare, 'uk', t);
+  ok('Telegram каже те саме, що база', orderText(body).includes(`💰 Разом: ${body.total}\n⚠️ ${note}`) && !orderText(body).includes('Знижка: '));
+  ok('лист теж', letterHTML(body).includes(note) && letterHTML(body).includes(body.total));
+  ok('розмітку в листі екрановано', !letterHTML({ ...body, note: '<b>' }).includes('<b>'));
+  const usual = workerBody(order, 'uk', t);
+  ok('без нотатки зайвого рядка немає', !orderText(usual).includes('⚠️'));
+
+  const form = readFileSync(new URL('../components/CheckoutForm.tsx', import.meta.url), 'utf8');
+  ok('форма повторює без знижки, якщо вона була', /order\.discount > 0\s*\? withoutDiscount\(order, bill\.ok \? bill\.amount : 0, t\)/.test(form));
 }
 
 /* Повтор без доставки: сума мусить перерахуватись разом із полем */
