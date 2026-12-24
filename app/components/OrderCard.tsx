@@ -2,8 +2,9 @@
 
 import Tracker from './Tracker';
 import { useLang } from './LangProvider';
-import { statusInfo } from '@/lib/account';
+import { onlineStatus, statusInfo } from '@/lib/account';
 import { uah } from '@/lib/catalog';
+import type { GiftPay } from '@/lib/gift';
 import type { OrderItem } from '@/lib/types';
 
 /* Картка замовлення — одна на кабінет і на відстеження.
@@ -20,6 +21,18 @@ export interface OrderView {
   /** Готові рядки складу — так вони лежать у записі відстеження. */
   itemLines?: { name: string; size?: string; qty: number; parts?: string[] }[];
   where?: string;
+  /** З чого склалась сума. Лише в кабінеті: у відстеженні, яке
+   *  відкриває будь-хто з номером, цього немає й не має бути. */
+  money?: {
+    goods: number;
+    discount: number;
+    promoCode: string;
+    shipping: number;
+    gift: GiftPay | null;
+    due: number;
+  };
+  /** Електронний сертифікат. */
+  online?: boolean;
 }
 
 function human(date: string | undefined, lang: string) {
@@ -53,7 +66,7 @@ export default function OrderCard({
   pay?: React.ReactNode;
 }) {
   const { t, lang } = useLang();
-  const st = o.status || 'new';
+  const st = o.online ? onlineStatus(o.status) : o.status || 'new';
   const date = human(o.date, lang);
 
   const lines =
@@ -66,6 +79,19 @@ export default function OrderCard({
         (x) => (x.category ? x.category + ' · ' : '') + (x.name || x.id) + (x.size ? ' · ' + x.size : '')
       )
     }));
+
+  /* Рядки — лише ті, що мають зміст: у замовленні без знижок і
+     доставки «Сума товарів» повторила б «Разом». */
+  const m = o.money;
+  const rows: [string, string][] = [];
+  if (m && (m.discount || m.shipping)) {
+    rows.push([t('cart.subtotal'), uah(m.goods, lang)]);
+    if (m.discount) {
+      const name = [t('cart.discount'), m.promoCode].filter(Boolean).join(' · ');
+      rows.push([name, '−' + uah(m.discount, lang)]);
+    }
+    if (m.shipping) rows.push([t('cart.delivery'), uah(m.shipping, lang)]);
+  }
 
   return (
     <article className="order-card">
@@ -87,7 +113,7 @@ export default function OrderCard({
         {date ? <span className="order-card__date">{date}</span> : null}
       </div>
 
-      {showStatus ? <Tracker status={st} /> : null}
+      {showStatus ? <Tracker status={st} online={o.online} /> : null}
 
       {showStatus && o.ttn ? (
         <div className="order-card__ttn">
@@ -121,9 +147,36 @@ export default function OrderCard({
 
       {o.where ? <div className="order-card__items">🚚 {o.where}</div> : null}
 
+      {rows.length ? (
+        <dl className="order-card__money">
+          {rows.map(([name, sum]) => (
+            <div key={name}>
+              <dt>{name}</dt>
+              <dd>{sum}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+
       <div className="order-card__total">
         {t('cart.total')}: {uah(o.total, lang)}
       </div>
+
+      {m?.gift ? (
+        <>
+          <dl className="order-card__money">
+            <div>
+              <dt>
+                {t('giftpay.row')} · <span className="checkout-code">{m.gift.code}</span>
+              </dt>
+              <dd>−{uah(m.gift.off, lang)}</dd>
+            </div>
+          </dl>
+          <div className="order-card__total">
+            {t('giftpay.due')}: {uah(m.due, lang)}
+          </div>
+        </>
+      ) : null}
 
       {onRepeat || onCopy || pay ? (
         <div className="order-card__actions">

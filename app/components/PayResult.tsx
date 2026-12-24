@@ -6,6 +6,8 @@ import { invoiceOf, orderPaid, payStatus, type PayState } from '@/lib/pay';
 import { t } from '@/lib/i18n';
 import type { Lang } from '@/lib/types';
 import { getOrders } from '@/lib/cart';
+import { uah } from '@/lib/catalog';
+import { dueOf, giftPayOf, isGiftBuy } from '@/lib/gift';
 import { metaCartParams, trackMetaOnce } from '@/lib/meta';
 
 /* ============================================================
@@ -31,6 +33,9 @@ export default function PayResult({ num, lang }: { num?: string; lang: Lang }) {
   const [state, setState] = useState<PayState | 'wait' | 'none'>('wait');
   const [why, setWhy] = useState('');
   const [sum, setSum] = useState(0);
+  /* left null — реєстр ще не відповів, скільки лишилось. */
+  const [gift, setGift] = useState<{ off: number; left: number | null } | null>(null);
+  const [buy, setBuy] = useState(() => isGiftBuy({ num }));
 
   useEffect(() => {
     const invoice = num ? invoiceOf(num) : '';
@@ -43,11 +48,26 @@ export default function PayResult({ num, lang }: { num?: string; lang: Lang }) {
     let alive = true;
     let tries = 0;
 
+    /* Закрите сертифікатом повністю записується лише після
+       підтвердження реєстру, тож чекати тут нема на що: кажемо
+       одразу, а залишок допише відповідь воркера. */
+    const mine = num ? getOrders().find((item) => item.num === num) : undefined;
+    const card = giftPayOf(mine);
+    const covered = !!card && dueOf(mine) === 0;
+    if (card && covered) {
+      setGift({ off: card.off, left: null });
+      setState('success');
+    }
+
     /* Purchase відправляємо тільки після відповіді банку
        «success». Номер замовлення одночасно є ключем локальної
        дедуплікації та eventID для майбутнього підключення CAPI. */
-    const purchase = (paidAmount: number) => {
-      const order = num ? getOrders().find((item) => item.num === num) : undefined;
+    const purchase = (paidAmount: number, byGift = !!card) => {
+      /* Карткою не сплачено нічого — покупки на нуль гривень для
+         реклами не існує. Продаж уже порахований: тоді, коли
+         купували сам сертифікат. */
+      if (byGift && !paidAmount) return;
+      const order = mine;
       const lines = (order?.items ?? []).map((item) => ({
         id: item.id,
         quantity: Number(item.qty) || 1,
@@ -76,8 +96,10 @@ export default function PayResult({ num, lang }: { num?: string; lang: Lang }) {
         const byOrder = await orderPaid(url, num);
         if (!alive) return;
         if (byOrder.ok && byOrder.paid) {
-          purchase(byOrder.amount);
+          purchase(byOrder.amount, !!byOrder.gift || !!card);
           setSum(byOrder.amount);
+          if (byOrder.gift) setGift(byOrder.gift);
+          if (byOrder.buy) setBuy(true);
           setState('success');
           return;
         }
@@ -85,6 +107,7 @@ export default function PayResult({ num, lang }: { num?: string; lang: Lang }) {
           setState('reversed');
           return;
         }
+        if (covered) return;
       }
 
       /* Рахунку цей браузер може й не знати — тоді лишається лише
@@ -121,6 +144,31 @@ export default function PayResult({ num, lang }: { num?: string; lang: Lang }) {
     };
   }, [num]);
 
+  return (
+    <>
+      <Box state={state} why={why} sum={sum} gift={gift} lang={lang} />
+      {/* Купівля сертифіката: менеджер нічого не підтверджує,
+          тож і обіцяємо інше — і різне до оплати й після. */}
+      {buy && state !== 'reversed' ? (
+        <p>{t(state === 'success' ? 'giftpay.buyPaid' : 'giftpay.buyWait', lang)}</p>
+      ) : null}
+    </>
+  );
+}
+
+function Box({
+  state,
+  why,
+  sum,
+  gift,
+  lang
+}: {
+  state: PayState | 'wait' | 'none';
+  why: string;
+  sum: number;
+  gift: { off: number; left: number | null } | null;
+  lang: Lang;
+}) {
   if (state === 'none') return null;
 
   if (state === 'wait' || state === 'created' || state === 'processing') {
@@ -135,8 +183,27 @@ export default function PayResult({ num, lang }: { num?: string; lang: Lang }) {
   if (state === 'success') {
     return (
       <p className="paybox paybox--ok">
-        ✓ {t('pay.done', lang)}
-        {sum ? <b> · {sum} {lang === 'en' ? 'UAH' : 'грн'}</b> : null}
+        {gift && !sum ? (
+          <>
+            ✓ {t('giftpay.paid', lang)}
+            <b> · {uah(gift.off, lang)}</b>
+          </>
+        ) : (
+          <>
+            ✓ {t('pay.done', lang)}
+            {sum ? <b> · {sum} {lang === 'en' ? 'UAH' : 'грн'}</b> : null}
+          </>
+        )}
+        {gift ? (
+          <span className="paybox__gift">
+            {sum ? t('giftpay.part', lang).replace('{sum}', uah(gift.off, lang)) + '. ' : ''}
+            {gift.left === null
+              ? ''
+              : gift.left
+                ? t('giftpay.left', lang).replace('{sum}', uah(gift.left, lang))
+                : t('giftpay.used', lang)}
+          </span>
+        ) : null}
       </p>
     );
   }

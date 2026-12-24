@@ -1309,6 +1309,111 @@
   color: var(--c-red);
 }
 
+/* ---------- Оплата сертифікатом ----------
+   Код із 14 знаків не має ламатись посеред групи, а хрестик на
+   бейджі — вимагати влучання нігтем. */
+.checkout-code {
+  white-space: nowrap;
+}
+
+.checkout .promo input,
+.checkout .promo .btn {
+  min-height: 44px;
+}
+
+/* Власна ширина поля (≈220 px) розпирала картку, і на телефоні
+   сторінка їздила вбік. На вузькому кнопка йде під поле: поруч із
+   нею підпис «Промокод або сертифікат» не вміщається. */
+.checkout .promo input {
+  width: 0;
+}
+
+@media (max-width: 480px) {
+  .checkout .promo__badge b {
+    font-size: 0.88rem;
+    letter-spacing: 0.02em;
+  }
+
+  .checkout .promo:not(.promo--on) {
+    flex-wrap: wrap;
+  }
+
+  .checkout .promo:not(.promo--on) input,
+  .checkout .promo:not(.promo--on) .btn {
+    flex: 1 0 100%;
+  }
+}
+
+.checkout .promo--on {
+  align-items: center;
+}
+
+.checkout .promo__badge {
+  min-width: 0;
+}
+
+.checkout .promo__sum {
+  white-space: nowrap;
+}
+
+.checkout .promo__remove {
+  width: 44px;
+  height: 44px;
+  margin: -0.45rem -0.5rem -0.45rem 0;
+}
+
+.checkout .promo__remove:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--c-blue) 45%, transparent);
+  outline-offset: -3px;
+}
+
+/* «Разом» перед сертифікатом — уже не підсумок, але ще й не
+   рядок товару. */
+.checkout-summary .checkout-total {
+  font-weight: 700;
+}
+
+.checkout-leaving {
+  padding-block: clamp(36px, 8vh, 88px);
+  text-align: center;
+  color: var(--c-muted);
+}
+
+.checkout-later {
+  margin: 10px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--c-muted);
+}
+
+.paybox__gift {
+  flex: 1 0 100%;
+  font-size: 0.86rem;
+  font-weight: 500;
+}
+
+.order-card__money {
+  display: grid;
+  gap: 0.2rem;
+  margin: 0 0 0.5rem;
+  font-size: 0.86rem;
+}
+
+.order-card__money div {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.order-card__money dt {
+  color: var(--c-muted);
+}
+
+.order-card__money dd {
+  margin: 0;
+  white-space: nowrap;
+}
+
 /* ---------- Персональні знижки в кабінеті ---------- */
 .mypromo {
   background: var(--c-paper);
@@ -2618,6 +2723,20 @@
    помітнішою за «Повторити»: поки грошей немає, решта дій
    значення не мають. */
 .order-card__actions .btn--primary { order: -1; }
+
+/* Чому оплата не відкрилась. У картці кабінету — окремим рядком
+   під кнопками: поруч із ними довгий текст стискав би їх. */
+.payagain__error {
+  margin: 0;
+  color: var(--c-red);
+  font-size: 0.86rem;
+  line-height: 1.45;
+}
+
+.order-card__actions .payagain__error {
+  flex: 1 0 100%;
+  order: 1;
+}
 
 /* Стан оплати в списку замовлень кабінету. Не кнопка — просто
    відповідь на питання «що з моїми грошима»: оплачено чи
