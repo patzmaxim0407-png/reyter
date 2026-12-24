@@ -31,6 +31,7 @@ import {
   giftProblems,
   giftRefusedAt,
   giftRequest,
+  giftSame,
   giftShipNow,
   giftStamp,
   giftSum,
@@ -42,7 +43,7 @@ import { t as ui } from '@/lib/i18n';
 import { metaBrowserContext } from '@/lib/meta';
 import { orderPlaced } from '@/lib/notify';
 import { MESSENGERS, orderNumber, type Order } from '@/lib/order';
-import { orderPaid, rememberInvoice } from '@/lib/pay';
+import { orderPaid, payStatus, rememberInvoice } from '@/lib/pay';
 import { trackCreate, trackKey } from '@/lib/track';
 
 /* ============================================================
@@ -390,11 +391,13 @@ export default function GiftForm() {
     };
     cart.saveProfile(profile);
 
+    /* База мовчить — відстеження стає в ту саму чергу, що й замовлення,
+       але людину заради нього вже не тримаємо. */
+    const track = id !== null && key ? trackCreate({ ...order, status: 'new', trackKey: key }) : null;
     await within(
       1500,
       Promise.allSettled([
-        // хто не встиг у базу, стає в ту саму чергу
-        id !== null && key ? trackCreate({ ...order, status: 'new', trackKey: key }) : null,
+        id ? track : null,
         orderPlaced({ workerUrl: url }, order, lang, uk),
         user ? fb.saveCloudProfile(user.uid, user.email ?? '', profile) : null
       ]).then(() => true),
@@ -422,7 +425,8 @@ export default function GiftForm() {
       const stamp = giftStamp(ask);
 
       const last = lastBuy();
-      if (last && last.stamp === stamp) {
+      const same = !!last && (last.stamp === stamp || (!!last.form && giftSame(last.form, f)));
+      if (last && (last.stamp === stamp || (last.told && same))) {
         const how = await payLast(url, last);
         if (how === 'gone') {
           leaving = true;
@@ -437,10 +441,14 @@ export default function GiftForm() {
       /* Купує собі, увійшовши, — сертифікат одразу ляже в кабінет. Не
          дали токена за дві секунди — продаємо без нього. */
       const idToken = user && f.who === 'self' ? await within(2000, user.getIdToken().catch(() => ''), '') : '';
+      /* Сказали «уже платили», а платіж тим часом не пройшов — старий
+         рахунок живий, і його треба погасити, як завжди. */
+      const paying = last?.told ? await within(4000, payStatus(url, last.invoiceId), null) : null;
+      const dead = !last?.told || (!!paying?.ok && ['failure', 'created'].includes(paying.state));
       const more = {
         meta: metaBrowserContext(),
         ...(idToken ? { idToken } : {}),
-        ...(last?.invoiceId ? { replaces: { orderNum: last.num, invoiceId: last.invoiceId } } : {})
+        ...(last?.invoiceId && dead ? { replaces: { orderNum: last.num, invoiceId: last.invoiceId } } : {})
       };
       const create = () => within(BILL_WAIT, giftCreate(url, { ...ask, ...more }), null);
       let bill = await create();
@@ -451,14 +459,13 @@ export default function GiftForm() {
       }
       if (!bill) return refuse({ reason: '', error: '' });
       if (bill.paidAlready) {
-        const before = last && bill.orderNum === last.num ? last : null;
-        if (!before) return paid(bill.orderNum, stamp);
-        /* Заплатили за попередню, а форма вже інша. Вписаного не
-           чіпаємо й нікуди не ведемо: наступне натискання — нова
-           купівля, яка нічого не замінює. */
-        const r = await within(5000, orderPaid(url, before.num), null);
-        saveLast(null);
-        setRefused({ field: '', text: t(r?.ok && r.paid ? 'gift.prevPaid' : 'gift.prevWait').replace('{num}', before.num) });
+        if (!last || same || bill.orderNum !== last.num) return paid(bill.orderNum, stamp);
+        /* Заплатили за попередню, а форма вже інша: на її подяці
+           людина вирішила б, що правку враховано або куплено й другий.
+           Вписаного не чіпаємо. last теж: повернуть форму, як була, —
+           другого рахунку за той самий подарунок не буде. */
+        saveLast({ ...last, told: true });
+        setRefused({ field: '', text: t('gift.paidBefore').replace('{num}', last.num) });
         return;
       }
       if (!bill.ok) {

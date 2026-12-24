@@ -78,7 +78,7 @@ export default {
     const had = (await db.list('orders')).length;
     await listen(page, 'gift-create', { ok: false, paidAlready: true, orderNum: second.reference });
     await page.clickOn('.gift-form .btn--order');
-    await page.waitText(`№${second.reference} ще обробляється`);
+    await page.waitText(`(№${second.reference}) уже оплачено`);
     t.ok('лишились на формі', (await page.url()).includes('/gift'), await page.url());
     t.eq('нового замовлення немає', (await db.list('orders')).length, had);
     await page.open('/gift');
@@ -86,12 +86,15 @@ export default {
     t.eq('гроші ще в дорозі — чернетка на місці', await page.eval(VALUE('giftToName')), 'Олена');
 
     /* --- оплата пройшла: /thanks стирає подарунок --- */
-    await page.fill('#giftAmount', '2000');
+    await page.fill('#giftAmount', '2500');
+    await page.waitText('Оплатити 2 550');
     await listen(page, 'gift-create');
+    const failed = second;
     second = await giftToBank(s);
     await page.back();
     await page.waitUrl('/gift');
-    t.eq('після попередження нова купівля нічого не замінює', (await said(page))?.replaces, undefined);
+    t.eq('платіж попередньої так і не пройшов — нова її замінює', (await said(page))?.replaces?.orderNum, failed.reference);
+    t.eq('і старий рахунок погашено', bank.invoice(failed.invoiceId).status, 'expired');
     await page.open(bank.pageOf(second.invoiceId));
     await page.click('Оплатити');
     await page.waitUrl('/thanks?num=' + second.reference);

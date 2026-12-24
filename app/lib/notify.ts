@@ -17,6 +17,7 @@
 import { addressLine } from './address';
 import { uah } from './catalog';
 import { dueOf, giftBuyOf, giftMoney, giftPayOf, giftSendLine, isGiftBuy } from './gift';
+import { shipLaterLine } from './gift-checkout';
 import { confirmLine, giftShipNote, type Order } from './order';
 import { t as ui } from './i18n';
 import type { Lang } from './types';
@@ -70,13 +71,13 @@ function giftBody(order: Order, lang: Lang, left?: number) {
   };
 }
 
-/** Доставка, яку платять при отриманні: «≈94 грн»; true — ціни не
- *  знали, і лист каже те саме без числа. */
+/** Доставка, яку платять при отриманні: «≈94 грн», а ціни не знали —
+ *  словами. Коли рядок потрібен, вирішує те саме правило, що й на
+ *  подяці. */
 function shipLater(order: Order, lang: Lang) {
-  const raw = order.customer.shipLater;
-  const sum = giftMoney(raw);
-  if (!(sum || raw === true) || order.shipping || !(giftPayOf(order) || isGiftBuy(order))) return {};
-  return { shipLater: sum ? '≈' + uah(sum, lang) : true };
+  if (!shipLaterLine(order, lang)) return {};
+  const sum = giftMoney(order.customer.shipLater);
+  return { shipLater: sum ? '≈' + uah(sum, lang) : ui('gift.shipTariff', lang) };
 }
 
 export function workerBody(order: Order, lang: Lang, t: (k: string) => string, giftLeft?: number) {
