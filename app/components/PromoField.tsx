@@ -65,7 +65,8 @@ export default function PromoField({
   message: { ok: boolean; text: string } | null;
   busy: boolean;
   onCode(raw: string): void;
-  onApply(): Promise<unknown>;
+  /** Чому код не підійшов; '' — діє. */
+  onApply(): Promise<string | null>;
   onDropPromo(): void;
   onDropGift(): void;
 }) {
@@ -76,8 +77,10 @@ export default function PromoField({
 
   async function apply() {
     if (busy || !code.trim()) return;
-    await onApply();
-    input.current?.focus();
+    /* Після відмови код правлять, після успіху дивляться на суму:
+       клавіатура телефона її закривала б. */
+    if ((await onApply()) === '') input.current?.blur();
+    else input.current?.focus();
   }
 
   return (

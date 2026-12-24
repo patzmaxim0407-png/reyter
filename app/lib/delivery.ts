@@ -221,12 +221,15 @@ async function priceIntl(
 /** Скільки чекаємо на перевізника. Довше — і людина з кошиком
  *  дивиться на кнопку, яка нічого не робить. */
 const PATIENCE = 5000;
+/** За кордон таблиця помиляється на сотні гривень, а різницю платить
+ *  магазин або покупець: чекаємо довше. */
+const PATIENCE_INTL = 15_000;
 
 /** Не встиг — те саме, що відмовив: далі рахує таблиця. */
-async function inTime(price: Promise<number | null>): Promise<number | null> {
+async function inTime(price: Promise<number | null>, ms = PATIENCE): Promise<number | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<null>((done) => {
-    timer = setTimeout(() => done(null), PATIENCE);
+    timer = setTimeout(() => done(null), ms);
   });
   try {
     return await Promise.race([price, late]);
@@ -261,7 +264,8 @@ export interface QuoteInput {
   free?: boolean;
 }
 
-export async function quote(input: QuoteInput): Promise<Quote> {
+/** onLate — точна ціна за кордон, що прийшла вже після табличної. */
+export async function quote(input: QuoteInput, onLate?: (q: Quote) => void): Promise<Quote> {
   const { carrier, declared } = input;
 
   if (carrier === 'np') {
@@ -288,7 +292,7 @@ export async function quote(input: QuoteInput): Promise<Quote> {
   const workerKey = `intl:${country}:${input.cityId || (input.city || '').toLowerCase()}:${deliveryType}:${Math.round(declared)}:${input.weight || 0}`;
   const prev = cache.get(workerKey);
   if (prev) return prev;
-  return await intlQuote(workerKey, country, input.cityId || '', input.city || '', deliveryType, declared, input.weight);
+  return await intlQuote(workerKey, country, input.cityId || '', input.city || '', deliveryType, declared, input.weight, onLate);
 }
 
 async function intlQuote(
@@ -298,7 +302,8 @@ async function intlQuote(
   city: string,
   deliveryType: string,
   declared: number,
-  weightText?: number
+  weightText?: number,
+  onLate?: (q: Quote) => void
 ): Promise<Quote> {
   /* Місто з довідника точніше за пошук назвою: покупець міг
      написати його як завгодно, а ціна залежить саме від пункту. */
@@ -306,10 +311,18 @@ async function intlQuote(
     const id = Number(cityId) || (city ? await intlCityId(country, city) : null);
     return id ? priceIntl(country, id, declared, deliveryType, weightText) : null;
   };
-  const live = await inTime(ask());
-  const q: Quote = live
-    ? { cost: live, free: false, estimate: false, unknown: false }
-    : { cost: tableIntl(country), free: false, estimate: true, unknown: false };
-  cache.set(workerKey, q);
-  return q;
+  /* Памʼятаємо лише точну ціну: таблична — на цей раз, поки
+     перевізник не відповів. */
+  const exact = (cost: number): Quote => {
+    const q = { cost, free: false, estimate: false, unknown: false };
+    cache.set(workerKey, q);
+    return q;
+  };
+  const price = ask();
+  const live = await inTime(price, PATIENCE_INTL);
+  if (live) return exact(live);
+  void price.then((cost) => {
+    if (cost) onLate?.(exact(cost));
+  });
+  return { cost: tableIntl(country), free: false, estimate: true, unknown: false };
 }

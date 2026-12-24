@@ -522,6 +522,7 @@ export default function CheckoutForm() {
      інше — стару не ховаємо (сума стрибала б униз і назад), а
      позначаємо, що вона оновлюється. */
   const [shipped, setShipped] = useState<{ key: string; q: Quote } | null>(null);
+  const [lateShip, setLateShip] = useState<{ key: string; q: Quote } | null>(null);
   const [payShip, setPayShip] = useState<'branch' | 'order'>('branch');
 
   const carrier = addr.carrier;
@@ -557,13 +558,24 @@ export default function CheckoutForm() {
 
   useEffect(() => {
     let alive = true;
-    void quote(JSON.parse(shipKey) as QuoteInput).then((q) => {
+    const late = (q: Quote) => {
+      if (alive) setLateShip({ key: shipKey, q });
+    };
+    void quote(JSON.parse(shipKey) as QuoteInput, late).then((q) => {
       if (alive) setShipped({ key: shipKey, q });
     });
     return () => {
       alive = false;
     };
   }, [shipKey]);
+
+  /* Точна ціна прийшла після табличної. Поки замовлення оформлюється,
+     чисел на екрані не міняємо: на них людина вже погодилась. */
+  useEffect(() => {
+    if (!lateShip || sending) return;
+    setLateShip(null);
+    if (lateShip.key === shipKey) setShipped(lateShip);
+  }, [lateShip, sending, shipKey]);
 
   const ship = shipped?.q ?? null;
   const counting = shipped?.key !== shipKey;
@@ -1499,7 +1511,7 @@ export default function CheckoutForm() {
                 stopCheck.current?.();
                 setTyped(text);
               }}
-              onApply={applyTyped}
+              onApply={async () => (await applyTyped())?.why ?? null}
               onDropGift={() => {
                 dropGift();
                 setPromoMsg(null);
