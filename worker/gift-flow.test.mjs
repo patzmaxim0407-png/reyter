@@ -171,9 +171,20 @@ workerSrc = swap(workerSrc, 'const ORPHAN_MS = 2 * 60_000;', 'const ORPHAN_MS = 
 workerSrc = swap(workerSrc, 'setTimeout(done, ms)', 'setTimeout(done, ms / 50)');
 const giftsSrc = swap(await read('gifts.js'), 'const MINUTE = 60_000;', 'const MINUTE = 500;');
 /* Реєстр, який уміє «падати» на замовлення: {op:'__fail', n, late}.
-   late — операцію виконано, а відповідь загубилась; ms — завис. */
-const ENTRY = `
-export { default } from './worker.js';
+   late — операцію виконано, а відповідь загубилась; ms — завис.
+   Вхід лічить і те, що воркер лишив собі на «після відповіді». */
+const DOOR = `
+import worker from './worker.js';
+let busy = 0;
+const track = (p) => { busy++; const done = () => { busy--; }; Promise.resolve(p).then(done, done); return p; };
+export default {
+  fetch(req, env, ctx) {
+    if (new URL(req.url).pathname === '/__busy') return Response.json(busy);
+    return track(worker.fetch(req, env, { waitUntil: (p) => ctx.waitUntil(track(p)) }));
+  }
+};
+`;
+const ENTRY = DOOR + `
 import { GiftLedger as Real } from './gifts.js';
 export class GiftLedger extends Real {
   async fetch(req) {
@@ -190,9 +201,10 @@ export class GiftLedger extends Real {
   }
 }`;
 const KEY = 'ключ-адміна';
-const start = (over = {}, gifts = true, src = workerSrc) => new Miniflare({
+const live = []; // усі воркери тесту: новини чекаємо від кожного
+const start = (over = {}, gifts = true, src = workerSrc) => { const one = new Miniflare({
   modules: [
-    { type: 'ESModule', path: 'index.js', contents: gifts ? ENTRY : "export { default } from './worker.js';" },
+    { type: 'ESModule', path: 'index.js', contents: gifts ? ENTRY : DOOR },
     { type: 'ESModule', path: 'worker.js', contents: src },
     { type: 'ESModule', path: 'gifts.js', contents: giftsSrc }
   ],
@@ -204,7 +216,7 @@ const start = (over = {}, gifts = true, src = workerSrc) => new Miniflare({
   log: new mini.NoOpLog(),
   handleRuntimeStdio() {},
   outboundService: world
-});
+}); live.push(one); return one; };
 
 let mf = start();
 let ip = 0;
@@ -243,11 +255,20 @@ async function ledger(op, data = {}) {
   const res = await ns.get(ns.idFromName('main')).fetch('https://gifts/', { method: 'POST', body: JSON.stringify({ ...data, op }) });
   return res.json();
 }
+const busy = async () => {
+  let n = 0;
+  for (const on of live) n += await on.dispatchFetch('https://w.test/__busy').then((r) => r.json(), () => 0);
+  return n;
+};
 /** Повідомлення Telegram ідуть уже після відповіді — чекаємо, доки
- *  перестануть приходити. */
+ *  воркер скінчить. Хто завис на банку чи реєстрі, того не
+ *  дочекатись: тоді досить, що 120 мс нічого не приходить. */
 async function news() {
-  let was = -1;
-  while (was !== tg.sent.length) { was = tg.sent.length; await new Promise((r) => setTimeout(r, 120)); }
+  let was = tg.sent.length, since = performance.now();
+  while (await busy() && performance.now() - since < 120) {
+    await new Promise((r) => setTimeout(r, 5));
+    if (was !== tg.sent.length) { was = tg.sent.length; since = performance.now(); }
+  }
   return tg.sent.splice(0).map((m) => soft(m.text));
 }
 
