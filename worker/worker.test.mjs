@@ -220,3 +220,266 @@ try {
   globalThis.fetch = originalFetch;
   Date.now = realNow;
 }
+
+/* ---------- Новини про гроші ----------
+   Увесь шлях через справжній fetch воркера: підпис → звірка з
+   банком → Telegram і Meta. Мережа підмінена, паузи не чекаємо. */
+{
+  const pair = newKey();
+  const realTimer = globalThis.setTimeout;
+  const net = { invoice: null, tries: 0, tg: [], tgOk: true, meta: [], bills: [], statement: [] };
+  let pauses = [];
+  const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
+  const wrap = (v) =>
+    typeof v === 'string' ? { stringValue: v }
+    : typeof v === 'boolean' ? { booleanValue: v }
+    : typeof v === 'number' ? { integerValue: String(v) }
+    : Array.isArray(v) ? { arrayValue: { values: v.map(wrap) } }
+    : { mapValue: { fields: Object.fromEntries(Object.entries(v).map(([k, x]) => [k, wrap(x)])) } };
+  const docs = {
+    'published/catalog': { products: [{ id: 'A', name: 'A', price: 1000 }, { id: 'B', name: 'B', price: 940 }] },
+    'promos/TEN': { type: 'percent', value: 10, scope: 'all', active: true },
+    'promos/GONE': { type: 'percent', value: 10, scope: 'all', active: true, endsAt: '2020-01-01' }
+  };
+
+  globalThis.setTimeout = (fn, ms, ...rest) => {
+    pauses.push(ms);
+    return realTimer(fn, 0, ...rest);
+  };
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u.endsWith('/pubkey')) {
+      const pem = pair.publicKey.export({ type: 'spki', format: 'pem' });
+      return json({ key: Buffer.from(pem).toString('base64') });
+    }
+    if (u.includes('/invoice/status')) {
+      net.tries++;
+      assert.equal(init.headers['X-Token'], 'test', 'питаємо СВОЇМ токеном');
+      assert.ok(init.signal, 'запит обмежений у часі');
+      return net.invoice();
+    }
+    if (u.includes('/statement')) return json({ list: net.statement });
+    if (u.endsWith('/invoice/create')) {
+      net.bills.push(JSON.parse(init.body));
+      return json({ invoiceId: 'new', pageUrl: 'https://pay.test/new' });
+    }
+    if (u.includes('api.telegram.org')) {
+      if (net.tgOk) net.tg.push(JSON.parse(init.body).text);
+      return json({ ok: net.tgOk });
+    }
+    if (u.includes('graph.facebook.com')) {
+      net.meta.push(JSON.parse(init.body).data[0]);
+      return json({ events_received: 1 });
+    }
+    const found = docs[decodeURIComponent(u.split('/documents/')[1] || '')];
+    return found ? json(wrap(found).mapValue) : json({}, 404);
+  };
+
+  const store = () => {
+    const map = new Map();
+    return {
+      map,
+      get: async (k, type) => (map.has(k) ? (type === 'json' ? JSON.parse(map.get(k)) : map.get(k)) : null),
+      put: async (k, v) => void map.set(k, v)
+    };
+  };
+  const context = JSON.stringify({ orderNum: 'R-1', eventId: 'e1', userData: { em: ['x'] } });
+  /* Свіжий воркер на випадок; kv — спільне сховище «між ізолятами» */
+  const setup = async (kv = store()) => {
+    const worker = await freshWorker();
+    kv?.map?.set('purchase:inv-1', context);
+    Object.assign(net, { tries: 0, tg: [], tgOk: true, meta: [], bills: [], statement: [] });
+    pauses = [];
+    const env = { MONO_TOKEN: 'test', TG_TOKEN: 't', TG_CHAT: '1', META_CAPI_TOKEN: 'm', CAPI_PENDING: kv };
+    const call = async (path, body, headers = {}, more = {}) => {
+      const jobs = [];
+      const res = await worker.fetch(
+        new Request('https://w.test' + path, { method: 'POST', body, headers }),
+        { ...env, ...more },
+        { waitUntil: (job) => jobs.push(job) }
+      );
+      const text = await res.text();
+      await Promise.all(jobs);
+      return { status: res.status, text };
+    };
+    return {
+      letter: async (w) => {
+        const body = JSON.stringify({ invoiceId: 'inv-1', reference: 'R-1', amount: 100000, ...w });
+        assert.equal((await call('/mono', body, { 'X-Sign': der(body, pair).toString('base64') })).status, 200);
+      },
+      post: async (body, more) => JSON.parse((await call('/', JSON.stringify(body), {}, more)).text)
+    };
+  };
+  const bankSays = (data, status) => {
+    net.invoice = async () => json({ invoiceId: 'inv-1', reference: 'R-1', amount: 100000, ...data }, status);
+  };
+  const quiet = { warn: console.warn, error: console.error, log: console.log };
+  const warned = [];
+  console.warn = (...x) => warned.push(x);
+  console.error = () => {};
+  console.log = () => {};
+
+  try {
+    // --- оплата: наш рахунок
+    bankSays({ status: 'success' });
+    let kv = store();
+    let w = await setup(kv);
+    await w.letter({ status: 'success' });
+    assert.deepEqual(net.tg, ['💳 ОПЛАЧЕНО 1000 грн\nЗамовлення №R-1\nРахунок inv-1']);
+    assert.equal(net.meta.length, 1);
+
+    // повтор банку: і той самий ізолят, і сусідній
+    await w.letter({ status: 'success' });
+    assert.equal(net.tg.length, 1, 'повтор мовчить');
+    w = await setup(kv);
+    await w.letter({ status: 'success' });
+    assert.equal(net.tg.length, 0, 'повтор в іншому ізоляті мовчить');
+    kv = store();
+    w = await setup(kv);
+    await Promise.all([w.letter({ status: 'success' }), w.letter({ status: 'success' })]);
+    assert.equal(net.tg.length, 1, 'два листи водночас — одне повідомлення');
+
+    // KV ще не бачить щойно записаного — рятує памʼять ізолята
+    const slow = store();
+    w = await setup({ ...slow, get: async (k, type) => (k.startsWith('told:') ? null : slow.get(k, type)) });
+    await w.letter({ status: 'success' });
+    await w.letter({ status: 'success' });
+    assert.equal(net.tg.length, 1, 'повтор за секунду мовчить і без KV');
+
+    // --- чужий рахунок, підписаний банком
+    for (const status of [400, 404]) {
+      bankSays({ errText: 'invoice not found' }, status);
+      for (const news of ['success', 'reversed']) {
+        w = await setup();
+        warned.length = 0;
+        await w.letter({ status: news });
+        assert.deepEqual([net.tg, net.meta, net.tries], [[], [], 1], 'чужий рахунок ' + status);
+        assert.equal(warned[0][0], 'mono_webhook_foreign_invoice');
+        assert.ok(!JSON.stringify(warned).includes('R-1'), 'у журналі без номера замовлення');
+      }
+    }
+
+    // --- банк мовчить: три спроби, і пишемо з позначкою
+    for (const silent of [
+      async () => { throw new TypeError('обрив'); },
+      ...[401, 403, 429, 500].map((code) => async () => json({}, code))
+    ]) {
+      net.invoice = silent;
+      w = await setup();
+      await w.letter({ status: 'success' });
+      assert.equal(net.tries, 3);
+      assert.equal(net.tg.length, 1);
+      assert.match(net.tg[0], /ОПЛАЧЕНО 1000 грн[^]*⚠️ Рахунок не звірено з банком — перевірте в адмінці$/);
+    }
+    let n = 0;
+    net.invoice = async () => (++n < 3 ? json({}, 502) : json({ status: 'success', amount: 100000, reference: 'R-1' }));
+    w = await setup();
+    await w.letter({ status: 'success' });
+    assert.ok(!net.tg[0].includes('⚠️'), 'з третьої спроби звірено');
+
+    // --- банк відстає від листа — рахунок наш, пишемо з листа
+    bankSays({ status: 'processing', amount: 5 });
+    w = await setup();
+    await w.letter({ status: 'success' });
+    assert.match(net.tg[0], /^💳 ОПЛАЧЕНО 1000 грн/);
+    assert.ok(!net.tg[0].includes('⚠️'));
+
+    // --- «оплачено» запізнилось: гроші вже повернули
+    for (const gone of [
+      { status: 'reversed', finalAmount: 0 },
+      { status: 'success', cancelList: [{ status: 'success', amount: 100000 }] }
+    ]) {
+      bankSays(gone);
+      w = await setup();
+      await w.letter({ status: 'success' });
+      assert.deepEqual([net.tg, net.meta], [[], []], 'повернене — не «ОПЛАЧЕНО»');
+    }
+    bankSays({ status: 'reversed', finalAmount: 80000 });
+    w = await setup();
+    await w.letter({ status: 'success' });
+    assert.match(net.tg[0], /^💳 ОПЛАЧЕНО 1000 грн/, 'частково повернене — оплачене');
+
+    // --- повернення: повне й часткове
+    const refund = async (data, want) => {
+      bankSays({ status: 'reversed', ...data });
+      w = await setup();
+      await w.letter({ status: 'reversed' });
+      assert.deepEqual(net.tg, [want + '\nЗамовлення №R-1\nРахунок inv-1']);
+    };
+    const part = '↩️ ПОВЕРНЕНО 200 грн із 1000, лишилось 800 грн';
+    await refund({ finalAmount: 0 }, '↩️ ПОВЕРНЕНО 1000 грн');
+    await refund({ cancelList: [{ status: 'success', amount: 100000 }] }, '↩️ ПОВЕРНЕНО 1000 грн');
+    await refund({ finalAmount: 80000 }, part);
+    await refund({ finalAmount: 80000, cancelList: [{ status: 'success', amount: 20000 }, { status: 'failure', amount: 50000 }] }, part);
+
+    // кілька часткових — про кожне, а повтор мовчить
+    w = await setup();
+    for (const left of [80000, 80000, 50000]) {
+      bankSays({ status: 'reversed', finalAmount: left });
+      await w.letter({ status: 'reversed' });
+    }
+    assert.deepEqual(net.tg.map((x) => x.split('\n')[0]), [part, '↩️ ПОВЕРНЕНО 500 грн із 1000, лишилось 500 грн']);
+
+    // --- сховища немає або воно впало — усе одно пишемо
+    bankSays({ status: 'success' });
+    const broken = { get: async () => { throw new Error('KV'); }, put: async () => { throw new Error('KV'); } };
+    for (const bad of [undefined, broken]) {
+      w = await setup(bad);
+      await w.letter({ status: 'success' });
+      assert.equal(net.tg.length, 1, 'без KV теж пишемо');
+    }
+    // Telegram не прийняв — позначки немає, повтор банку дійде
+    w = await setup();
+    net.tgOk = false;
+    await w.letter({ status: 'success' });
+    net.tgOk = true;
+    await w.letter({ status: 'success' });
+    assert.equal(net.tg.length, 1, 'невдале надсилання не рахується');
+
+    // --- сторінка подяки поступається вебхуку
+    w = await setup();
+    net.statement = [{ invoiceId: 'inv-1', reference: 'R-1', status: 'success', amount: 100000 }];
+    assert.equal((await w.post({ type: 'pay-paid', orderNum: 'R-1' })).paid, true);
+    assert.equal(net.meta.length, 1);
+    assert.ok(pauses.includes(5000), 'резервний Purchase чекає');
+    console.log = quiet.log;
+    console.log('✓ Новини про гроші: чужий рахунок, мовчазний банк, повернення, повтори');
+    console.log = () => {};
+
+    // --- посилання з адмінки — на суму замовлення
+    const items = [{ id: 'A', qty: 1 }, { id: 'B', qty: 1 }];
+    const admin = { ADMIN_KEY: 'k' };
+    const ask = async (body, more = admin) => {
+      w = await setup();
+      const r = await w.post({ orderNum: 'R-9', items, ...body }, more);
+      if (r.ok) {
+        assert.equal(net.bills[0].amount, r.amount * 100);
+        // банк звіряє кошик із сумою копійка в копійку
+        const rows = net.bills[0].merchantPaymInfo.basketOrder;
+        const sum = rows.reduce((s, x) => s + x.sum * x.qty - (x.discounts?.[0]?.value || 0), 0);
+        assert.equal(sum, net.bills[0].amount);
+      }
+      return r.ok ? r.amount : r.error;
+    };
+    const link = { type: 'pay-link', key: 'k' };
+    assert.equal(await ask({ ...link, discount: 155 }), 1785, 'знижка рівня із замовлення');
+    assert.equal(await ask({ ...link, promo: 'GONE', discount: 139 }), 1801, 'код уже закінчився');
+    assert.equal(await ask({ ...link, promo: 'TEN', discount: 139, shipping: 90 }), 1891);
+    assert.equal(await ask({ ...link, promo: 'TEN', discount: 0 }), 1940, 'менеджер зняв знижку');
+    assert.equal(await ask({ ...link, discount: 99999 }), 1, 'не більша за товари');
+    // стара адмінка й сміття — рахуємо самі, як раніше
+    assert.equal(await ask({ ...link, promo: 'TEN' }), 1746);
+    for (const junk of [null, '1000', -5, {}]) assert.equal(await ask({ ...link, promo: 'TEN', discount: junk }), 1746);
+    // хто не довів, що він адмін, знижки собі не напише
+    assert.equal(await ask({ ...link, discount: 1000 }, {}), 1940, 'ADMIN_KEY не заданий');
+    assert.match(String(await ask({ ...link, key: 'x', discount: 1000 })), /ключ/);
+    assert.equal(await ask({ type: 'pay-create', key: 'k', discount: 1000 }), 1940, 'pay-create із ключем');
+    assert.equal(await ask({ type: 'pay-create', discount: 1000 }), 1940, 'pay-create із підкинутим discount');
+    console.log = quiet.log;
+    console.log('✓ Посилання з адмінки: сума замовлення, і лише з ключем');
+  } finally {
+    Object.assign(console, quiet);
+    globalThis.setTimeout = realTimer;
+    globalThis.fetch = originalFetch;
+  }
+}
