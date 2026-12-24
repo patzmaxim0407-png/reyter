@@ -58,7 +58,7 @@ export async function fillCheckout(s, { buyer = BUYER, promo = '', shipNow = tru
   await page.click(shipNow ? 'Оплачу разом із замовленням' : 'Оплачу у відділенні при отриманні');
   if (promo) {
     await page.fill('.promo input', promo);
-    await page.click('Застосувати');
+    await page.clickOn('.promo input + button');
     await page.waitText('застосовано');
   }
   await settled(s, { shipNow });
@@ -100,18 +100,18 @@ export const buyNum = () => 'G-261224-' + ++seq;
 export const orderNum = () => 'R-261224-' + ++seq;
 
 /** Рахунок на електронний сертифікат повз сторінку; ще не оплачено. */
-export async function askCard(s, nominal, num = buyNum()) {
+export async function askCard(s, nominal, num = buyNum(), more = {}) {
   const made = await s.worker.ask({
     type: 'gift-create', orderNum: num, nominal, kind: 'online', toName: 'Олена', who: 'self', via: 'email',
-    at: BUYER.email, shipping: 0, buyer: BUYER, delivery: '', comment: '', lang: 'uk', meta: {}
+    at: BUYER.email, shipping: 0, buyer: BUYER, delivery: '', comment: '', lang: 'uk', meta: {}, ...more
   });
   if (!made.ok) throw new Error('сертифікат не продали: ' + made.error);
   return { num, ...made };
 }
 
 /** Готовий сертифікат: куплено, оплачено, код є. */
-export async function buyCard(s, nominal, num) {
-  const made = await askCard(s, nominal, num);
+export async function buyCard(s, nominal, num, more) {
+  const made = await askCard(s, nominal, num, more);
   await s.bank.pay(made.invoiceId);
   const c = await until('код народиться', async () => {
     const x = await cert(s, made.num);
@@ -130,7 +130,7 @@ export const payCreate = (s, { num = orderNum(), gift, qty = 1, shipping = 0, ..
 /** Вписати код у поле «промокод або сертифікат». */
 export async function enterCode(s, code) {
   await s.page.fill('.promo input', code);
-  await s.page.click('Застосувати');
+  await s.page.clickOn('.promo input + button');
 }
 
 /** Форма купівлі: кому, що й куди. Нічого не натискає в кінці. */
