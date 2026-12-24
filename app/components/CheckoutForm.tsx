@@ -1,5 +1,6 @@
 'use client';
 
+import { flushSync } from 'react-dom';
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLang } from './LangProvider';
 import Link from 'next/link';
@@ -766,6 +767,17 @@ export default function CheckoutForm() {
 
     setSending(true);
     const unlock = gift ? await giftLock() : null;
+    /* Сума й право записати замовлення залежать від акаунта, а його міняє
+       й сусідня вкладка. Сертифікат списав би погоджене раніше, а база
+       замовлення відхилила б. true — акаунт уже не той, що на екрані.
+       Сесію, яку Firebase відновлює сам, за вхід не беремо: поки її
+       немає, база мовчить, і сертифікат на екран не потрапляє. */
+    const seen = user?.uid ?? '';
+    const moved = () => {
+      if (!gift || (fb.auth()?.currentUser?.uid ?? '') === seen) return false;
+      setBad({ field: 'gift', text: t('giftpay.account') });
+      return true;
+    };
     try {
       if (gift && cart.emptied()) {
         doneElsewhere();
@@ -918,6 +930,7 @@ export default function CheckoutForm() {
           replaces
         });
 
+      if (moved()) return;
       let bill: PayInvoice;
       if (gift) {
         const done = await giftBill({
@@ -976,7 +989,10 @@ export default function CheckoutForm() {
         // undefined — база мовчить: запис стоїть у черзі браузера
         return gift ? within(saved, WRITE_MS) : saved;
       };
+      if (moved()) return;
       let id = await write(order);
+      // база відмовила саме через це — обхідний запис нижче не потрібен
+      if (id === null && moved()) return;
       const instead = giftTryWritten();
 
       /* Сертифікат спише рівно те, на що людина погодилась. Записати
@@ -1099,6 +1115,9 @@ export default function CheckoutForm() {
          банку — чужа, і повертатись «назад» покупець має на
          подяку, а не на форму оформлення. */
       if (bill.ok && bill.pageUrl) {
+        /* На телефоні посилання може забрати застосунок банку: вкладка
+           лишиться тут і має казати «чекає на оплату». */
+        setLeaving(false);
         window.location.assign(bill.pageUrl);
         return;
       }
@@ -1212,9 +1231,10 @@ export default function CheckoutForm() {
     const last = (cart.getOrders() || [])[0] as (Record<string, unknown> & { trackKey?: string }) | undefined;
     const again = payAgainOrder(last || {});
     if (!last || !again.num || !again.items.length) return;
-    /* Замовлення із сертифікатом могли закрити, не дописавши
-       відстеження: перший день його відсутність нічого не означає. */
-    const fresh = !!again.gift && Date.now() - Date.parse(String(last.date)) < 24 * 3600_000;
+    /* Відстеження могло ще не дописатись, а замовлення із сертифікатом —
+       закритись і без нього. Його відсутність нічого не означає: для
+       сертифіката — перший день, для решти — перші 10 хвилин. */
+    const fresh = Date.now() - Date.parse(String(last.date)) < (again.gift ? 24 * 60 : 10) * 60_000;
 
     /* Памʼять браузера — не джерело правди про замовлення.
        Магазин міг його вже скасувати чи видалити, а тут і далі
@@ -1684,6 +1704,8 @@ export default function CheckoutForm() {
               }}
               onApply={async () => {
                 changed('code');
+                // та сама відмова вдруге має зʼявитись наново, інакше її не озвучать
+                flushSync(() => setPromoMsg(null));
                 return (await applyTyped())?.why ?? null;
               }}
               onDropGift={() => {

@@ -1,0 +1,105 @@
+import { buyCard, BUYER, fillCheckout, flat, settled } from './steps.mjs';
+import { books, press, ready, sleep } from '../gift-steps.mjs';
+
+/* Акаунт змінився, поки замовлення із сертифікатом надсилається. */
+export default {
+  title: 'вхід і вихід у сусідній вкладці під час надсилання; сесія, яку Firebase відновлює сам; та сама відмова двічі',
+  size: 'phone',
+  limit: 300_000,
+  async run(s, t) {
+    const { page } = s;
+    const price = s.product.price;
+    const slow = (ms) => page.eval(`(() => { const real = window.fetch; window.fetch = async (u, i) => { const r = await real(u, i); if (String(i?.body || '').includes('"pay-create"')) await new Promise((ok) => setTimeout(ok, ${ms})); return r; }; })()`);
+    const alerts = () => page.eval(`[...document.querySelectorAll('.checkout-form [role=alert]')].map((e) => e.innerText).join(' / ')`).then(flat);
+    const stopped = async (name, code) => {
+      await page.waitText('Відбувся вхід', 30_000).catch(() => {});
+      t.ok(`${name}: людині кажемо, чому спинились`, (await alerts()).includes('Перевірте суму'), (await page.url()) + ' ' + (await alerts()));
+      const b = await books(s, code);
+      t.eq(`${name}: списань, замовлень`, [b.spent, b.orders].join(), '0,0');
+      await page.shotBoth(name);
+    };
+    const again = async (name, code) => {
+      if (!(await page.url()).includes('/checkout')) return;
+      await settled(s, { shipNow: false });
+      await press(page);
+      await page.waitUrl('/thanks', 30_000);
+      await page.waitText('Сплачено сертифікатом');
+      const b = await books(s, code);
+      t.eq(`${name}, друге натискання: списань, сума, замовлень`, [b.spent, b.sum, b.orders].join(), [1, price, 1].join());
+    };
+
+    /* --- вхід під іншою поштою --- */
+    let code = await buyCard(s, price * 2);
+    await ready(s, { code });
+    const two = await page.tab();
+    await slow(5000);
+    await press(page);
+    await sleep(700);
+    await two.login({ email: 'other@example.com', uid: 'uid-other' });
+    await stopped('вхід', code);
+    await again('вхід', code);
+
+    /* --- вихід --- */
+    await page.eval('localStorage.clear(); sessionStorage.clear()');
+    code = await buyCard(s, price * 2);
+    await ready(s, { code });
+    await slow(5000);
+    await press(page);
+    await sleep(700);
+    await two.eval(`new Promise((ok, no) => {
+      const r = indexedDB.open('firebaseLocalStorageDb', 1);
+      r.onsuccess = () => { const tx = r.result.transaction('firebaseLocalStorage', 'readwrite'); tx.objectStore('firebaseLocalStorage').clear(); tx.oncomplete = () => { r.result.close(); ok(1); }; };
+      r.onerror = () => no(r.error);
+    })`);
+    await stopped('вихід', code);
+    await again('вихід', code);
+    await two.kill();
+
+    /* --- сесія ще відновлюється, а кнопку вже натиснули --- */
+    await page.eval('localStorage.clear(); sessionStorage.clear()');
+    code = await buyCard(s, price * 2);
+    await page.login({ email: BUYER.email, uid: 'uid-buyer' });
+    await page.always(`(() => {
+      const real = IDBFactory.prototype.open, gate = new Promise((ok) => setTimeout(ok, 6000));
+      IDBFactory.prototype.open = function (name, v) {
+        if (name !== 'firebaseLocalStorageDb') return real.call(this, name, v);
+        const fake = new EventTarget();
+        gate.then(() => {
+          const r = real.call(this, name, v);
+          for (const type of ['success', 'error', 'upgradeneeded', 'blocked']) r.addEventListener(type, () => {
+            Object.defineProperties(fake, { result: { configurable: true, get: () => r.result }, error: { configurable: true, get: () => r.error }, transaction: { configurable: true, get: () => r.transaction } });
+            const e = new Event(type); fake['on' + type]?.(e); fake.dispatchEvent(e);
+          });
+        });
+        return fake;
+      };
+    })()`);
+    await page.open('/checkout');
+    await page.eval(`(localStorage.setItem('reyter:cart', ${JSON.stringify(JSON.stringify([{ id: s.product.id, size: s.product.sizes[0], qty: 1 }]))}), localStorage.setItem('reyter:gift', ${JSON.stringify(JSON.stringify(code))}))`);
+    await page.open('/checkout');
+    await sleep(1500);
+    t.ok('сесії ще немає — сертифіката на екрані теж', !(await page.has('Пошта вашого акаунта')) && !(await page.has('До сплати')));
+    await page.waitText('До сплати', 20_000);
+    t.ok('сертифікат зʼявився — сесія вже є', await page.has('Пошта вашого акаунта'));
+    await fillCheckout(s, { shipNow: false });
+    await press(page);
+    await page.waitUrl('/thanks', 30_000).catch(() => {});
+    t.ok('сесія відновилась: хибної зупинки немає', (await page.url()).includes('/thanks'), await alerts());
+    await sleep(2500);
+    const b = await books(s, code);
+    t.eq('сесія відновилась: списань, сума, замовлень', [b.spent, b.sum, b.orders].join(), [1, price, 1].join());
+
+    /* --- та сама відмова двічі поспіль --- */
+    await page.eval('localStorage.clear(); sessionStorage.clear()');
+    await ready(s);
+    for (const [name, bad] of [['недописаний код', 'RG-4K7PM'], ['такого немає', 'RG-22222-22222']]) {
+      await page.fill('.promo input', bad);
+      await page.clickOn('.promo input + button');
+      await sleep(1500);
+      await page.eval(`(() => { window.__said = 0; new MutationObserver((l) => { for (const m of l) for (const n of m.addedNodes) if (n.parentElement?.closest('.cosec') && n.matches?.('[role=status]')) window.__said += 1; }).observe(document.body, { subtree: true, childList: true }); })()`);
+      await page.clickOn('.promo input + button');
+      await sleep(1500);
+      t.eq(`${name} вдруге: відмову озвучено наново`, await page.eval('window.__said'), 1);
+    }
+  }
+};
