@@ -6,6 +6,8 @@
      node tools/stand/run.mjs                 усі сценарії
      node tools/stand/run.mjs order unpaid    лише названі
        --phone | --wide   розмір екрана замість сценарного
+       --lanes=N          скільки сценаріїв водночас (звичайно 3); з одним
+                          рядки друкуються одразу, а не по завершенні
        --fresh            перечитати живий каталог (інакше раз на добу)
 
    Код завершення: 0 — пройшло або «пропущено» (немає Java, емулятора
@@ -17,9 +19,13 @@
    Будь-який запит на запис назовні скасовується й валить сценарій.
 
    НОВИЙ СЦЕНАРІЙ — файл у scenarios/: export default { title, size,
-   run(s, t) }. Перед кожним база, банк і журнали порожні, браузер —
-   нова людина. Код сертифікатів (worker/index.js, gifts.js) стенд
-   підхоплює сам, щойно файли зʼявляться; ознака — s.worker.ledger.
+   run(s, t) }. Перед кожним база, банк, реєстр сертифікатів і журнали
+   порожні, браузер — нова людина. У кожного з тих, що йдуть поруч,
+   усе це своє; спільні лише сайт і Chrome. worker: 'old' — воркер, який
+   про сертифікати ще не чув (версія перед комітом, що їх додав).
+
+   Помилки консолі на ✗ не перетворюються — вони в кінці підсумку, як і
+   значок «N Issues» від Next dev (те саме console.error, лише в кутку).
 
    s.page — браузер. Текст шукається без огляду на регістр і пробіли,
    кожна дія чекає до 15 с і падає зі знімком екрана:
@@ -30,7 +36,8 @@
      text('.sum') · money('.sum') → 1180 · has('…') → true/false
      waitText('…', мс) · waitGone('…') · storage('reyter:gift') · eval(js)
      size('phone' | 'wide') · shot('назва') · shotBoth('назва')
-     errors — помилки консолі · blocked — скасовані сторонні читання
+     errors — помилки консолі · issues() — напис на значку Next dev
+     blocked — скасовані сторонні читання
    s.db — база повз правила: get('orders/id') · list('orders')
      find('orders', 'num', 'R-…') · set('promos/X', {…})
    s.bank — банк. Рахунок шукається за invoiceId або номером замовлення:
@@ -47,19 +54,26 @@
    s.product, s.products — товар для сценарію і весь каталог
    t.ok(що, правда?, пояснення) · t.eq(що, є, має бути)
    t.until(що, fn) — дочекатись і зарахувати · t.note(текст)
-   Готові кроки покупця — scenarios/steps.mjs.
+   Готові кроки — scenarios/steps.mjs:
+     putInCart · fillCheckout · enterCode(код) · goToBank · fillGift ·
+     giftToBank — руками покупця; settled — сума з доставкою встоялась
+     buyCard(s, номінал) → код · askCard — купівля без оплати ·
+     payCreate(s, { gift, qty }) — рахунок повз сайт
+     cert(s, код | номер) — сертифікат очима адмінки · left(s, код)
+     codesIn(що завгодно) · everywhere(s) — де засвітились коди
    ============================================================ */
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { until } from './procs.mjs';
 import { openStand, requirements } from './stand.mjs';
 
-const LIMIT = 90_000;
-const args = process.argv.slice(2);
-const flags = args.filter((x) => x.startsWith('--'));
+const LIMIT = 120_000;
+const LANES = 3;
+const argv = process.argv.slice(2);
+const flags = argv.filter((x) => x.startsWith('--'));
+const names = argv.filter((x) => !x.startsWith('--'));
 const known = readdirSync(join(import.meta.dirname, 'scenarios')).filter((x) => x.endsWith('.mjs') && x !== 'steps.mjs').map((x) => x.slice(0, -4)).sort();
-const names = args.filter((x) => !x.startsWith('--'));
-const wrong = [...names.filter((x) => !known.includes(x)), ...flags.filter((x) => !['--phone', '--wide', '--fresh'].includes(x))];
+const wrong = [...names.filter((x) => !known.includes(x)), ...flags.filter((x) => !/^--(phone|wide|fresh|lanes=[1-9])$/.test(x))];
 if (wrong.length) {
   console.log(`Не знаю: ${wrong.join(', ')}. Сценарії: ${known.join(', ')}`);
   process.exit(1);
@@ -71,7 +85,11 @@ if (need.missing.length) {
   process.exit(0);
 }
 
+const wanted = names.length ? [...new Set(names)] : known;
+const queue = [...wanted];
+const lanes = Math.min(queue.length, Number(flags.find((x) => x.startsWith('--lanes='))?.slice(8)) || LANES);
 const seconds = (from) => ((Date.now() - from) / 1000).toFixed(1) + ' с';
+const results = [];
 let stand = null;
 let failed = 0;
 
@@ -82,12 +100,13 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]
   });
 }
 
-function checks() {
+function checks(say) {
   const t = {
+    good: 0,
     bad: 0,
     ok(what, right, why = '') {
-      console.log(`  ${right ? '✓' : '✗'} ${what}${right || !why ? '' : ' — ' + why}`);
-      if (!right) t.bad += 1;
+      say(`  ${right ? '✓' : '✗'} ${what}${right || !why ? '' : ' — ' + why}`);
+      t[right ? 'good' : 'bad'] += 1;
       return !!right;
     },
     eq: (what, is, must) => t.ok(what, is === must, `є ${JSON.stringify(is)}, має бути ${JSON.stringify(must)}`),
@@ -96,23 +115,28 @@ function checks() {
       t.ok(what, true);
       return v;
     },
-    note: (text) => console.log('  · ' + text)
+    note: (text) => say('  · ' + text)
   };
   return t;
 }
 
-async function play(name) {
+async function play(name, lane) {
   const { default: scenario } = await import(`./scenarios/${name}.mjs`);
   const size = flags.includes('--phone') ? 'phone' : flags.includes('--wide') ? 'wide' : scenario.size;
   const from = Date.now();
-  console.log(`\n${name} — ${scenario.title} [${size}]`);
-  await stand.reset();
-  const page = await stand.newPage({ size, name });
-  const t = checks();
+  /* Поруч ідуть інші сценарії — рядки тримаємо, щоб не перемішались. */
+  const kept = [];
+  const say = (line) => (lanes > 1 ? kept.push(line) : console.log(line));
+  const t = checks(say);
+  say(`\n${name} — ${scenario.title} [${size}]`);
+  let page = null;
   let timer;
+  let issues = '';
   try {
+    await lane.reset({ old: scenario.worker === 'old' });
+    page = await lane.newPage({ size, name });
     await Promise.race([
-      scenario.run({ ...stand, page }, t),
+      scenario.run({ ...lane.view(), page }, t),
       new Promise((_, no) => {
         timer = setTimeout(() => no(new Error(`сценарій не вклався в ${LIMIT / 1000} с`)), LIMIT);
       })
@@ -121,22 +145,49 @@ async function play(name) {
     t.ok(e.message, false);
   }
   clearTimeout(timer);
-  await page.close();
-  for (const v of new Set([...stand.violations, ...stand.siteViolations()])) t.ok('НАЗОВНІ: ' + v, false);
-  for (const e of new Set(page.errors)) t.note('консоль: ' + e.replace(/\s+/g, ' ').slice(0, 300));
-  for (const b of new Set(page.blocked)) t.note('скасовано читання: ' + b);
-  console.log(`  ${t.bad ? `✗ не пройшло: ${t.bad}` : 'пройшло'}, ${seconds(from)}`);
+  if (page) {
+    issues = await page.issues();
+    await page.close();
+    for (const b of new Set(page.blocked)) t.note('скасовано читання: ' + b);
+    if (issues) t.note('значок Next: ' + issues);
+  }
+  for (const v of new Set(lane.violations)) t.ok('НАЗОВНІ: ' + v, false);
+  say(`  ${t.bad ? `✗ не пройшло: ${t.bad}` : 'пройшло'}, ${seconds(from)}`);
+  if (kept.length) console.log(kept.join('\n'));
+  results.push({ name, good: t.good, bad: t.bad, time: seconds(from), errors: page?.errors ?? [] });
   failed += t.bad ? 1 : 0;
+}
+
+function summary(from) {
+  results.sort((a, b) => wanted.indexOf(a.name) - wanted.indexOf(b.name));
+  const wide = Math.max(...results.map((r) => r.name.length));
+  console.log(`\nПІДСУМОК за ${seconds(from)}`);
+  for (const r of results) console.log(`  ${r.bad ? '✗' : '✓'} ${r.name.padEnd(wide)}  ✓ ${String(r.good).padStart(2)}  ✗ ${r.bad}  ${r.time.padStart(7)}`);
+
+  /* Та сама помилка в десяти сценаріях — одна вада, а не десять. */
+  const seen = new Map();
+  for (const r of results) for (const e of r.errors) {
+    const key = e.replace(/\s+/g, ' ').slice(0, 400);
+    seen.set(key, (seen.get(key) || new Set()).add(r.name));
+  }
+  console.log(seen.size ? 'помилки консолі:' : 'помилок консолі немає');
+  for (const [text, where] of seen) console.log(`  ! [${[...where].join(', ')}] ${text}`);
 }
 
 try {
   const from = Date.now();
-  stand = await openStand({ need, fresh: flags.includes('--fresh') });
-  console.log(`стенд піднято за ${seconds(from)}: сайт ${stand.site}, воркер ${stand.worker.url}${stand.worker.ledger ? ' з реєстром сертифікатів' : ''}`);
-  if (stand.bank.signing === 'raw') {
-    console.log('  ! воркер відкидає справжній (DER) підпис банку — вебхуки підписуємо спрощено, r‖s');
+  stand = await openStand({ need, fresh: flags.includes('--fresh'), lanes });
+  console.log(`стенд піднято за ${seconds(from)}: сайт ${stand.site}, доріжок ${lanes}${stand.ledger ? ', воркер із реєстром сертифікатів' : ''}`);
+  if (stand.signing === 'raw') console.log('  ! воркер відкидає справжній (DER) підпис банку — вебхуки підписуємо спрощено, r‖s');
+  const started = Date.now();
+  await Promise.all(stand.lanes.map(async (lane) => {
+    while (queue.length) await play(queue.shift(), lane);
+  }));
+  summary(started);
+  for (const v of new Set(stand.siteViolations())) {
+    console.log('  ✗ НАЗОВНІ: ' + v);
+    failed += 1;
   }
-  for (const name of names.length ? names : known) await play(name);
   console.log(`\nзнімки й журнали: ${stand.dir}`);
 } catch (e) {
   console.log('✗ стенд: ' + e.message);

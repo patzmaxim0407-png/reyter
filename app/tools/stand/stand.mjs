@@ -65,18 +65,19 @@ export const FREE_FROM = 1500;
 
 /* ---------- Підняти ---------- */
 
-export async function openStand({ need, fresh = false }) {
+/* Сценарії йдуть кількома доріжками. У кожної — свої база, банк і
+   воркер, а сайт і Chrome спільні: next dev важить більше за все
+   інше разом. Сайт знає лише адреси першої доріжки, тож запити
+   браузера з інших переводить до своїх сторож (browser.mjs). */
+export async function openStand({ need, fresh = false, lanes = 1 }) {
   /* Своя тека на кожне робоче дерево: два дерева можуть тримати
      стенд одночасно й не вбивати процеси одне одного. */
   const dir = join(process.env.STAND_TMP || tmpdir(), 'reyter-stand-' + createHash('sha1').update(ROOT).digest('hex').slice(0, 8));
   mkdirSync(join(dir, 'logs'), { recursive: true });
   sweep(dir);
   rmSync(join(dir, 'shots'), { recursive: true, force: true });
-
-  const violations = [];
-  const violation = (text) => violations.push(text);
+  for (const x of readdirSync(join(dir, 'logs'))) rmSync(join(dir, 'logs', x), { force: true });
   const siteViolations = join(dir, 'logs/site-violations.log');
-  rmSync(siteViolations, { force: true });
 
   const closers = [];
   const close = async () => {
@@ -92,7 +93,10 @@ export async function openStand({ need, fresh = false }) {
   process.on('exit', killNow);
 
   try {
-    const [dbPort, bankPort, workerPort, sitePort] = [await freePort(), await freePort(), await freePort(), await freePort()];
+    const ports = [];
+    for (let i = 0; i < lanes; i++) ports.push({ db: await freePort(), bank: await freePort(), worker: await freePort() });
+    const front = ports[0];
+    const sitePort = await freePort();
     const site = `http://localhost:${sitePort}`;
 
     /* Сайт стартує першим: він найдовший, а база йому потрібна лише
@@ -103,56 +107,96 @@ export async function openStand({ need, fresh = false }) {
       dir,
       cwd: APP,
       env: {
-        NEXT_PUBLIC_FIRESTORE_EMULATOR: `127.0.0.1:${dbPort}`,
+        NEXT_PUBLIC_FIRESTORE_EMULATOR: `127.0.0.1:${front.db}`,
         NEXT_TELEMETRY_DISABLED: '1',
-        STAND_FIRESTORE: `127.0.0.1:${dbPort}`,
+        STAND_FIRESTORE: `127.0.0.1:${front.db}`,
         STAND_VIOLATIONS: siteViolations,
         NODE_OPTIONS: '--import=' + new URL('./site-hook.mjs', import.meta.url).href
       }
     });
 
-    const [db, bank, browser] = await Promise.all([
-      openFirestore({ java: need.java, jar: need.jar, port: dbPort, dir, root: ROOT }),
-      openBank({ port: bankPort, site, token: MONO_TOKEN, violation }),
-      openBrowser({ chrome: need.chrome, dir })
-    ]);
-    closers.push(bank.close, browser.close);
+    const browser = await openBrowser({ chrome: need.chrome, dir });
+    closers.push(browser.close);
+    const popup = join(APP, 'lib/xmas-popup.ts');
+    const popupKey = existsSync(popup) ? /XMAS_SESSION_KEY = '([^']+)'/.exec(readFileSync(popup, 'utf8'))?.[1] : '';
 
-    const catalog = await liveCatalog({ dir, project: db.project, fresh });
-    const worker = await openWorker({ root: ROOT, dir, port: workerPort, site, db, bank, violation });
-    closers.push(worker.close);
+    let catalog;
+    let product;
+    let products;
 
-    async function seed() {
-      await db.clear();
-      await Promise.all([
-        db.setRaw('published/catalog', catalog),
-        db.set('settings/public', {
-          workerUrl: worker.url,
-          freeFrom: FREE_FROM,
-          loyalty: { levels: [{ percent: 0 }, { percent: 4 }, { percent: 8, friendly: true }, { percent: 15, friendly: true }] }
-        }),
-        ...Object.entries(PROMOS).map(([code, x]) => db.set('promos/' + code, x))
+    async function openLane(port, i) {
+      const tail = i ? '-' + (i + 1) : '';
+      const violations = [];
+      const violation = (text) => violations.push(text);
+      const [db, bank] = await Promise.all([
+        openFirestore({ java: need.java, jar: need.jar, port: port.db, dir, root: ROOT, name: 'firestore' + tail }),
+        openBank({ port: port.bank, site, token: MONO_TOKEN, violation })
       ]);
-    }
-    await seed();
+      closers.push(bank.close);
+      catalog ??= liveCatalog({ dir, project: db.project, fresh });
+      await db.setRaw('published/catalog', await catalog);
 
-    /* Справжній банк підписує у DER. Воркер, який його ще не
-       розуміє, відповість 403 — тоді стенд каже про це вголос і
-       підписує так, як той уміє. */
-    const probe = async (how) => {
-      const body = JSON.stringify({ invoiceId: 'probe', status: 'created', amount: 100, reference: 'probe' });
-      const r = await fetch(worker.url + '/mono', { method: 'POST', body, headers: { 'x-sign': bank.sign(body, how) } });
-      return r.ok;
-    };
-    if (!(await probe('der'))) {
-      if (!(await probe('raw'))) throw new Error('воркер не приймає вебхук банку ні з DER, ні з raw-підписом');
-      bank.signing = 'raw';
-    }
+      let worker = null;
+      closers.push(() => worker?.close());
 
-    const products = unwrap(catalog.products);
+      /** Чистий аркуш: база, банк, журнали — і воркер, бо в ньому
+       *  живуть реєстр сертифікатів і лічильники спроб. */
+      async function reset({ old = false } = {}) {
+        violations.length = 0;
+        await worker?.close();
+        bank.reset();
+        worker = await openWorker({ root: ROOT, dir, port: port.worker, site, db, bank, violation, old, name: 'worker' + tail });
+        await db.clear();
+        await Promise.all([
+          db.set('settings/public', {
+            workerUrl: `http://127.0.0.1:${front.worker}`,
+            freeFrom: FREE_FROM,
+            loyalty: { levels: [{ percent: 0 }, { percent: 4 }, { percent: 8, friendly: true }, { percent: 15, friendly: true }] }
+          }),
+          ...Object.entries(PROMOS).map(([code, x]) => db.set('promos/' + code, x))
+        ]);
+
+        /* Справжній банк підписує у DER. Воркер, який його ще не
+           розуміє, відповість 403 — тоді стенд каже про це вголос і
+           підписує так, як той уміє. */
+        const probe = async (how) => {
+          const body = JSON.stringify({ invoiceId: 'probe', status: 'created', amount: 100, reference: 'probe' });
+          const r = await fetch(worker.url + '/mono', { method: 'POST', body, headers: { 'x-sign': bank.sign(body, how) } });
+          return r.ok;
+        };
+        bank.signing = 'der';
+        if (!(await probe('der'))) {
+          if (!(await probe('raw'))) throw new Error('воркер не приймає вебхук банку ні з DER, ні з raw-підписом');
+          bank.signing = 'raw';
+        }
+      }
+      await reset();
+
+      return {
+        violations,
+        reset,
+        /** Те, що бачить сценарій. Брати після reset(): воркер щоразу новий. */
+        view: () => ({
+          dir, site, db, bank, worker, products, product,
+          telegram: worker.out.telegram,
+          mails: worker.out.mails,
+          meta: worker.out.meta
+        }),
+        newPage: ({ size, name }) => browser.newPage({
+          site, bank, size, violation,
+          reroute: { [`127.0.0.1:${front.db}`]: `127.0.0.1:${port.db}`, [`127.0.0.1:${front.worker}`]: `127.0.0.1:${port.worker}` },
+          shots: join(dir, 'shots', name),
+          // сезонне вікно з промокодом накрило б першу ж сторінку
+          onLoad: popupKey ? `if (location.origin === ${JSON.stringify(site)}) sessionStorage.setItem(${JSON.stringify(popupKey)}, '1');` : ''
+        })
+      };
+    }
+    const open = await Promise.all(ports.map(openLane));
+
+    products = unwrap((await catalog).products);
     /* Звичайна річ із розмірами, дешевша за безкоштовну доставку:
        беремо з каталогу, а не за артикулом — той може зникнути. */
-    const product = products.find((p) => p.status === 'in-stock' && !p.hidden && !p.sale && p.sizes?.length && !p.set?.length &&
+    product = products.find((p) => p.status === 'in-stock' && !p.hidden && !p.sale && p.sizes?.length && !p.set?.length &&
       p.price > 600 && p.price < FREE_FROM);
     if (!product) throw new Error('у каталозі немає звичайного товару до ' + FREE_FROM + ' грн');
 
@@ -161,7 +205,8 @@ export async function openStand({ need, fresh = false }) {
       if (next.gone) throw Object.assign(new Error('next dev упав: ' + next.log()), { fatal: true });
       return (await fetch(site + '/robots.txt')).ok;
     }, { timeout: 60_000 });
-    const pages = ['/p/' + product.id, '/checkout', '/thanks?num=R-0', '/', ...(existsSync(join(APP, 'app/(shop)/gift')) ? ['/gift'] : [])];
+    const gift = existsSync(join(APP, 'app/(shop)/gift'));
+    const pages = ['/p/' + product.id, '/checkout', '/thanks?num=R-0', '/', ...(gift ? ['/gift', '/en/gift', '/en/thanks?num=R-0'] : [])];
     for (const path of pages) {
       const r = await fetch(site + path);
       const html = await r.text();
@@ -169,31 +214,11 @@ export async function openStand({ need, fresh = false }) {
       if (path.startsWith('/p/') && !html.includes(product.name)) throw new Error('сайт не бачить засіяного каталогу');
     }
 
-    const popup = join(APP, 'lib/xmas-popup.ts');
-    const popupKey = existsSync(popup) ? /XMAS_SESSION_KEY = '([^']+)'/.exec(readFileSync(popup, 'utf8'))?.[1] : '';
-
     return {
-      dir, site, db, bank, worker, products, product, violations,
-      /** Журнали того, що воркер надіслав назовні. */
-      telegram: worker.out.telegram,
-      mails: worker.out.mails,
-      meta: worker.out.meta,
-      /** Чистий аркуш перед сценарієм: база, банк, журнали. */
-      reset: async () => {
-        violations.length = 0;
-        rmSync(siteViolations, { force: true });
-        bank.reset();
-        worker.out.reset();
-        await seed();
-      },
-      newPage: ({ size, name }) => browser.newPage({
-        site, bank, size, violation,
-        shots: join(dir, 'shots', name),
-        // сезонне вікно з промокодом накрило б першу ж сторінку
-        onLoad: popupKey ? `if (location.origin === ${JSON.stringify(site)}) sessionStorage.setItem(${JSON.stringify(popupKey)}, '1');` : ''
-      }),
-      siteViolations: () => (existsSync(siteViolations) ? readFileSync(siteViolations, 'utf8').trim().split('\n') : []),
-      close
+      dir, site, lanes: open, close,
+      ledger: open[0].view().worker.ledger,
+      signing: open[0].view().bank.signing,
+      siteViolations: () => (existsSync(siteViolations) ? readFileSync(siteViolations, 'utf8').trim().split('\n') : [])
     };
   } catch (e) {
     await close();
