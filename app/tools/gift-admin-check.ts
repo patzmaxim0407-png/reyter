@@ -377,6 +377,13 @@ part('Вкладка «Сертифікати»');
   const list = [row({}), row({ orderNum: 'G-2', code: 'RG-CCCCC-CCCCC', toName: 'Ірина', spends: [] })];
   ok('пошук: код без рисок, імʼя, номер замовлення, де розрахувались',
      findCerts(list, 'rg23456789ac').length === 1 && findCerts(list, 'ірин')[0]?.orderNum === 'G-2' && findCerts(list, 'R-77').length === 1);
+  const fresh = { orderNum: 'G-1', left: 500, spends: [] } as never as GiftCert;
+  const seen = { orderNum: 'G-1', left: 400, spends: [{ orderNum: 'R-1', returned: 0 }, { orderNum: 'R-2', returned: 0 }] } as never as GiftCert;
+  const next = patchCerts([seen], fresh, { orderNum: 'R-1', returned: 100 } as never)[0];
+  ok('після дії — суми з відповіді, історія на місці',
+    next.left === 500 && next.spends.length === 2 && next.spends[0].returned === 100 && next.spends[1].returned === 0, next);
+  ok('уже заблокований не обіцяємо заблокувати',
+    !refundWarning(buyView(buying('print'), map({}, { 'G-261224-48213': cert({ state: 'blocked' }) }))).includes('заблокує'));
   const noKey = 'Сертифікати відкриваються лише з ключем: задайте у воркері ADMIN_KEY (Settings → Variables and Secrets)';
   ok('відмову без ключа показуємо словами воркера', listTrouble(noKey) === noKey, listTrouble(noKey));
   ok('старий воркер — порада, що зробити', listTrouble('Порожнє замовлення').includes('npx wrangler deploy'));

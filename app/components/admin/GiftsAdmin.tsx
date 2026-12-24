@@ -326,10 +326,11 @@ export function GiftsView({
 
 const orderHref = (num: string) => '/admin/orders?q=' + encodeURIComponent(num);
 
+/* Нерозривний пробіл: інакше «р.» лишається саме в рядку. */
 function dayOf(iso: string): string {
   const d = new Date(iso);
   return iso && !Number.isNaN(d.getTime())
-    ? d.toLocaleDateString('uk-UA', { day: 'numeric', month: 'short', year: 'numeric' })
+    ? d.toLocaleDateString('uk-UA', { day: 'numeric', month: 'short', year: 'numeric' }).replace(/ (?=р\.)/, '\u00a0')
     : '';
 }
 

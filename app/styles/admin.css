@@ -7616,6 +7616,7 @@ label.a-promo-product i {
 }
 .gf-block__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
 .gf-block__head b { color: var(--c-blue-ink); }
+.gf-block__head i { font-style: normal; }
 .gf-block__wait { margin: 0; font-size: 0.9rem; color: var(--c-muted); }
 
 .gf-code { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; }
