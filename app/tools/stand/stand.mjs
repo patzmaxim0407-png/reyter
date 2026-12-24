@@ -132,7 +132,7 @@ export async function openStand({ need, fresh = false, lanes = 1 }) {
         openFirestore({ java: need.java, jar: need.jar, port: port.db, dir, root: ROOT, name: 'firestore' + tail }),
         openBank({ port: port.bank, site, token: MONO_TOKEN, violation })
       ]);
-      closers.push(bank.close);
+      closers.push(bank.close, db.line.close);
       catalog ??= liveCatalog({ dir, project: db.project, fresh });
       await db.setRaw('published/catalog', await catalog);
 
@@ -146,6 +146,8 @@ export async function openStand({ need, fresh = false, lanes = 1 }) {
         await worker?.close();
         bank.reset();
         worker = await openWorker({ root: ROOT, dir, port: port.worker, site, db, bank, violation, old, name: 'worker' + tail });
+        db.line.latency = 0;
+        await db.setRules();
         await db.clear();
         await Promise.all([
           db.set('settings/public', {

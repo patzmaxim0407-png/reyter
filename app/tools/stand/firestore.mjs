@@ -6,7 +6,8 @@
    повз правила; сайт і воркер ходять як звичайні відвідувачі. */
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { start, until } from './procs.mjs';
+import { openDelay } from './link.mjs';
+import { freePort, start, until } from './procs.mjs';
 
 const DAY = 24 * 3600 * 1000;
 
@@ -30,10 +31,14 @@ const unwrapFields = (f) => Object.fromEntries(Object.entries(f || {}).map(([k, 
 
 export async function openFirestore({ java, jar, port, dir, root, name = 'firestore' }) {
   const project = /projectId:\s*'([^']+)'/.exec(readFileSync(join(root, 'app/lib/firebase.ts'), 'utf8'))[1];
-  const host = `127.0.0.1:${port}`;
+  /* Браузер ходить у базу через дорогу із затримкою (db.line.latency),
+     засів і перевірки — навпростець. */
+  const inner = await freePort();
+  const line = await openDelay({ port, to: inner });
+  const host = `127.0.0.1:${inner}`;
   const path = `v1/projects/${project}/databases/(default)/documents`;
   const base = `http://${host}/${path}`;
-  const child = start(name, java, ['-jar', jar, '--host=127.0.0.1', '--port=' + port, '--project_id=' + project], {
+  const child = start(name, java, ['-jar', jar, '--host=127.0.0.1', '--port=' + inner, '--project_id=' + project], {
     dir,
     cwd: dir,
     // з українською мовою системи емулятор падає, щойно правило відмовляє
@@ -45,13 +50,16 @@ export async function openFirestore({ java, jar, port, dir, root, name = 'firest
     return (await fetch(`http://${host}/`)).ok;
   }, { timeout: 30_000 });
 
-  const rules = readFileSync(join(root, 'firebase/firestore.rules'), 'utf8');
-  const put = await fetch(`http://${host}/emulator/v1/projects/${project}:securityRules`, {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ rules: { files: [{ name: 'firestore.rules', content: rules }] } })
-  });
-  if (!put.ok) throw new Error('правила не завантажились: ' + (await put.text()).slice(0, 600));
+  const real = readFileSync(join(root, 'firebase/firestore.rules'), 'utf8');
+  async function setRules(content = real) {
+    const put = await fetch(`http://${host}/emulator/v1/projects/${project}:securityRules`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ rules: { files: [{ name: 'firestore.rules', content }] } })
+    });
+    if (!put.ok) throw new Error('правила не завантажились: ' + (await put.text()).slice(0, 600));
+  }
+  await setRules();
 
   async function call(method, url, body) {
     const r = await fetch(url, {
@@ -66,7 +74,12 @@ export async function openFirestore({ java, jar, port, dir, root, name = 'firest
   }
 
   const db = {
-    host,
+    host: `127.0.0.1:${port}`,
+    direct: host,
+    line,
+    /** Підмінити правила бази; без аргументу — вернути справжні. */
+    rules: real,
+    setRules,
     project,
     base,
     /** Записати документ цілком. */

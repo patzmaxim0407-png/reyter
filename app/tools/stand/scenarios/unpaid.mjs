@@ -1,4 +1,4 @@
-import { fillCheckout, goToBank, putInCart } from './steps.mjs';
+import { fillCheckout, goToBank, putInCart, says } from './steps.mjs';
 
 export default {
   title: 'не оплатив, повернувся на порожнє оформлення, оплатив новим рахунком',
@@ -37,7 +37,7 @@ export default {
     await page.waitText('Оплату отримано');
     await page.shot('подяка');
 
-    await t.until('Telegram: оплачено', () => s.telegram.find((m) => m.text.includes(`ОПЛАЧЕНО ${shown} грн`) && m.text.includes(num)));
+    await t.until('Telegram: оплачено', () => s.telegram.find((m) => says(m, `ОПЛАЧЕНО ${shown} грн`, num)));
     t.eq('замовлення в базі одне', (await db.find('orders', 'num', num)).length, 1);
     const paid = await s.worker.ask({ type: 'pay-paid', orderNum: num });
     t.eq('банк знає рівно одну оплату', paid.amount, shown);

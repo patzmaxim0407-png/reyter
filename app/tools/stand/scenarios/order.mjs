@@ -1,5 +1,5 @@
 import { NP_PRICE } from '../carriers.mjs';
-import { BUYER, fillCheckout, goToBank, putInCart } from './steps.mjs';
+import { BUYER, fillCheckout, goToBank, putInCart, says } from './steps.mjs';
 
 export default {
   title: 'звичайне замовлення: промокод, доставка в сумі, оплата',
@@ -40,10 +40,10 @@ export default {
     const hook = await t.until('вебхук прийнято', () => bank.hooks.find((h) => h.status === 'success' && h.http === 200));
     t.eq('вебхук — про цей рахунок', hook.invoiceId, inv.invoiceId);
     await t.until('Telegram: нове замовлення', () => s.telegram.find((m) => m.text.includes('НОВЕ ЗАМОВЛЕННЯ №' + num)));
-    await t.until('Telegram: оплачено', () => s.telegram.find((m) => m.text.includes(`ОПЛАЧЕНО ${shown} грн`) && m.text.includes(num)));
+    await t.until('Telegram: оплачено', () => s.telegram.find((m) => says(m, `ОПЛАЧЕНО ${shown} грн`, num)));
     t.eq('Telegram: рівно два повідомлення', s.telegram.length, 2);
     const mail = await t.until('лист покупцеві', () => s.mails.find((m) => m.to === BUYER.email && m.subject.includes(num)));
-    t.ok('у листі та сама сума', mail.text.includes(`${shown} грн`), mail.text.slice(0, 300));
+    t.ok('у листі та сама сума', says(mail, `${shown} грн`), mail.text.slice(0, 300));
     await t.until('Meta: одна покупка', () => s.meta.length === 1 && s.meta[0].custom_data.value === shown);
   }
 };
