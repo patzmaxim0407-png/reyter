@@ -2548,6 +2548,9 @@ async function giftBuyBill(env, ctx, request, d, num, slot) {
   } catch (e) {
     console.error('meta_capi_context_failed', { message: clip(e && e.message ? e.message : String(e || ''), 180) });
   }
+  /* Кабінет — лише за першою формою під цим номером. Повторити чужу, знаючи
+     телефон, можна й зі своїм входом, і код ліг би не тому. */
+  if (row.first && d.idToken && row.cert.info.who === 'self') ctx.waitUntil(giftOwn(env, ctx, num, made.invoiceId, d.idToken));
   return {
     ok: true, orderNum: num, invoiceId: made.invoiceId, pageUrl: made.pageUrl, amount: bill.total,
     nominal: row.cert.nominal, fee: row.cert.fee, shipping: row.cert.shipping
@@ -2556,10 +2559,10 @@ async function giftBuyBill(env, ctx, request, d, num, slot) {
 
 /** Купував собі, увійшовши, — сертифікат ляже в його кабінет. Рахунок
  *  на це не чекає, і зламати купівлю це не може. */
-async function giftOwn(env, ctx, res, idToken) {
+async function giftOwn(env, ctx, orderNum, invoice, idToken) {
   let who = await whoIs(idToken);
   if (who.down) who = await whoIs(idToken);
-  if (who.uid) await giftLedger(env, ctx, 'own', { orderNum: res.orderNum, invoice: res.invoiceId, uid: who.uid }, { tries: 2 });
+  if (who.uid) await giftLedger(env, ctx, 'own', { orderNum, invoice, uid: who.uid }, { tries: 2 });
 }
 
 /* ---------- Кабінет покупця ---------- */
@@ -2802,13 +2805,14 @@ function giftNewsText(n) {
     if (n.event === 'extra') return paid + '\n⚠️ Сертифікат ' + c.code + ' уже був оплачений — перевірте, чи не заплатили двічі';
     if (n.event === 'refused') {
       const part = n.got < c.nominal;
+      const dead = n.got <= c.fee + c.shipping; // реєстр такого вже не розблокує
       const rest = part ? 'у магазину лишилось ' + uah(n.got) + ' із ' + uah(n.took) : 'гроші лишились у магазину';
       if (n.human && shut) {
         return '⚠️ Банк ВІДХИЛИВ повернення, код лишається закритим' + (n.note ? ': ' + n.note : '') +
           '\nЗамовлення №' + num + '\nСертифікат ' + c.code + ', ' + rest;
       }
       return '⚠️ Банк ВІДХИЛИВ повернення: ' + rest + '\nЗамовлення №' + num + '\nСертифікат ' + c.code +
-        (shut ? ' закрито' : '') + (part ? '. Поверніть решту ще раз' + (shut ? ' або розблокуйте його' : '')
+        (shut ? ' закрито' : '') + (part ? '. Поверніть решту ще раз' + (shut && !dead ? ' або розблокуйте його' : '')
           : '. Розблокуйте його або поверніть кошти ще раз');
     }
     return '⛔️ Сертифікат ' + c.code + ' заблоковано\nЗамовлення №' + num + '\n' + n.note;
@@ -3083,6 +3087,7 @@ async function giftApply(env, ctx, ask) {
 
 const giftNoApply = (r) => ({
   ok: false, ...(r.reason === 'less' ? { reason: 'less', left: r.left, holder: r.holder } : {}),
+  ...(r.reason === 'refunded' ? { reason: 'refunded' } : {}),
   error: r.reason === 'busy' ? TRY_AGAIN : r.error
 });
 
@@ -3780,7 +3785,6 @@ const routes = {
 
     if (type === 'gift-create') {
       const res = await giftBuyNow(env, ctx, request, d);
-      if (res.ok && d.idToken && d.who !== 'other') ctx.waitUntil(giftOwn(env, ctx, res, d.idToken));
       return reply(res, 200, cors);
     }
 

@@ -125,12 +125,15 @@ const grouped = (n) => String(n).replace(/\B(?=(\d{3})+$)/g, '\u00a0');
 const uah = (n) => grouped(n) + '\u00a0грн';
 /** Чому код закрито, коли повернуто гроші за купівлю. Повернути могли
  *  й частину: тоді решта в магазину, а подарунок уже не діє, і хтось
- *  має це вирішити. */
-const refundNote = (took, got, used, part = got > 0 && got < took) => (part
+ *  має це вирішити. dead — номінал віддано весь: діяти далі нема чому. */
+const refundNote = (took, got, used, dead, part = got > 0 && got < took) => (part
   ? 'Кошти за сертифікат повернуто частково: ' + grouped(took - got) + ' із ' + uah(took) + ', цього досить, щоб закрити сертифікат'
   : 'Кошти за сертифікат повернуто') +
   (used > 0 ? ', а ' + uah(used) + ' із нього вже використано' : '') +
-  (part ? '. Має діяти далі — розблокуйте; ні — поверніть решту' : '');
+  (part && !dead ? '. Має діяти далі — розблокуйте; ні — поверніть решту' : '');
+/** Із грошей за номінал не лишилось нічого — хіба послуга й доставка.
+ *  took = 0 буває в рядка, вписаного руками: про гроші там не знаємо. */
+const spentBack = (row, took, got) => took > 0 && got <= row.fee + row.shipping;
 /* 067… і +38067… — та сама людина. */
 const phoneTail = (v) => String(v == null ? '' : v).replace(/\D/g, '').slice(-9);
 /* Пошта, за якою шукають власника: одним виглядом у купівлі, у токені
@@ -149,12 +152,24 @@ function ownerOf(kind, info) {
   // «@логін» чи посилання — не телефон, хоч цифри там і бувають
   return { mail: '', tail: /[\p{L}@]/u.test(info.at) ? '' : tail9(info.at) };
 }
-const words = (v) => String(v).toLowerCase().replace(/[’ʼ'`]/g, '').match(/[\p{L}\p{N}]{2,}/gu) || [];
-/** Чи людина купила сертифікат собі, а не щоб подарувати самій: тоді на
- *  ньому її імʼя. Чужий подарунок в оформленні пропонувати не можна. */
+/** Слова імені. Апостроф і дефіс набирають по-різному, а «й» з айфона
+ *  буває з двох знаків: імʼя від того інше не стає. */
+const words = (v) => String(v).normalize('NFC').toLowerCase()
+  .replace(/[’‘ʼ'`´′]/g, "'").replace(/[-‐‑‒–—−]/g, '-').match(/[\p{L}\p{N}]+(?:['-][\p{L}\p{N}]+)*/gu) || [];
+/** Чи людина купила сертифікат собі, а не щоб подарувати самій: КОЖНЕ
+ *  слово на ньому є в її імені. Одного спільного мало — прізвище в
+ *  подружжя те саме, а чужий подарунок пропонувати не можна. Ініціал —
+ *  теж слово: перша літера ще не зайнятого. Сумнів — отже, не собі. */
 const named = (row, info) => {
-  const own = new Set(words(info.buyer.name));
-  return words(row.to_name).some((w) => own.has(w));
+  const own = words(info.buyer.name);
+  // повні слова — перші: інакше ініціал зайняв би чуже місце
+  const his = words(row.to_name).sort((a, b) => b.length - a.length);
+  return his.length > 0 && his.every((w) => {
+    let i = own.indexOf(w);
+    if (i < 0 && w.length === 1) i = own.findIndex((x) => x.startsWith(w));
+    if (i >= 0) own.splice(i, 1);
+    return i >= 0;
+  });
 };
 const no = (reason, error, more) => ({ ok: false, reason, error, ...more });
 
@@ -497,7 +512,7 @@ export class GiftLedger {
       d.orderNum, buy.nominal, buy.fee, buy.shipping, buy.kind, buy.toName, JSON.stringify(buy.info), made, rev,
       owner.mail, owner.tail, buy.info.who === 'self' ? made : 0
     );
-    return { ok: true, changed: true, rev, cert: this.certView(this.cert(d.orderNum)) };
+    return { ok: true, changed: true, first: !was, rev, cert: this.certView(this.cert(d.orderNum)) };
   }
 
   /** Банк рахунку не дав — і рядка не треба. */
@@ -768,10 +783,15 @@ export class GiftLedger {
       // новина про повернення вже каже й це
       if (!told) say.push('blocked');
     }
-    if (state === 'blocked' && auto) {
+    /* Не лише auto: після відмови банку рішення за людиною, але примітка
+       наша. Повернули вдруге, уже вдало, — порада «розблокуйте» віддала б
+       код без грошей. */
+    if (state === 'blocked' && !human) {
       const used = this.sums(code).used;
-      if (now.got < row.nominal) note = refundNote(now.took, now.got, used);
-      else if (going) note = GOING;
+      if (now.got < row.nominal) {
+        note = refundNote(now.took, now.got, used, spentBack(row, now.took, now.got));
+        auto = 1;
+      } else if (going) note = GOING;
     }
     /* Повернення так і не відбулось: гроші в магазину, а код закрито.
        Відкривати самим не можна — вирішує людина, але вона має знати.
@@ -881,7 +901,7 @@ export class GiftLedger {
       const open = row.state === 'active';
       this.sql.exec(
         "UPDATE certs SET state = 'blocked', note = ?, auto = ?, refunds = refunds + 1, changed = ? WHERE order_num = ?",
-        open ? GOING : row.note, open ? 1 : row.auto, this.stamp(row), num
+        open || row.note === REFUSED ? GOING : row.note, open ? 1 : row.auto, this.stamp(row), num
       );
       if (open) this.move('block', num, row.code, 0, 'admin');
       const newsId = this.tell(num, 'limbo', { amount: Math.floor(going / 100) }, false);
@@ -902,7 +922,8 @@ export class GiftLedger {
       const open = free && safe >= row.nominal * 100;
       let { note } = row;
       if (open) note = '';
-      else if (note === GOING && !refunds) note = d.step === 'done' ? refundNote(row.took, row.got, this.sums(row.code).used) : REFUSED;
+      else if (note === GOING && !refunds) note = d.step === 'done' 
+        ? refundNote(row.took, row.got, this.sums(row.code).used, spentBack(row, row.took, row.got)) : REFUSED;
       this.sql.exec(
         'UPDATE certs SET state = ?, note = ?, auto = ?, refunds = ?, changed = ? WHERE order_num = ?',
         open ? 'active' : row.state, note, open ? 0 : row.auto, refunds, this.stamp(row), num
@@ -1182,6 +1203,12 @@ export class GiftLedger {
     if (!row) return no('missing', 'Такого сертифіката немає');
     if (row.state === 'waiting') return no('waiting', 'Сертифікат ще не оплачено');
     const changed = row.state !== state;
+    /* Лишилась частина номіналу — вирішує людина. Не лишилось нічого — код
+       платив би чужими грошима, хоч би що радила примітка на екрані. */
+    if (changed && state === 'active' && spentBack(row, row.took, row.got)) {
+      return no('refunded', 'За цей сертифікат уже повернуто ' + uah(row.took - row.got) + ' із ' + uah(row.took) +
+        ' — розблокувати його не можна. Потрібен новий — оформіть нову купівлю');
+    }
     // далі це рішення людини, і самі ми його вже не скасовуємо
     this.sql.exec(
         'UPDATE certs SET state = ?, note = ?, auto = 0, refunds = ?, changed = ? WHERE order_num = ?',

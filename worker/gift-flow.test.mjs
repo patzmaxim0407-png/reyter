@@ -213,6 +213,7 @@ export class GiftLedger extends Real {
     const d = await req.clone().json();
     if (d.op === '__fail') { this.fail = d; return Response.json({ ok: true }); }
     if (d.op === '__age') return Response.json(this.rows('UPDATE certs SET paid = paid - ? WHERE order_num = ? RETURNING paid', d.ms, d.orderNum));
+    if (d.op === '__owner') return Response.json(this.rows('SELECT uid FROM certs WHERE order_num = ?', d.orderNum));
     if (d.op === '__moves') return Response.json(this.rows('SELECT * FROM moves'));
     if (this.fail && this.fail.n > 0 && (!this.fail.only || this.fail.only === d.op)) {
       this.fail.n--;
@@ -2726,6 +2727,31 @@ test('кабінет: купівлю вхід не затримує й не ла
   await order(num('R'), [T(50)]);
   await news();
   assert.deepEqual(base.calls, []);
+});
+
+test('кабінет: чужої купівлі своїм входом не забрати', async () => {
+  const buyer = fresh();
+  const spy = token('uid-spy', 'spy@example.com');
+  const form = { ...BUY, ...SELF, buyer, orderNum: num('G') };
+  const uidOf = async (orderNum) => (await ledger('__owner', { orderNum }))[0].uid;
+  const mine = async () => (await ask('gift-mine', { idToken: spy })).certs;
+  // рахунок уже є — повтор відмовлено
+  const r = await ask('gift-create', form);
+  assert.equal((await ask('gift-create', { ...form, idToken: spy })).reason, 'num');
+  await news();
+  assert.equal(await uidOf(form.orderNum), '');
+  // гість отримує рахунок, а чужа форма влітає посередині
+  const race = { ...form, orderNum: num('G') };
+  let his;
+  bank.onCreate = async () => { his = await ask('gift-create', { ...race, idToken: spy }); };
+  const guest = await ask('gift-create', race);
+  await news();
+  assert.deepEqual([guest.ok, his.ok, await uidOf(race.orderNum)], [false, true, '']);
+  for (const id of [r.invoiceId, his.invoiceId]) { pay(id); await hook(id); }
+  assert.equal((await ledger('order', { orderNum: race.orderNum })).cert.state, 'active');
+  assert.deepEqual(await mine(), []);
+  for (const o of [form.orderNum, race.orderNum]) codes.push((await ledger('order', { orderNum: o })).cert.code);
+  await news();
 });
 
 test('кабінет: чужим не назватись', async () => {

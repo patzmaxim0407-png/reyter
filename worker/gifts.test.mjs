@@ -824,9 +824,81 @@ check('сміття справжніх не витісняє', () => {
   assert.equal(new GiftLedger(t.ctx).run({ op: 'order', orderNum: 'G-261224-00001' }).cert.state, 'active');
 }
 
+check('банк відмовив, а друге повернення вдалось: порада не лишається старою', () => {
+  const inv = 'I-' + BUY.orderNum;
+  const refused = () => {
+    const t = ledger();
+    const { code, num } = born(t);
+    bank(t, num, 1180, 0, 1180);
+    const r = t.run('bank', { orderNum: num, list: [{ ...bill(inv, 1180, 0, 0, 1), sure: true }] });
+    assert.match(r.cert.note, /Банк відхилив/);
+    t.run('sent', { ids: r.news.map((n) => n.id) });
+    return { t, code, num, go: (step, more) => t.run('refund', { orderNum: num, invoice: inv, step, ...more }) };
+  };
+  const whole = 'Кошти за сертифікат повернуто';
+  const shut = ({ t, code, num }) => {
+    const r = t.run('unblock', { orderNum: num });
+    assert.deepEqual([r.ok, r.reason], [false, 'refunded']);
+    assert.match(r.error, /1\u00a0180\u00a0грн із 1\u00a0180/);
+    assert.equal(t.run('look', { code }).reason, 'blocked');
+  };
+
+  // з адмінки, одразу вдало
+  let x = refused();
+  let a = x.go('start', { amount: 0 });
+  assert.equal(a.cert.note, 'Повернення ще йде');
+  const end = x.go('done', { newsId: a.newsId, list: [bill(inv, 1180, 1180, 0, 1)] });
+  assert.deepEqual([end.cert.note, end.news.at(-1).cert.note], [whole, whole]);
+  shut(x);
+
+  // спершу «обробляється»
+  x = refused();
+  a = x.go('start', { amount: 0 });
+  assert.equal(x.go('wait', { newsId: a.newsId, list: [bill(inv, 1180, 0, 1180, 1)] }).cert.note, 'Повернення ще йде');
+  const r = bank(x.t, x.num, 1180, 1180, 0, 1);
+  assert.deepEqual([evs(r), r.news[0].cert.note], ['refunded', whole]);
+  shut(x);
+
+  // у кабінеті банку й частинами: примітка йде за грошима до кінця
+  x = refused();
+  assert.match(bank(x.t, x.num, 1180, 400, 0, 1).cert.note, /частково: 400 .*розблокуйте/);
+  assert.equal(bank(x.t, x.num, 1180, 1180, 0, 1).cert.note, whole);
+  shut(x);
+
+  // відмовив і вдруге — порада чинна, сам код не відкривається
+  x = refused();
+  a = x.go('start', { amount: 0 });
+  const no2 = x.go('no', { newsId: a.newsId });
+  assert.deepEqual([no2.cert.state, /Банк відхилив/.test(no2.cert.note)], ['blocked', true]);
+  assert.equal(x.t.run('unblock', { orderNum: x.num }).cert.state, 'active');
+
+  // закрила людина — її слова цілі, а розблокувати однаково не можна
+  const t = ledger();
+  const { code, num } = born(t);
+  t.run('block', { orderNum: num, note: 'Код украли' });
+  assert.equal(bank(t, num, 1180, 1180).cert.note, 'Код украли');
+  shut({ t, code, num });
+});
+
+check('часткове повернення: порада й кнопка не сперечаються', () => {
+  // послуга 100, доставка 80: з 180 від номіналу не лишилось нічого
+  for (const [back, may] of [[200, true], [999, true], [1000, false], [1100, false], [1180, false]]) {
+    const t = ledger();
+    const { num } = born(t);
+    const { note } = bank(t, num, 1180, back).cert;
+    assert.equal(/розблокуйте/.test(note), may, note);
+    assert.equal(t.run('unblock', { orderNum: num }).ok, may, String(back));
+  }
+  // рядок відновили руками: про гроші нічого не відомо
+  const t = ledger();
+  t.run('create', BUY);
+  t.all("UPDATE certs SET state = 'blocked', code = 'RG-22222-33333'");
+  assert.equal(t.run('unblock', { orderNum: BUY.orderNum }).ok, true);
+});
+
 /* ---------- Кабінет покупця ---------- */
 
-const G = (n) => 'G-261224-1000' + n;
+const G = (n) => 'G-261224-1' + String(n).padStart(4, '0');
 /** Оплачена купівля з власною формою. */
 function bought(t, n, over = {}) {
   const c = t.run('create', { ...BUY, orderNum: G(n), ...over });
@@ -883,10 +955,17 @@ check('кабінет: чиє це і коли видно', () => {
 
 check('кабінет: мій чи куплений у подарунок', () => {
   const t = ledger();
-  const p = { buyer: { ...buyer, name: 'Марʼяна  ШЕВЧЕНКО' } };
-  for (const [i, [toName, mine]] of [["мар'яна", true], ['Олена', false], ['О.', false], ['Дядько Олег', false], ['шевченко', true]].entries()) {
-    const c = bought(t, i, { ...SELF, ...p, toName });
-    assert.equal(t.run('wallet', { mail: buyer.email }).certs.find((x) => x.code === c.code).mine, mine, toName);
+  let n = 0;
+  for (const [name, toName, mine] of [
+    ['Олена Ковальчук', 'Олена', true], ['Олена Ковальчук', ' ковальчук  ОЛЕНА ', true], ['Олена Ковальчук', 'Олена Ковальчук', true],
+    ['Тарас Шевченко', 'Олена Шевченко', false], ['Тарас Шевченко', 'Тарас і Олена', false], ['Тарас Шевченко', 'Т. Шевченко', true],
+    ['Марʼяна Нечуй-Левицька', "мар'яна", true], ['Мар’яна Нечуй–Левицька', 'МАР`ЯНА НЕЧУЙ-ЛЕВИЦЬКА', true], ['Марʼяна', 'Марина', false],
+    ['Андрій', 'Андрі\u0438\u0306', true], ['Тарас Ковальчук', 'О. Ковальчук', false], ['Олена Ковальчук', 'О. Ковальчук', true],
+    ['Олена Ковальчук', 'О.К.', true], ['Олена Ковальчук', 'О. Олена', false], ['Олена Ковальчук', 'К. К.', false], ['О. Ковальчук', 'Олена Ковальчук', false],
+    ['Тарас', '🎄', false], ['Тарас', '…', false]
+  ]) {
+    const c = bought(t, n++, { ...SELF, toName, buyer: { ...buyer, name } });
+    assert.equal(t.run('wallet', { mail: buyer.email }).certs.find((x) => x.code === c.code).mine, mine, name + ' ← ' + toName);
   }
   const u = ledger();
   const c = bought(u, 1, { ...SELF, toName: 'Олена' });
