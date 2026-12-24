@@ -440,10 +440,12 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
             новому акаунті виглядають як докір */}
         {signedIn && settled && (stats.orders || stats.live || stats.cards.count) ? (
           <dl className="account__stats">
-            <div className="account__stat">
-              <dt>{t('acc.statOrders')}</dt>
-              <dd>{stats.orders}</dd>
-            </div>
+            {stats.orders ? (
+              <div className="account__stat">
+                <dt>{t('acc.statOrders')}</dt>
+                <dd>{stats.orders}</dd>
+              </div>
+            ) : null}
             {stats.spent ? (
               <div className="account__stat">
                 <dt>{t('acc.statSpent')}</dt>
