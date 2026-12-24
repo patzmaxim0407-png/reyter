@@ -8,6 +8,8 @@ import { useCart } from './CartProvider';
 import { useToast } from './Toasts';
 import AddressFields, { focusAddressField } from './AddressFields';
 import PromoField from './PromoField';
+import GiftOffer from './GiftOffer';
+import { useWallet } from './useWallet';
 import type { User } from 'firebase/auth';
 import * as cart from '@/lib/cart';
 import * as fb from '@/lib/firebase';
@@ -69,6 +71,7 @@ import {
   type GiftVerdict,
   type PayAgainOrder
 } from '@/lib/gift-checkout';
+import { walletOffer } from '@/lib/wallet';
 import { metaCartParams, trackMeta } from '@/lib/meta';
 
 /* ============================================================
@@ -343,6 +346,39 @@ export default function CheckoutForm() {
     return String(settings?.workerUrl || '');
   }
 
+  /* Сертифікати, які людина вже має. На ці запити не чекає ніхто:
+     немає відповіді — немає рядка, а форма та сама.
+
+     Про вписані телефон і пошту питаємо лише за гостя й за того, хто
+     своїх не має. */
+  const [alone, setAlone] = useState(false);
+  const wallet = useWallet(authReady ? user : undefined, alone ? { phone, email } : undefined);
+  const offers = walletOffer(wallet.certs);
+  const noOwn = authReady && (!user || (wallet.certs !== null && !offers.length));
+  useEffect(() => setAlone(noOwn), [noOwn]);
+
+  /* Застосований код — у кабінет, щойно відомо, чий він: і вписаний
+     руками, і той, що чекав зі сторінки сертифіката. Раз на код. */
+  const kept = useRef('');
+  const using = gift?.code ?? '';
+  const known = !!wallet.certs?.some((x) => x.mine && x.code === using);
+  const { add: keep } = wallet;
+  useEffect(() => {
+    const key = `${user?.uid} ${using}`;
+    if (!user || wallet.uid !== user.uid || !using || known || kept.current === key) return;
+    kept.current = key;
+    void keep(using);
+  }, [user, wallet.uid, using, known, keep]);
+
+  /* Код, який застосовують із рядка пропозиції. */
+  const [taking, setTaking] = useState('');
+
+  function takeOffer(code: string) {
+    if (sending || promoBusy || giftBusy || gift) return;
+    setTaking(code);
+    void applyGift(code).finally(() => setTaking(''));
+  }
+
   function dropGift() {
     setGift(null);
     giftSaveCode('');
@@ -371,7 +407,11 @@ export default function CheckoutForm() {
       }
       /* Немає звʼязку — про сам код нічого не відомо, тож збережений
          не стираємо. */
-      if (res.ok) giftSaveCode('');
+      if (res.ok) {
+        giftSaveCode('');
+        // порожній чи закритий не пропонуємо вдруге
+        if (wallet.certs?.some((x) => x.code === code)) void wallet.retry();
+      }
       return refuse(t(giftReasonKey(!res.ok ? '' : res.valid ? 'empty' : res.reason)));
     } finally {
       stopCheck.current = null;
@@ -1444,6 +1484,11 @@ export default function CheckoutForm() {
               <p className="checkout-later">
                 {t('giftpay.atBranch').replace('{sum}', '≈' + uah(shipCost, lang))}
               </p>
+            ) : null}
+
+            {/* Чекаємо на перевірку введеного коду — рядок не миготить. */}
+            {!gift && (taking || !giftBusy) ? (
+              <GiftOffer certs={offers} goods={goods} hint={offers.length ? '' : wallet.hint} busy={taking} lang={lang} onUse={takeOffer} />
             ) : null}
 
             <PromoField

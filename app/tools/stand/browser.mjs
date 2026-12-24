@@ -309,6 +309,8 @@ async function newPage(opts) {
     },
     /** Що назбирав значок розробника Next («1 Issue»); порожньо — нічого. */
     issues: () => evaluate("document.querySelector('nextjs-portal')?.shadowRoot?.querySelector('[data-issues-open]')?.textContent ?? ''").catch(() => ''),
+    /** Скрипт, який стартує на кожній сторінці до сайту. */
+    always: (source) => send('Page.addScriptToEvaluateOnNewDocument', { source }),
     /** Ще одна вкладка тієї самої людини: сховище браузера спільне. */
     tab: async () => {
       const next = await newPage({ ...opts, context: browserContextId, who, shots: shots + '-' + ++tabs });

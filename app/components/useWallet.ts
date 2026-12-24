@@ -63,5 +63,8 @@ export function useWallet(
   /* Людина вже інша, а стан дізнається про це лише після кадру —
      чужих карток не показуємо й на цю мить. */
   const same = user !== undefined && state.uid === (user?.uid ?? '');
-  return { ...(same ? state : freshWallet(user)), add, retry };
+  const now = same ? state : freshWallet(user);
+  /* Номер уже міняють: підказка за старим зникає одразу, а не коли
+     допишуть новий. */
+  return { ...now, hint: typed === about ? now.hint : '', add, retry };
 }
