@@ -869,6 +869,40 @@ function percentFrom(rules, level) {
   return LOYALTY[level] || 0;
 }
 
+const BASE_SILENT = 'Не вдалося перевірити вхід. Спробуйте за хвилину';
+const SIGN_IN = 'Увійдіть у кабінет ще раз';
+/** Хто це насправді. uid і пошту читаємо з тіла токена, а справжність
+ *  доводить Firestore: документ users/{uid} він цим токеном покаже лише
+ *  самому uid (404 — теж так: профілю може ще не бути). Рівень
+ *  лояльності для цього не годиться — його правило пошти не звіряє.
+ *  { uid, mail, verified } | { bad } — не він | { down } — база мовчить. */
+async function whoIs(idToken) {
+  const token = typeof idToken === 'string' ? idToken : '';
+  if (token.length > 4000 || !/^[\w-]+\.[\w-]+\.[\w-]*$/.test(token)) return { bad: true };
+  let data;
+  try {
+    const raw = atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'));
+    data = JSON.parse(new TextDecoder().decode(Uint8Array.from(raw, (c) => c.charCodeAt(0))));
+  } catch (e) {
+    return { bad: true };
+  }
+  const uid = data && typeof data.sub === 'string' ? data.sub : '';
+  // uid іде в адресу: зі слешем чи «..» спитали б про інший документ
+  if (!/^[\w-]{1,128}$/.test(uid)) return { bad: true };
+  let status = 0;
+  try {
+    const res = await fetch(`${FB}/users/${uid}?mask.fieldPaths=uid`, {
+      headers: { Authorization: 'Bearer ' + token }, redirect: 'manual', signal: AbortSignal.timeout(5000)
+    });
+    status = res.status;
+    await res.body?.cancel();
+  } catch (e) { /* мовчить */ }
+  if (status === 401 || status === 403) return { bad: true };
+  if (status !== 200 && status !== 404) return { down: true };
+  const mail = typeof data.email === 'string' ? data.email.trim().toLowerCase() : '';
+  return { uid, mail, verified: data.email_verified === true && !!mail };
+}
+
 async function loyaltyLevel(idToken) {
   const mail = emailFromToken(idToken);
   if (!mail) return 0;
@@ -2520,6 +2554,62 @@ async function giftBuyBill(env, ctx, request, d, num, slot) {
   };
 }
 
+/** Купував собі, увійшовши, — сертифікат ляже в його кабінет. Рахунок
+ *  на це не чекає, і зламати купівлю це не може. */
+async function giftOwn(env, ctx, res, idToken) {
+  let who = await whoIs(idToken);
+  if (who.down) who = await whoIs(idToken);
+  if (who.uid) await giftLedger(env, ctx, 'own', { orderNum: res.orderNum, invoice: res.invoiceId, uid: who.uid }, { tries: 2 });
+}
+
+/* ---------- Кабінет покупця ---------- */
+
+/** Мої сертифікати. Код — це гроші, тож показуємо його лише тому, чий
+ *  вхід довела база; телефон і пошта з форми дають саму підказку. */
+async function giftMine(env, ctx, request, d) {
+  const fail = (reason, error) => ({ ok: false, reason, error });
+  const often = fail('often', 'Забагато спроб. Зачекайте хвилину.');
+  if (giftStopped(env)) return fail('off', GIFT_STOPPED);
+  const phone = clip(d.phone, 60).trim();
+  const email = clip(d.email, 200).trim();
+  if ((phone || email) && tooMany('hint', request, 10)) return often;
+  let who = { uid: '', mail: '', verified: false };
+  if (d.idToken) {
+    who = await giftWho(request, d.idToken);
+    if (who.often) return often;
+    if (who.bad) return fail('auth', SIGN_IN);
+    if (who.down) return fail('off', BASE_SILENT);
+  }
+  const r = await giftLedger(env, ctx, 'wallet', { uid: who.uid, mail: who.verified ? who.mail : '', phone, email }, { tries: 2 });
+  if (!r.ok) return fail('off', GIFT_OFF);
+  return { ok: true, verified: who.verified, certs: r.certs, hint: r.hint };
+}
+
+/** Місце в лічильнику займаємо ДО бази, а справжній токен його звільняє:
+ *  інакше сотня підробок разом пішла б у базу, поки жодної не злічено. */
+async function giftWho(request, idToken) {
+  if (tooMany('token', request, 10)) return { often: true };
+  const who = await whoIs(idToken);
+  if (!who.bad) known('token', request);
+  return who;
+}
+
+async function giftKeep(env, ctx, request, d) {
+  const fail = (reason, error) => ({ ok: false, reason, error });
+  const often = fail('often', 'Забагато спроб. Зачекайте хвилину.');
+  if (giftStopped(env)) return fail('off', GIFT_STOPPED);
+  if (!d.idToken) return fail('auth', SIGN_IN);
+  const who = await giftWho(request, d.idToken);
+  if (who.often) return often;
+  if (who.bad) return fail('auth', SIGN_IN);
+  if (who.down) return fail('off', BASE_SILENT);
+  const r = await giftLedger(env, ctx, 'keep', { uid: who.uid, code: clip(d.code, 60) }, { tries: 2 });
+  // той самий лічильник, що й у gift-check: інакше вгадували б тут
+  if (['shape', 'missing'].includes(r.reason) && tooMany('check', request)) return often;
+  if (r.ok) return { ok: true, cert: r.cert };
+  return fail(r.down ? 'off' : r.reason, r.down ? GIFT_OFF : r.error);
+}
+
 /* ---------- Оплата сертифікатом ---------- */
 
 /** Відмова реєстру → те, що почує сайт. */
@@ -2879,7 +2969,9 @@ function giftShow(book, buy, d) {
 
 async function giftSync(env, ctx, d, list) {
   if (!giftAdmin(env, d)) return null;
-  const r = await giftLedger(env, ctx, 'sync', { orders: [...paysByNum(list)] });
+  const r = await giftLedger(env, ctx, 'sync', {
+    orders: [...paysByNum(list)], ...(Array.isArray(d.given) ? { given: d.given.slice(0, 1000).map((x) => clip(x, 40)) } : {})
+  });
   /* Відмови в поверненні з виписки не видно — питаємо про сам
      рахунок. Адмінка цього не чекає: скаже Telegram. */
   if (r.ask) {
@@ -2895,9 +2987,13 @@ async function giftSync(env, ctx, d, list) {
 
 async function giftSetNow(env, ctx, d) {
   const op = String(d.op || '');
-  if (!['back', 'apply', 'take', 'block', 'unblock', 'price'].includes(op)) return { ok: false, error: 'Невідома дія' };
+  if (!['back', 'apply', 'take', 'block', 'unblock', 'price', 'mail'].includes(op)) return { ok: false, error: 'Невідома дія' };
   const num = clip(d.orderNum, 40).trim();
   if (op === 'price') return giftPrice(env, ctx, { orderNum: num, total: d.total, shipping: d.shipping });
+  if (op === 'mail') {
+    const r = await giftLedger(env, ctx, 'mail', { orderNum: num, mail: clip(d.mail, 300) }, { tries: 2 });
+    return r.down ? { ok: false, reason: 'off', error: GIFT_OFF } : r;
+  }
   if (op === 'take') {
     const r = await giftLedger(env, ctx, 'take', { orderNum: num, admin: true }, { tries: 2 });
     if (r.down) return r;
@@ -3684,7 +3780,13 @@ const routes = {
 
     if (type === 'gift-create') {
       const res = await giftBuyNow(env, ctx, request, d);
+      if (res.ok && d.idToken && d.who !== 'other') ctx.waitUntil(giftOwn(env, ctx, res, d.idToken));
       return reply(res, 200, cors);
+    }
+
+    if (type === 'gift-mine' || type === 'gift-keep') {
+      const res = await (type === 'gift-mine' ? giftMine : giftKeep)(env, ctx, request, d);
+      return reply(res, res.reason === 'often' ? 429 : 200, cors);
     }
 
     if (type === 'gift-check') {

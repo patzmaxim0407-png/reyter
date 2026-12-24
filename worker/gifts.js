@@ -68,8 +68,13 @@ const OLD_DAYS = 29;
    це години чотири. Номер чату буває й хибний, а новину вже
    прочитали. Не прийняв НІХТО — повторюємо без межі. */
 const PART_TRIES = 10;
+/* Стільки сертифікатів показує кабінет і стільки ж памʼятає доданих
+   кодом: більше — уже не покупець. */
+const MINE_TOP = 30;
 
 const BUY_RE = /^G-\d{6}-\d{5}$/;
+const UID_RE = /^[\w-]{1,128}$/;
+const MAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const TWINS = {
   А: 'A', В: 'B', Е: 'E', К: 'K', М: 'M', Н: 'H', О: 'O', Р: 'P',
@@ -128,6 +133,29 @@ const refundNote = (took, got, used, part = got > 0 && got < took) => (part
   (part ? '. Має діяти далі — розблокуйте; ні — поверніть решту' : '');
 /* 067… і +38067… — та сама людина. */
 const phoneTail = (v) => String(v == null ? '' : v).replace(/\D/g, '').slice(-9);
+/* Пошта, за якою шукають власника: одним виглядом у купівлі, у токені
+   й у того, хто питає. */
+const mailOf = (v) => {
+  const s = line(v, 200).toLowerCase();
+  return s.length <= 120 && MAIL_RE.test(s) ? s : '';
+};
+const tail9 = (v) => { const t = phoneTail(v); return t.length === 9 ? t : ''; };
+/** Чиє це буде: пошта й телефон власника. Подарунок — отримувачів, а не
+ *  того, хто платив. Телефон без пошти лише підказує, що сертифікат є. */
+function ownerOf(kind, info) {
+  if (info.who === 'self') return { mail: mailOf(info.buyer.email), tail: tail9(info.buyer.phone) };
+  if (kind === 'print') return { mail: '', tail: tail9(info.receiver.phone) };
+  if (info.via === 'email') return { mail: mailOf(info.at), tail: '' };
+  // «@логін» чи посилання — не телефон, хоч цифри там і бувають
+  return { mail: '', tail: /[\p{L}@]/u.test(info.at) ? '' : tail9(info.at) };
+}
+const words = (v) => String(v).toLowerCase().replace(/[’ʼ'`]/g, '').match(/[\p{L}\p{N}]{2,}/gu) || [];
+/** Чи людина купила сертифікат собі, а не щоб подарувати самій: тоді на
+ *  ньому її імʼя. Чужий подарунок в оформленні пропонувати не можна. */
+const named = (row, info) => {
+  const own = new Set(words(info.buyer.name));
+  return words(row.to_name).some((w) => own.has(w));
+};
 const no = (reason, error, more) => ({ ok: false, reason, error, ...more });
 
 const BAD_SHAPE = 'Код сертифіката набрано не повністю. Він має вигляд RG-XXXXX-XXXXX';
@@ -194,7 +222,10 @@ function readBuy(d) {
 
 /* pays.gone — повернуто разом із тим, що банк іще обробляє;
    pays.wait — відколи чекаємо, чим скінчиться повернення (0 — ні);
-   pays.asked — коли востаннє питали банк про стару купівлю. */
+   pays.asked — коли востаннє питали банк про стару купівлю;
+   certs.mail, tail, uid — власник; given — відколи йому видно (0 — ще
+   ні: подарунок не має виказати себе, поки їде);
+   keeps — у чиї кабінети код додали, ввівши його. */
 const MIGRATIONS = [
   `CREATE TABLE certs (
      order_num TEXT PRIMARY KEY, code TEXT UNIQUE, nominal INTEGER NOT NULL, fee INTEGER NOT NULL,
@@ -202,9 +233,18 @@ const MIGRATIONS = [
      state TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', auto INTEGER NOT NULL DEFAULT 0,
      refunds INTEGER NOT NULL DEFAULT 0, invoice TEXT NOT NULL DEFAULT '', page TEXT NOT NULL DEFAULT '',
      took INTEGER NOT NULL DEFAULT 0, got INTEGER NOT NULL DEFAULT 0,
-     made INTEGER NOT NULL, paid INTEGER NOT NULL DEFAULT 0, changed INTEGER NOT NULL
+     made INTEGER NOT NULL, paid INTEGER NOT NULL DEFAULT 0, changed INTEGER NOT NULL,
+     mail TEXT NOT NULL DEFAULT '', tail TEXT NOT NULL DEFAULT '', uid TEXT NOT NULL DEFAULT '',
+     given INTEGER NOT NULL DEFAULT 0
    );
    CREATE INDEX certs_state ON certs (state, made);
+   CREATE INDEX certs_mail ON certs (mail) WHERE mail <> '';
+   CREATE INDEX certs_tail ON certs (tail) WHERE tail <> '';
+   CREATE INDEX certs_uid ON certs (uid) WHERE uid <> '';
+   CREATE TABLE keeps (
+     uid TEXT NOT NULL, code TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (uid, code)
+   );
+   CREATE INDEX keeps_code ON keeps (code);
    CREATE TABLE spends (
      order_num TEXT PRIMARY KEY, code TEXT NOT NULL, amount INTEGER NOT NULL,
      returned INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL, state TEXT NOT NULL,
@@ -235,7 +275,7 @@ const MIGRATIONS = [
 
 const OPS = new Set([
   'create', 'drop', 'invoice', 'order', 'bank', 'refund', 'look', 'hold', 'release', 'take', 'price',
-  'back', 'apply', 'block', 'unblock', 'sync', 'sent', 'list', 'row'
+  'back', 'apply', 'block', 'unblock', 'sync', 'sent', 'list', 'row', 'own', 'wallet', 'keep', 'mail'
 ]);
 
 export class GiftLedger {
@@ -361,13 +401,15 @@ export class GiftLedger {
     this.sql.exec("DELETE FROM certs WHERE state = 'waiting' AND changed < ? AND took = 0", this.now() - IDLE_DAYS * DAY);
   }
 
-  certView(row, sums) {
+  certView(row, sums, kept) {
     const s = row.code ? sums || this.sums(row.code) : { used: row.nominal, held: 0 };
     return {
       orderNum: row.order_num, code: row.code || '', nominal: row.nominal, fee: row.fee,
       shipping: row.shipping, kind: row.kind, toName: row.to_name, state: row.state,
       left: row.nominal - s.used, held: s.held, note: row.note,
-      took: row.took, got: row.got, made: row.made, paid: row.paid, info: JSON.parse(row.info)
+      took: row.took, got: row.got, made: row.made, paid: row.paid, info: JSON.parse(row.info),
+      mail: row.mail, given: row.given,
+      kept: kept ?? this.one('SELECT COUNT(*) AS n FROM keeps WHERE code = ?', row.code || '').n
     };
   }
 
@@ -443,13 +485,17 @@ export class GiftLedger {
       if (was.state !== 'waiting' || was.took > 0 || was.invoice || !mine) return no('num', 'Цей номер уже зайнятий');
     }
     const rev = this.stamp(was);
+    const made = this.now();
+    const owner = ownerOf(buy.kind, buy.info);
     this.sql.exec(
-      `INSERT INTO certs (order_num, nominal, fee, shipping, kind, to_name, info, state, made, changed)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?)
+      `INSERT INTO certs (order_num, nominal, fee, shipping, kind, to_name, info, state, made, changed, mail, tail, given)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?)
        ON CONFLICT (order_num) DO UPDATE SET nominal = excluded.nominal, fee = excluded.fee,
          shipping = excluded.shipping, kind = excluded.kind, to_name = excluded.to_name,
-         info = excluded.info, invoice = '', page = '', made = excluded.made, changed = excluded.changed`,
-      d.orderNum, buy.nominal, buy.fee, buy.shipping, buy.kind, buy.toName, JSON.stringify(buy.info), this.now(), rev
+         info = excluded.info, invoice = '', page = '', made = excluded.made, changed = excluded.changed,
+         mail = excluded.mail, tail = excluded.tail, uid = '', given = excluded.given`,
+      d.orderNum, buy.nominal, buy.fee, buy.shipping, buy.kind, buy.toName, JSON.stringify(buy.info), made, rev,
+      owner.mail, owner.tail, buy.info.who === 'self' ? made : 0
     );
     return { ok: true, changed: true, rev, cert: this.certView(this.cert(d.orderNum)) };
   }
@@ -460,6 +506,117 @@ export class GiftLedger {
     if (!row || row.state !== 'waiting' || row.took > 0 || row.invoice || row.changed !== d.rev) return { ok: true, changed: false };
     this.sql.exec('DELETE FROM certs WHERE order_num = ?', d.orderNum);
     return { ok: true, changed: true };
+  }
+
+  /* --- Кабінет покупця --- */
+
+  /** Купував собі, увійшовши. invoice — рахунок саме цієї купівлі: під
+   *  тим самим номером могла встигнути інша форма, і чужий кабінет
+   *  дістав би код. */
+  own(d) {
+    if (!UID_RE.test(d.uid) || !d.invoice) return { ok: true, changed: false };
+    const r = this.rows(
+      `UPDATE certs SET uid = ? WHERE order_num = ? AND invoice = ? AND uid = '' AND json_extract(info, '$.who') = 'self'
+       RETURNING order_num`, d.uid, String(d.orderNum || ''), d.invoice
+    );
+    return { ok: true, changed: r.length > 0 };
+  }
+
+  /** Те, що бачить покупець: без номера купівлі, приміток і контактів. */
+  walletView(row, mine) {
+    const s = this.sums(row.code);
+    return {
+      code: row.code, nominal: row.nominal, left: row.nominal - s.used + s.held, state: row.state,
+      toName: row.to_name, kind: row.kind, paid: row.paid, mine
+    };
+  }
+
+  /** Чи показувати взагалі. Повернене — ні; відкрите людиною показуємо
+   *  й тоді, коли частину грошей віддали: код же діє. */
+  shown(row) {
+    return row.state === 'active' || (row.state === 'blocked' && row.got >= row.nominal);
+  }
+
+  /** Сертифікати людини й підказка. uid і mail воркер довів, а phone і
+   *  email вона просто вписала: за ними — лише «є» чи «немає». */
+  wallet(d) {
+    const uid = UID_RE.test(d.uid || '') ? d.uid : '';
+    const mail = mailOf(d.mail);
+    const kept = new Set(uid ? this.rows('SELECT code FROM keeps WHERE uid = ?', uid).map((r) => r.code) : []);
+    const found = new Map();
+    const add = (rows, mine) => {
+      for (const row of rows) {
+        if (this.shown(row)) found.set(row.code, found.get(row.code) || this.walletView(row, kept.has(row.code) || mine(row)));
+      }
+    };
+    const live = "state IN ('active', 'blocked')";
+    if (mail) add(this.rows(`SELECT * FROM certs WHERE mail = ? AND mail <> '' AND given > 0 AND ${live}`, mail), (r) => this.meant(r));
+    if (uid) {
+      add(this.rows(`SELECT * FROM certs WHERE uid = ? AND uid <> '' AND given > 0 AND ${live}`, uid), (r) => this.meant(r));
+      add(this.rows(`SELECT * FROM certs WHERE code IN (SELECT code FROM keeps WHERE uid = ?) AND ${live}`, uid), () => true);
+    }
+    const rank = (c) => (c.state !== 'active' ? 2 : c.left > 0 ? 0 : 1);
+    const certs = [...found.values()].sort((a, b) => rank(a) - rank(b) || b.paid - a.paid).slice(0, MINE_TOP);
+
+    const waits = (rows) => rows.some((r) => !found.has(r.code) && this.meant(r) && this.walletView(r).left > 0);
+    const email = mailOf(d.email);
+    const tail = tail9(d.phone);
+    let hint = '';
+    if (email && waits(this.rows("SELECT * FROM certs WHERE mail = ? AND mail <> '' AND given > 0 AND state = 'active'", email))) hint = 'mail';
+    // пошту змінив менеджер — телефон покупця вже не телефон власника
+    else if (tail && waits(this.rows("SELECT * FROM certs WHERE tail = ? AND tail <> '' AND given > 0 AND state = 'active'", tail)
+      .filter((r) => !this.moved(r)))) hint = 'phone';
+    return { ok: true, certs, hint };
+  }
+
+  /** Купівлю «собі» менеджер привʼязав до іншої пошти. */
+  moved(row) {
+    const info = JSON.parse(row.info);
+    return info.who === 'self' && row.mail !== mailOf(info.buyer.email);
+  }
+
+  /** Чи призначено це самому власникові: прийшло йому як отримувачу
+   *  або він купив собі, і на сертифікаті його імʼя. */
+  meant(row) {
+    const info = JSON.parse(row.info);
+    return info.who === 'other' || this.moved(row) || named(row, info);
+  }
+
+  /** Додати в кабінет код, який людина ввела. Уже доданий віддаємо й
+   *  витраченим: запит могли повторити. */
+  keep(d) {
+    if (!UID_RE.test(d.uid || '')) return no('auth', 'Увійдіть у кабінет ще раз');
+    const code = giftNormalize(d.code);
+    const row = code ? this.certByCode(code) : null;
+    const had = row && this.one('SELECT at FROM keeps WHERE uid = ? AND code = ?', d.uid, code);
+    if (!had || !this.shown(row)) {
+      const found = this.look(d);
+      if (!found.ok) return found;
+    }
+    this.sql.exec('INSERT INTO keeps (uid, code, at) VALUES (?, ?, ?) ON CONFLICT (uid, code) DO UPDATE SET at = excluded.at', d.uid, code, this.now());
+    this.sql.exec(
+      `DELETE FROM keeps WHERE uid = ? AND code <> ? AND code NOT IN
+        (SELECT code FROM keeps WHERE uid = ? AND code <> ? ORDER BY at DESC, rowid DESC LIMIT ?)`,
+      d.uid, code, d.uid, code, MINE_TOP - 1
+    );
+    return { ok: true, cert: this.walletView(row, true) };
+  }
+
+  /** Менеджер змінив пошту власника. Кабінет, привʼязаний під час
+   *  купівлі, відвʼязуємо, а де код увели руками — ні: його там знають.
+   *  Порожня пошта нічого не відкриває: подарунок міг ще не доїхати. */
+  mail(d) {
+    const row = this.cert(d.orderNum);
+    if (!row) return no('missing', 'Такого сертифіката немає');
+    const mail = mailOf(d.mail);
+    if (!mail && line(d.mail, 200)) return no('mail', 'Перевірте пошту: у ній помилка');
+    const given = row.given || (mail ? this.now() : 0);
+    const changed = mail !== row.mail || row.uid !== '' || given !== row.given;
+    if (changed) {
+      this.sql.exec("UPDATE certs SET mail = ?, uid = '', given = ? WHERE order_num = ?", mail, given, d.orderNum);
+      if (row.code) this.move('mail', d.orderNum, row.code, 0, 'admin');
+    }
+    return { ok: true, changed, cert: this.certView(this.cert(d.orderNum)) };
   }
 
   /* --- Спільне --- */
@@ -1053,6 +1210,10 @@ export class GiftLedger {
     ).map((r) => [r.code, r]));
   }
 
+  allKept() {
+    return new Map(this.rows('SELECT code, COUNT(*) AS n FROM keeps GROUP BY code').map((r) => [r.code, r.n]));
+  }
+
   /** Виписка → реєстр. Другий шлях для всього, що не доніс вебхук:
    *  кличе його адмінка, поки відкрита. orders — [номер, рахунки].
    *  ask — про що воркер має спитати банк окремо: повернення, які ще не
@@ -1061,17 +1222,24 @@ export class GiftLedger {
     for (const [num, list] of Array.isArray(d.orders) ? d.orders : []) this.money(String(num), list, 'sync');
 
     const now = this.now();
+    /* Подарунок уже в руках — власникові його видно. Неоплаченого не
+       чіпаємо: адмінка назве його знову, доки given порожній. */
+    for (const num of (Array.isArray(d.given) ? d.given : []).slice(0, SHOW_CERTS)) {
+      this.sql.exec("UPDATE certs SET given = ? WHERE order_num = ? AND given = 0 AND state <> 'waiting'", now, String(num));
+    }
+    const kept = this.allKept();
     const old = now - SHOW_DAYS * DAY;
     const sums = this.allSums();
     const certs = {};
     for (const row of this.recent(old, SHOW_CERTS).slice(0, SHOW_CERTS)) {
-      const c = this.certView(row, sums.get(row.code) || { used: 0, held: 0 });
+      const c = this.certView(row, sums.get(row.code) || { used: 0, held: 0 }, kept.get(row.code) || 0);
       const i = c.info;
       certs[c.orderNum] = {
         code: c.code, nominal: c.nominal, left: c.left, state: c.state, kind: c.kind, toName: c.toName,
         note: c.note, who: i.who, via: i.via || '', at: i.at || '',
         buyer: { name: i.buyer.name, phone: i.buyer.phone }, receiver: i.receiver || null,
-        delivery: i.delivery, email: i.buyer.email, comment: i.comment, paid: c.paid
+        delivery: i.delivery, email: i.buyer.email, comment: i.comment, paid: c.paid,
+        mail: c.mail, given: c.given, kept: c.kept
       };
     }
     const spends = {};
@@ -1112,6 +1280,7 @@ export class GiftLedger {
    *  сюди не входять: їхніх грошей у магазині вже немає. */
   list() {
     const sums = this.allSums();
+    const kept = this.allKept();
     const byCode = new Map();
     for (const r of this.rows('SELECT * FROM spends ORDER BY made DESC, order_num')) {
       if (!byCode.has(r.code)) byCode.set(r.code, []);
@@ -1124,7 +1293,7 @@ export class GiftLedger {
        UNION ALL SELECT * FROM (SELECT * FROM certs WHERE state = 'waiting' ORDER BY made DESC LIMIT 200)
        ORDER BY made DESC`
     ).map((r) => {
-      const v = { ...this.certView(r, sums.get(r.code) || { used: 0, held: 0 }), spends: byCode.get(r.code) || [] };
+      const v = { ...this.certView(r, sums.get(r.code) || { used: 0, held: 0 }, kept.get(r.code) || 0), spends: byCode.get(r.code) || [] };
       if (r.state === 'waiting') totals.waiting++;
       else if (r.state === 'active' || r.got >= r.nominal) {
         totals.count++;
