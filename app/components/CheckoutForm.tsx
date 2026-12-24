@@ -7,6 +7,7 @@ import { useRouter } from 'next/navigation';
 import { useCart } from './CartProvider';
 import { useToast } from './Toasts';
 import AddressFields, { focusAddressField } from './AddressFields';
+import PageTop from './PageTop';
 import PromoField from './PromoField';
 import type { User } from 'firebase/auth';
 import * as cart from '@/lib/cart';
@@ -611,6 +612,9 @@ export default function CheckoutForm() {
          банку — чужа, і повертатись «назад» покупець має на
          подяку, а не на форму оформлення. */
       if (bill.ok && bill.pageUrl) {
+        /* Адресу може забрати застосунок банку: вкладка лишиться, і
+           їй є що сказати — «чекає на оплату», а не «надсилаємо». */
+        setLeaving(false);
         window.location.assign(bill.pageUrl);
         return;
       }
@@ -653,9 +657,13 @@ export default function CheckoutForm() {
           num?: string;
           items?: unknown[];
           trackKey?: string;
+          date?: string;
         }
       | undefined;
     if (!last?.num || !last.items?.length) return;
+    /* Кошик порожніє ще до запису відстеження: перші хвилини його
+       відсутність нічого не означає. */
+    const fresh = Date.now() - Date.parse(String(last.date)) < 10 * 60_000;
 
     /* Памʼять браузера — не джерело правди про замовлення.
        Магазин міг його вже скасувати чи видалити, а тут і далі
@@ -673,7 +681,7 @@ export default function CheckoutForm() {
       .then(({ trackStatus }) => trackStatus(last.trackKey))
       .then((state) => {
         if (!alive) return;
-        const dead = !state.alive || state.status === 'cancelled' || state.status === 'done';
+        const dead = (!state.alive && !fresh) || state.status === 'cancelled' || state.status === 'done';
         if (dead) return;
         setPending(payAgainOrder(last as Record<string, unknown>));
       });
@@ -704,7 +712,8 @@ export default function CheckoutForm() {
     [lines, c]
   );
 
-  if (leaving) return <p className="empty-state" role="status">{t('cart.sending')}</p>;
+  // довгу форму змінює один рядок: без цього телефон показав би підвал
+  if (leaving) return <><PageTop /><p className="empty-state" role="status">{t('cart.sending')}</p></>;
 
   if (!lines.length) {
     /* Кошик порожній не завжди означає «нічого не купував».
