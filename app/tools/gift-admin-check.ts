@@ -59,11 +59,17 @@ import {
   trustedOrder,
   twinNums
 } from '../lib/admin/gifts.ts';
+/* Простором імен, а не поіменно: на старій версії бракує самих
+   функцій, і перевірка має впасти рядком, а не цілим файлом. */
+import * as giftLib from '../lib/admin/gifts.ts';
+import * as orderLib from '../lib/admin/orders.ts';
+import * as giftApi from '../lib/gift-api.ts';
+import * as npLib from '../lib/admin/np.ts';
 import { planPromoSave } from '../lib/admin/promos.ts';
 import { giftItems } from '../lib/gift.ts';
 import { giftSet, type GiftCert } from '../lib/gift-api.ts';
 import { sendPromoLetter, sendTtn } from '../lib/notify.ts';
-import { payMap, payRefund, refundable, type FoundPay, type GiftMap, type GiftMapCert, type GiftMapSpend, type PaySum } from '../lib/pay.ts';
+import { payLink, payMap, payRefund, refundable, type FoundPay, type GiftMap, type GiftMapCert, type GiftMapSpend, type PaySum } from '../lib/pay.ts';
 
 let failed = 0;
 function ok(what: string, pass: boolean, got: unknown = '') {
@@ -227,22 +233,22 @@ part('Автопідтвердження');
   ok('звичайне: рахунок чекає — ні', !readyToConfirm(plain(), null, 'created'));
   ok('звичайне без рахунку — ні', !readyToConfirm(plain({ payInvoiceId: '' }), null, undefined));
   ok('не нове — ні', !readyToConfirm(plain({ status: 'confirmed' }), null, 'success'));
-  ok('часткове: списано і доплачено — так', readyToConfirm(withGift(), yes, 'success'));
-  ok('часткове: доплати немає — ні', !readyToConfirm(withGift(), yes, 'created'));
+  ok('часткове: списано і доплачено — так', readyToConfirm(withGift(), yes, 'success', undefined, card(300)));
+  ok('часткове: доплати немає — ні', !readyToConfirm(withGift(), yes, 'created') && !readyToConfirm(withGift(), yes, 'success'));
   ok('доплата є, а списання лише відкладене — ні', !readyToConfirm(withGift(), map({ [N]: spend({ state: 'held' }) }), 'success'));
   ok('доплата є, а реєстр списання не знає — ні', !readyToConfirm(withGift(), map(), 'success'));
   ok('доплата є, а реєстр мовчить — чекаємо', !readyToConfirm(withGift(), null, 'success'));
   ok('списано менше за вписане — ні', !readyToConfirm(withGift(900), yes, 'success'));
-  ok('рахунок виставлено на 1 грн замість 300 — ні', !readyToConfirm(withGift(), map({ [N]: spend({ due: 1 }) }), 'success'));
+  ok('рахунок виставлено на 1 грн замість 300 — ні', !readyToConfirm(withGift(), map({ [N]: spend({ due: 1 }) }), 'success', undefined, card(1)));
   ok('повне: підтверджуємо без рахунку', readyToConfirm(withGift(1000, { payInvoiceId: '' }), map({ [N]: spend({ off: 1000, due: 0 }) }), undefined));
   ok('повне, але непідтверджене, — ні', !readyToConfirm(withGift(1000, { payInvoiceId: '' }), map(), undefined));
-  ok('купівля: як звичайне, за рахунком', readyToConfirm(buying('print'), map({}, { [G]: cert() }), 'success') && !readyToConfirm(buying('print'), map({}, { [G]: cert() }), 'created'));
+  ok('купівля: за станом реєстру, а не за рахунком із замовлення', readyToConfirm(buying('print'), map({}, { [G]: cert() }), undefined));
   ok('купівля: реєстр мовчить чи коду ще немає — чекаємо',
      !readyToConfirm(buying('print'), null, 'success') && !readyToConfirm(buying('print'), map({}, { [G]: cert({ state: 'waiting' }) }), 'success'));
 
   const screen = readFileSync(new URL('../components/admin/OrdersAdmin.tsx', import.meta.url), 'utf8');
   ok('екран питає саме цю функцію й перепитує з новими даними реєстру',
-     screen.includes('if (!readyToConfirm(o, gifts, pays.get(invoice)?.state, twins)) continue;') && screen.includes('[pays, orders, gifts]'));
+     screen.includes('if (!readyToConfirm(o, gifts, pays.get(invoice)?.state, twins, sumOf(o))) continue;') && screen.includes('[pays, orders, gifts, money]'));
 }
 
 part('Купівля: картка, черга, статуси');
@@ -348,7 +354,7 @@ part('Скасування й повернення');
   ok('журнал — словами', giftLogText({ op: 'back', amount: 700 }) === 'Повернуто на сертифікат 700 грн', giftLogText({ op: 'back', amount: 700 }));
 
   const src = readFileSync(new URL('../components/admin/OrdersAdmin.tsx', import.meta.url), 'utf8');
-  ok('питаємо після вдалої зміни статусу', /const res = await applyStatus[\s\S]*if \(res\.ok[^\n]*'cancelled'\) await afterCancel\(o\)/.test(src));
+  ok('питаємо після вдалої зміни статусу', /const res = await applyStatus[\s\S]*if \(res\.ok[^\n]*'cancelled'\) await afterCancel\(o, fresh\)/.test(src));
   ok('перед видаленням гроші вертаються першими', src.indexOf('if (back === true && !(await doGiftBack') < src.indexOf('transaction.delete(ref)'));
   const logic = readFileSync(new URL('../lib/admin/orders.ts', import.meta.url), 'utf8');
   ok('код у журнал замовлення не пишеться', !/interface GiftLogEntry \{[^}]*code/.test(logic));
@@ -483,7 +489,7 @@ part('Списати руками');
   const back = applyPlan(plain(), orderMoney(plain(), map(), card(1000, 400), now), 5000);
   ok('повернене карткою сплаченим не лічимо', back.card === 600 && back.want === 400, back);
   const src = readFileSync(new URL('../components/admin/OrdersAdmin.tsx', import.meta.url), 'utf8');
-  ok('у запит і в діалог ідуть ті самі числа', src.includes("applyPlan(o, m, seen.left)") && /op: 'apply',[\s\S]{0,80}\.\.\.sums,/.test(src) && src.includes('fmt(rest)'));
+  ok('у запит і в діалог ідуть ті самі числа', src.includes("applyPlan(cur, m, left)") && /op: 'apply',[\s\S]{0,80}\.\.\.sums,[\s\S]{0,160}\n          want,/.test(src) && src.includes('fmt(rest)'));
 }
 
 part('Повернення — за тим рахунком, який оплачено');
@@ -505,7 +511,7 @@ part('Повернення — за тим рахунком, який оплач
   ok('у банк — лише під замком, і в одному місці', src.split('payRefund(').length === 2 && /withMoneyLock\(null,[\s\S]*payRefund\(/.test(lock));
   const card = readFileSync(new URL('../components/admin/OrderCard.tsx', import.meta.url), 'utf8');
   const buttons = [...card.matchAll(/<button[\s\S]*?<\/button>/g)].map((m) => m[0]);
-  for (const h of ['onRefundExtra', 'onRefundDouble', 'onPayBack', 'onGiftApply', 'onGiftBack']) {
+  for (const h of ['onRefundExtra', 'onRefundDouble', 'onPayBack', 'onPayLink', 'onGiftApply', 'onGiftBack', 'onGiftTake', 'onGiftFree', 'onGiftDrop']) {
     const mine = buttons.filter((b) => new RegExp('onClick=\\{[^}]*' + h + '\\b').test(b));
     ok('кнопка чекає, поки гроші в дорозі: ' + h, mine.length > 0 && mine.every((b) => b.includes('disabled={moneyBusy}')), mine);
   }
@@ -569,6 +575,272 @@ part('Промокод на RG');
   ok('риска не рятує', !save('R-G10').ok);
   ok('решта — як досі', save('REYTER10').ok && save('XMAS10').ok);
   ok('створений раніше можна вимкнути', save('RG10', 'RG10').ok);
+}
+
+/* ---------- Скасування, доплата й відкладене ---------- */
+
+/** Перевірка, що й сама може впасти: на старій версії — ✗, а не кінець. */
+async function check(what: string, run: () => unknown) {
+  try {
+    const got = await run();
+    ok(what, got === true, got === true ? '' : got);
+  } catch (e) {
+    ok(what, false, String(e).slice(0, 120));
+  }
+}
+const adminSrc = (name: string) => readFileSync(new URL('../components/admin/' + name + '.tsx', import.meta.url), 'utf8');
+const talkTo = async <T>(answer: unknown, run: () => Promise<T>): Promise<{ sent: Record<string, unknown>; got: T }> => {
+  const real = globalThis.fetch;
+  let sent: Record<string, unknown> = {};
+  globalThis.fetch = (async (_: unknown, init: { body: string }) => {
+    sent = JSON.parse(init.body);
+    return new Response(JSON.stringify(answer));
+  }) as never;
+  try { return { got: await run(), sent }; } finally { globalThis.fetch = real; }
+};
+const W = 'https://w.example';
+
+part('1. Подорожчало після списання');
+{
+  const more = withGift(1000, { total: 1700, subtotal: 1700, items: [{ id: 'BX-1', name: 'Боксери', size: 'M', qty: 2, price: 850 }] });
+  const m = orderMoney(more, map({ [N]: spend({ off: 1000, due: 0 }) }), undefined, now);
+  ok('списано 1000, додали на 700 — до сплати 700', m.due === 700 && !m.covered, m);
+  await check('посилання несе повну суму замовлення', async () => {
+    const { sent, got } = await talkTo({ ok: true, covered: true }, () => payLink(W, 'k', { orderNum: N, items: [], email: 'a@b.c', gift: CODE, total: 1700 }));
+    return (sent.total === 1700 && got.covered === true) || sent;
+  });
+  await check('без сертифіката — ні слова про суму: запит звичайного замовлення той самий', async () => {
+    const { sent } = await talkTo({ ok: true }, () => payLink(W, 'k', { orderNum: N, items: [], email: 'a@b.c' }));
+    return !('total' in sent) && !('gift' in sent);
+  });
+  ok('екран її справді шле', adminSrc('OrdersAdmin').includes('{ gift, total: Math.round(Number(o.total) || 0) }'));
+}
+
+part('2. Перед скасуванням — реєстр');
+{
+  const row = (o: Record<string, unknown> = {}) => ({ orderNum: N, code: CODE, amount: 700, returned: 0, due: 0, state: 'spent', tail: '2233', ...o });
+  await check('питаємо один номер; відповідь лягає в мапу', async () => {
+    const { sent, got } = await talkTo({ ok: true, cert: null, spend: row() }, () => giftApi.giftRow(W, 'k', N));
+    const fresh = giftLib.mergeRow(map(), N, got!);
+    return (sent.type === 'gift-list' && sent.orderNum === N && orderMoney(withGift(), fresh, undefined, now).confirmed === 700) || [sent, got];
+  });
+  await check('старий воркер шле весь список — вибираємо самі', async () => {
+    const { got } = await talkTo({ ok: true, certs: [{ orderNum: G, code: CODE, nominal: 1000, spends: [row()] }] }, () => giftApi.giftRow(W, 'k', N));
+    return got?.spend?.amount === 700 && got.spend.code === CODE && got.cert === null;
+  });
+  await check('мовчання — null, а не «нічого не списано»', async () => (await talkTo({ ok: false, error: 'x' }, () => giftApi.giftRow(W, 'k', N))).got === null);
+
+  const one = withGift(), two = withGift(500, { num: 'R-10001' });
+  const fresh = map({ [N]: spend(), 'R-10001': spend({ off: 500, state: 'held', due: 500 }) });
+  await check('гуртом: один підсумок, номери й суми', () => {
+    const s = giftLib.cancelSummary([giftLib.cancelRow(one, fresh, false), giftLib.cancelRow(two, fresh, false)])!;
+    return (s.sum === 700 && s.text.includes('№' + N) && s.text.includes('№R-10001') && !!s.altText && s.okText.includes('700')) || s;
+  });
+  await check('реєстр мовчить — названо поіменно', () => /не відповів про №R-10000/.test(giftLib.cancelSummary([giftLib.cancelRow(one, null, false)])!.text));
+  await check('без сертифікатів — жодного зайвого вікна', () => giftLib.cancelSummary([]) === null && !giftLib.usesGift(plain()));
+  const src = adminSrc('OrdersAdmin');
+  const bulk = src.slice(src.indexOf('async function onBulk'), src.indexOf('async function onBulk') + 6000);
+  ok('гуртом питаємо до зміни статусу', bulk.indexOf('cancelSummary(') > 0 && bulk.indexOf('cancelSummary(') < bulk.indexOf('await bulkStatus('));
+  const single = src.slice(src.indexOf('async function onStatus'), src.indexOf('async function onBulk'));
+  ok('поодинці — теж', single.indexOf('await askGift(o)') > 0 && single.indexOf('await askGift(o)') < single.indexOf('await applyStatus('));
+
+  const late = { ...map(), at: Date.parse('2026-12-20T09:00:00Z') };
+  const m = orderMoney(withGift(), late, undefined, now);
+  ok('дані старші за замовлення — «застаріли», а не «не підтверджено»', (m.state as string) === 'stale' && giftBadge(m)?.tone === 1, m);
+  ok('дані свіжі, а списання немає — таки «не підтверджено»', orderMoney(withGift(), { ...late, at: now.getTime() }, undefined, now).state === 'missing');
+}
+
+part('3. Відкладені гроші');
+{
+  const certs = [{ orderNum: G, code: CODE, left: 200, spends: [
+    { orderNum: 'R-77', amount: 500, returned: 0, due: 300, state: 'held' }, { orderNum: N, amount: 300, returned: 0, due: 0, state: 'held' }
+  ] }] as never as GiftCert[];
+  await check('вільно, відкладено й під яким номером; свою бронь не лічимо', () => {
+    const r = giftLib.certRoom(certs, CODE, N)!;
+    return (r.left === 200 && r.held === 500 && r.holders.length === 1 && r.holders[0].num === 'R-77') || r;
+  });
+  await check('«less»: нове число й номер, що тримає', async () => {
+    const { got } = await talkTo({ ok: false, reason: 'less', left: 150, holder: 'R-77', error: 'x' }, () => giftSet(W, 'k', { op: 'apply', orderNum: N, code: CODE, want: 700, total: 1000, card: 0, shipping: 0, previousInvoiceId: '' }));
+    return got.reason === 'less' && got.left === 150 && got.holder === 'R-77';
+  });
+  const src = adminSrc('OrdersAdmin');
+  const apply = src.slice(src.indexOf('const giftApply ='), src.indexOf('async function afterCancel'));
+  ok('перед списанням перечитуємо замовлення: рахунок — найсвіжіший', apply.indexOf('getDocFromServer(') > 0 &&
+     apply.indexOf('getDocFromServer(') < apply.indexOf("op: 'apply'") && apply.includes('previousInvoiceId: String(live.payInvoiceId'));
+  ok('вільне — зі списку реєстру, а не з перевірки коду', apply.includes('let { left, held } = room;') && !apply.includes('seen.left'));
+  ok('кнопка «Звільнити» — і в картці, і у вкладці', adminSrc('OrderCard').includes('Звільнити відкладене') && adminSrc('GiftsAdmin').includes('onFree(s)'));
+}
+
+part('4. Відкладено, та ще не списано');
+{
+  const m = orderMoney(withGift(1000), map({ [N]: spend({ off: 1000, due: 0, state: 'held' }) }), undefined, now);
+  ok('мітка «ще не списано», не «сплачено»', giftBadge(m)?.text === 'Сертифікат ще не списано' && !m.covered && m.confirmed === 0, [m, giftBadge(m)]);
+  ok('без тривоги й без автопідтвердження', giftNote(m)?.bad === false && !readyToConfirm(withGift(1000), map({ [N]: spend({ off: 1000, due: 0, state: 'held' }) }), undefined));
+  await check('«Списати» — операція take', async () => {
+    const { sent } = await talkTo({ ok: true }, () => giftSet(W, 'k', { op: 'take', orderNum: N } as never));
+    return sent.op === 'take' && sent.orderNum === N && adminSrc('OrderCard').includes("cash.state === 'pending'");
+  });
+}
+
+part('5. Повернули на сертифікат, а потім заплатили карткою');
+{
+  const o = withGift(), g = map({ [N]: spend({ state: 'back', returned: 700 }) });
+  const m = orderMoney(o, g, card(1000), now);
+  ok('карткою вся сума — звичайне «Оплачено»', m.state === 'none' && giftBadge(m) === null, m);
+  ok('і підтверджується саме', (readyToConfirm as (...a: unknown[]) => boolean)(o, g, 'success', undefined, card(1000)));
+  ok('карткою лише частина — ні', !(readyToConfirm as (...a: unknown[]) => boolean)(o, g, 'success', undefined, card(300)));
+}
+
+part('6. Сертифікат порожній або зайвий');
+{
+  const src = adminSrc('OrdersAdmin');
+  ok('питаємо про повну суму без сертифіката', src.includes('Виставити повну суму без сертифіката?'));
+  ok('прибрати його можна в картці й у формі', ['OrderCard', 'ManualOrder'].every((x) => adminSrc(x).includes('Прибрати сертифікат із замовлення')) && src.includes("'customer.gift': deleteField()"));
+}
+
+part('7. Адреса купівлі — з реєстру');
+{
+  const owner = { who: 'self' as const, at: '', buyer: { name: 'Олег Покупець', phone: '+380501112233' } };
+  const reg = (delivery: string) => map({}, { [G]: { ...cert({ owner }), delivery, email: 'a@b.c' } as GiftMapCert });
+  const there = 'Нова Пошта, Львів, Відділення №7';
+  const o = buying('print');
+  ok('інша адреса — червона мітка й без автопідтвердження', giftAlarms(o, reg(there)).length > 0 && !readyToConfirm(o, reg(there), 'success'), giftAlarms(o, reg(there)));
+  ok('код схований', buyView(o, reg(there))?.code === '', buyView(o, reg(there)));
+  const cu = trustedOrder(o, reg(there)).customer as Record<string, unknown>;
+  ok('накладна — за адресою з реєстру, без чужих посилань', cu.city === 'Львів' && cu.branch === 'Відділення №7' && !cu.cityRef && !cu.branchRef, cu);
+  const mine = { ...o, editedBy: 'manager@x' } as AdminOrder;
+  await check('правив менеджер: без тривоги, код видно, обидві адреси названо', () => {
+    const v = buyView(mine, reg(there))!;
+    return (!giftAlarms(mine, reg(there)).length && v.code === CODE && v.gap?.there === there && v.gap.here.includes('Київ') && v.gap.edited) || v;
+  });
+  ok('та сама адреса — тиша', !giftAlarms(o, reg('Нова Пошта, Київ, Відділення №5')).length, giftAlarms(o, reg('Нова Пошта, Київ, Відділення №5')));
+  await check('посилання веде в інше місто — накладної не буде', () => {
+    const place = { cityName: 'Одеса', area: '', regions: '', number: '5', postomat: false };
+    return !npLib.placeMatches(place, 'м. Київ', '5') && npLib.placeMatches({ ...place, cityName: 'Київ' }, 'м. Київ', '5') && adminSrc('TtnCreate').includes('!placeMatches(');
+  });
+}
+
+part('7а. Чуже замовлення з номером жертви');
+{
+  const owner = { who: 'self' as const, via: 'telegram' as const, at: '0671234567', buyer: { name: 'Олег Покупець', phone: '+380501112233' } };
+  const net = map({}, { [G]: cert({ kind: 'online', owner }) });
+  const real = buying('online');
+  const fake = buying('online', { _id: 'y', payInvoiceId: 'свій дешевий', customer: {
+    ...real.customer, name: 'Марія', phone: '+380990000000', giftBuy: { ...(real.customer as never as { giftBuy: object }).giftBuy, at: '@thief_tg' }
+  } });
+  const both = twinNums([real, fake], net);
+  ok('рахунок від власної дешевої купівлі його не підтвердить', !readyToConfirm(fake, net, 'success', both) && !readyToConfirm(fake, net, 'success'));
+  ok('і поки реєстр не бачить оплати — теж', !readyToConfirm(real, map({}, { [G]: cert({ kind: 'online', owner, state: 'waiting' }) }), 'success'));
+  ok('код справжнього замовлення лишається видно: двійник його не сховає',
+     buyView(real, net)?.code === CODE && buyView(fake, net)?.code === CODE && buyView(fake, net)?.at === '0671234567' && giftAlarms(fake, net, both).length === 2, [buyView(real, net), buyView(fake, net)]);
+  const long = plain({ num: 'R-261224-12345' });
+  ok('пʼять цифр: рахунку мало, гроші мають бути за цим номером', !readyToConfirm(long, map(), 'success') && readyToConfirm(long, map(), 'success', undefined, card(1000)));
+  ok('три цифри: як досі, за рахунком', readyToConfirm(plain({ num: 'R-261224-123' }), map(), 'success'));
+
+  const lineOf = (v: string) => v.replace(/\s+/g, ' ').trim().slice(0, 200); // так записує воркер
+  const at = (cu: Record<string, unknown>) => {
+    const o = buying('print', { customer: { ...buying('print').customer, ...cu } });
+    return giftAlarms(o, map({}, { [G]: { ...cert({ owner: { ...owner, via: undefined, at: '' } }), delivery: lineOf([cu.carrier, cu.city, cu.branch].join(', ')) } as GiftMapCert })).length === 0;
+  };
+  ok('купівля з /en/gift — та сама адреса', at({ carrier: 'Nova Poshta', city: 'Львів', branch: 'Відділення №1: вул. Городоцька, 359' }));
+  ok('довша за 200 знаків і з подвійними пробілами — теж', at({ carrier: 'Нова Пошта', city: 'Київ', branch: 'Відділення №5:  вул.  ' + 'Довга назва '.repeat(30) }));
+}
+
+part('8. Числа сходяться');
+{
+  const c = (o: Record<string, unknown>) => ({ orderNum: G, code: CODE, nominal: 1000, fee: 100, state: 'active', note: '', made: '2026-12-01T10:00:00Z', paid: '2026-12-02T10:00:00Z', spends: [], ...o }) as never as GiftCert;
+  await check('продані: діє й заблокований руками; повернений і неоплачений — ні', () => {
+    const s = giftLib.certSales([c({}), c({ state: 'blocked', got: 1100 }), c({ state: 'blocked', got: 0 }), c({ state: 'waiting' })]);
+    return (s.length === 2 && s[0].at === '2026-12-02T10:00:00Z') || s;
+  });
+  await check('нові числа підсумку доходять', async () => {
+    const totals = { count: 2, sold: 2000, spent: 300, left: 700, held: 200, frozen: 800, refunded: 500, waiting: 1 };
+    const { got } = await talkTo({ ok: true, certs: [], totals }, () => giftApi.giftList(W, 'k'));
+    const t = got.totals;
+    return (t.sold === t.spent + t.held! + t.left + t.frozen! && t.refunded === 500) || t;
+  });
+  await check('старий воркер: немає — то немає, а не нуль', async () => {
+    const { got } = await talkTo({ ok: true, certs: [], totals: { sold: 1 } }, () => giftApi.giftList(W, 'k'));
+    return got.totals.held === undefined && adminSrc('GiftsAdmin').includes('totals.held ?');
+  });
+}
+
+part('9. Спільний номер');
+{
+  const O = 'R-261224-123';
+  const paidFor = map({ [O]: spend({ off: 1000, due: 0 }) });
+  const own = withGift(1000, { num: O }), near = plain({ num: O });
+  const shared = { ...paidFor, shared: twinNums([own, near], paidFor) } as GiftMap;
+  ok('без сертифіката в замовленні, а номер спільний — не оплата', orderMoney(near, shared, undefined, now).due === 1000 && !readyToConfirm(near, shared, undefined), orderMoney(near, shared, undefined, now));
+  const alone = orderMoney(near, paidFor, undefined, now);
+  ok('номер один, а запис у замовлення не ліг — списане видно, і про це сказано',
+     alone.confirmed === 1000 && alone.due === 0 && (alone as { unwritten?: boolean }).unwritten === true && /не записано/.test(giftNote(alone)?.text ?? '') && adminSrc('OrderCard').includes('Дописати сертифікат'), [alone, giftNote(alone)]);
+  ok('чужий телефон у списанні — не його гроші й жодної тривоги звичайному замовленню',
+     orderMoney(near, map({ [O]: spend({ off: 1000, due: 0, tail: '9999' }) }), undefined, now).state === 'none' && !giftAlarms(near, map({ [O]: spend({ off: 1000, due: 0, tail: '9999' }) })).length);
+  ok('двоє під номером — нікому само', orderMoney(own, shared, undefined, now).state === 'alien' && !readyToConfirm(own, shared, undefined), orderMoney(own, shared, undefined, now));
+  await check('сусід без сертифіката мітки не має', () => !giftAlarms(near, shared, shared.shared).length);
+  ok('ручне із сертифікатом — довгий номер', readFileSync(new URL('../lib/admin/orders.ts', import.meta.url), 'utf8').includes('deps.gift ? { digits: 5 } : {}') && adminSrc('ManualOrder').includes('gift: !!giftNormalize(giftCode)'));
+}
+
+part('10. Дрібніше');
+{
+  const half = map({ [N]: spend({ off: 700, returned: 200, due: 0 }) });
+  const m = orderMoney(withGift(700, { status: 'done' }), half, card(300), now);
+  ok('повернене частково — не «бракує», архів не росте', m.state === 'ok' && m.due === 300 && giftNote(m)?.bad !== true, [m, giftNote(m)]);
+
+  const work = orderMoney(withGift(700), half, card(300), now);
+  ok('а поки в роботі — справжній борг: мітка, слова й без автопідтвердження',
+     (work as { debt?: number }).debt === 200 && work.due === 500 && giftBadge(work)?.text.startsWith('Бракує') === true && giftNote(work)?.bad === true && !readyToConfirm(withGift(700), half, 'success', undefined, card(300)), [work, giftBadge(work)]);
+  const cheap = orderMoney(withGift(700, { total: 800 }), map({ [N]: spend({ off: 700, returned: 200, due: 300 }) }), card(300), now);
+  ok('здешевшало на 200, і стільки ж повернули — боргу немає', (cheap as { debt?: number }).debt === 0 && cheap.due === 300 && giftBadge(cheap) === null, cheap);
+  const grown = withGift(700, { total: 1250, items: [{ id: 'BX-1', name: 'Боксери', size: 'M', qty: 1, price: 1250 }] });
+  const both = map({ [N]: spend({ off: 700, due: 0 }) });
+  ok('карткою 550, подорожчало до 1250, решту 700 закрив сертифікат — усе сплачено',
+     orderMoney(grown, both, card(550), now).due === 550 && orderMoney(grown, both, card(550), now).extra === 0 && readyToConfirm(grown, both, 'success', undefined, card(550)), orderMoney(grown, both, card(550), now));
+  ok('відкладене під замовлення: спершу звільнити, потім прибрати код', adminSrc('OrdersAdmin').includes("okText: held ? 'Звільнити й прибрати' : 'Прибрати'"));
+
+  const o = withGift(700);
+  const text = (buildOrderMessage as (...a: unknown[]) => string)(o, cat, map({ [N]: spend() }));
+  ok('«Скопіювати» — сума сертифіката за реєстром', text.includes('Сертифікат ' + CODE + ': −700') && text.includes('До сплати: 300'), text);
+  ok('без списання — повна сума', (buildOrderMessage as (...a: unknown[]) => string)(o, cat, map()).includes('До сплати: ' + (1000).toLocaleString('uk-UA')) || (buildOrderMessage as (...a: unknown[]) => string)(o, cat, map()).includes('До сплати: 1000'));
+  const src = adminSrc('OrdersAdmin');
+  ok('гуртове «Виконано» називає неоплачені електронні', src.includes("title: 'Коди ще не діють'"));
+  ok('видалення журналу не пише', src.includes('if (!gone) {') && src.includes('{ gone: true }'));
+
+  const draft = { items: [], subtotal: 1100, discount: 0, shipping: 80, total: 1180, customer: { name: 'Олег', phone: '+380501112233', city: 'Київ' } };
+  await check('отримувача купівлі можна виправити', () => {
+    const next = orderLib.editedOrder(buying('print', {}, { who: 'other', receiver: { name: 'А', phone: '1' } }), draft as never, 'Сайт', { name: ' Олена Подруга ', phone: '+380671234567' });
+    const was = (buying('print', {}, { who: 'other' }).customer as never as { giftBuy: Record<string, unknown> }).giftBuy;
+    const { receiver, ...rest } = (next.customer as never as { giftBuy: Record<string, unknown> }).giftBuy;
+    return (JSON.stringify(rest) === JSON.stringify(was) && JSON.stringify(receiver) === JSON.stringify({ name: 'Олена Подруга', phone: '+380671234567' })) || [rest, receiver];
+  });
+  const c = (num: string, x: Record<string, unknown> = {}) => ({ orderNum: num, state: 'active', paid: '2026-12-24T10:00:00Z', spends: [], ...x }) as never as GiftCert;
+  await check('оплачена купівля без замовлення — питаємо базу; витрачена й щойно оплачена — ні', () => {
+    const nums = giftLib.buysToCheck([c('G-1'), c('G-2', { spends: [{}] }), c('G-3', { paid: '2026-12-24T11:59:00Z' }), c('G-4', { state: 'blocked' })], now);
+    return nums.join() === 'G-1' || nums;
+  });
+}
+
+/* ---------- 11. Доставка у відділенні ---------- */
+{
+  const later = (shipLater: unknown, more: object = {}) => {
+    const o = withGift(700);
+    return (giftLib.laterShip as (o: unknown) => string)({ ...o, shipping: 0, ...more, customer: { ...(o.customer as object), shipLater } }).replace(/\u00a0/g, ' ');
+  };
+  await check('доставку у відділенні названо, і сказано, що в суму вона не входить', () => {
+    const is = [later(94), later(true)];
+    return is.join('|') === '≈94 грн, у суму не входить — платить отримувач|за тарифом перевізника, у суму не входить — платить отримувач' || is;
+  });
+  await check('сплачену чи не згадану — ні', () => {
+    const is = [later(94, { shipping: 94 }), later(undefined), later('<b>'), later(-5)];
+    return is.join('') === '' || is;
+  });
+  await check('правка замовлення її не губить', () => {
+    const o = withGift(700);
+    const next = orderLib.editedOrder({ ...o, customer: { ...(o.customer as object), shipLater: 94 } } as never, { items: [], subtotal: 1000, discount: 0, shipping: 0, total: 1000, customer: { name: 'Олег', phone: '+380501112233', city: 'Київ' } } as never, 'Сайт');
+    return (next.customer as never as { shipLater?: unknown }).shipLater === 94 || next.customer;
+  });
+  ok('картка її показує', adminSrc('OrderCard').includes('laterShip(o)'));
 }
 
 console.log(failed ? '\nРозбіжностей: ' + failed : '\nусе зійшлося');

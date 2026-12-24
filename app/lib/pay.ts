@@ -308,8 +308,11 @@ export async function payLink(
     previousInvoiceId?: string;
     /** Код сертифіката, яким закривають частину суми. */
     gift?: string;
+    /** Повна сума замовлення. Подорожчало після списання — воркер
+     *  виставить рахунок на різницю. */
+    total?: number;
   }
-): Promise<PayInvoice & { mailed: boolean; mailError: string; paidAlready: boolean }> {
+): Promise<PayInvoice & { mailed: boolean; mailError: string; paidAlready: boolean; covered?: boolean }> {
   const r = await ask(workerUrl, {
     type: 'pay-link',
     key,
@@ -326,7 +329,8 @@ export async function payLink(
     phone: input.phone || '',
     name: input.name || '',
     lang: input.lang || 'uk',
-    ...(input.gift ? { gift: input.gift } : {})
+    ...(input.gift ? { gift: input.gift } : {}),
+    ...(input.total ? { total: input.total } : {})
   });
   const mail = (r.email ?? {}) as { ok?: boolean; error?: string };
   return {
@@ -339,6 +343,8 @@ export async function payLink(
     mailError: String(mail.error || ''),
     paidAlready: r.paidAlready === true,
     paid: r.paid === true,
+    // сертифікат закриває все, але гроші ще лише відкладено
+    covered: r.covered === true,
     ...giftCharge(r.gift),
     giftError: r.giftError === true,
     reason: String(r.reason || '')
@@ -473,6 +479,13 @@ export interface GiftMapCert {
   /** Хто купив і кому слати. Немає — воркер ще старий, і звірити
    *  замовлення нема з чим. */
   owner?: GiftOwner;
+  /** Адреса, пошта й коментар покупця — як їх записав реєстр.
+   *  Немає — воркер ще старий; порожньо — людина не вписала. */
+  delivery?: string;
+  email?: string;
+  comment?: string;
+  /** Коли оплачено, мс; 0 — ще ні. */
+  paid?: number;
 }
 
 export interface GiftOwner {
@@ -497,6 +510,13 @@ export interface GiftMapSpend {
 export interface GiftMap {
   certs: Record<string, GiftMapCert>;
   spends: Record<string, GiftMapSpend>;
+  /** Коли реєстр це сказав, мс. */
+  at?: number;
+  /** На останній запит він не відповів: дані застарілі. */
+  stale?: boolean;
+  /** Номери, під якими в базі кілька замовлень: чиє за ними
+   *  списання — звідси не видно. */
+  shared?: ReadonlySet<string>;
 }
 
 function rowsOf<T>(v: unknown, read: (row: Record<string, unknown>) => T): Record<string, T> {
@@ -541,7 +561,11 @@ function giftMap(v: unknown): GiftMap | null {
       kind: c.kind === 'online' ? 'online' : 'print',
       toName: String(c.toName || ''),
       note: String(c.note || ''),
-      ...ownerOf(c)
+      ...ownerOf(c),
+      ...(typeof c.delivery === 'string' ? { delivery: c.delivery } : {}),
+      ...(typeof c.email === 'string' ? { email: c.email } : {}),
+      ...(typeof c.comment === 'string' ? { comment: c.comment } : {}),
+      ...(typeof c.paid === 'number' ? { paid: c.paid } : {})
     })),
     spends: rowsOf(g.spends, (s) => ({
       code: giftNormalize(s.code),

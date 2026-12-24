@@ -235,6 +235,9 @@ export interface GiftSpend {
   made: string;
   changed: string;
   note: string;
+  code?: string;
+  /** Останні цифри телефону, з якого платили. */
+  tail?: string;
 }
 
 export interface GiftCert {
@@ -253,6 +256,8 @@ export interface GiftCert {
   note: string;
   made: string;
   paid: string;
+  /** Скільки з оплаченого карткою лишилось у магазині, грн. */
+  got?: number;
   info: {
     who: GiftWho;
     receiver?: { name: string; phone: string };
@@ -272,6 +277,13 @@ export interface GiftTotals {
   spent: number;
   left: number;
   waiting: number;
+  /* Старий воркер цих трьох не знає: тоді їх немає, а не нуль. */
+  /** Відкладено під неоплачені замовлення. */
+  held?: number;
+  /** Залишок на заблокованих руками. */
+  frozen?: number;
+  /** Повернуто за купівлями. */
+  refunded?: number;
 }
 
 function toSpend(v: unknown): GiftSpend {
@@ -284,7 +296,9 @@ function toSpend(v: unknown): GiftSpend {
     state: spendState(s.state),
     made: when(s.made),
     changed: when(s.changed),
-    note: str(s.note)
+    note: str(s.note),
+    ...(str(s.code) ? { code: giftNormalize(s.code) } : {}),
+    ...(str(s.tail) ? { tail: str(s.tail).replace(/\D/g, '') } : {})
   };
 }
 
@@ -321,6 +335,7 @@ function toCert(v: unknown): GiftCert {
     note: str(c.note),
     made: when(c.made),
     paid: when(c.paid),
+    ...(typeof c.got === 'number' ? { got: c.got } : {}),
     info,
     spends: (Array.isArray(c.spends) ? c.spends : []).map(toSpend).filter((s) => s.orderNum)
   };
@@ -341,10 +356,43 @@ export async function giftList(
       sold: giftMoney(sum.sold),
       spent: giftMoney(sum.spent),
       left: giftMoney(sum.left),
-      waiting: giftMoney(sum.waiting)
+      waiting: giftMoney(sum.waiting),
+      ...(typeof sum.held === 'number' ? { held: giftMoney(sum.held) } : {}),
+      ...(typeof sum.frozen === 'number' ? { frozen: giftMoney(sum.frozen) } : {}),
+      ...(typeof sum.refunded === 'number' ? { refunded: giftMoney(sum.refunded) } : {})
     },
     error: ok ? '' : str(r.error) || SILENT
   };
+}
+
+/** Що реєстр каже про один номер. */
+export interface GiftRow {
+  /** Купівля з цим номером. */
+  cert: GiftCert | null;
+  /** Списання за цим номером. */
+  spend: GiftSpend | null;
+}
+
+/** Один номер просто зараз. Дані pay-map бувають старі на пів
+ *  хвилини, а скасовують і списують саме в цю мить. null — реєстр
+ *  не відповів: це «не знаємо», а не «нічого немає». */
+export async function giftRow(workerUrl: string, key: string, orderNum: string): Promise<GiftRow | null> {
+  const r = await ask(workerUrl, { type: 'gift-list', key, orderNum });
+  if (r.ok !== true) return null;
+  // старий воркер поля orderNum не знає й віддає весь список
+  if (Array.isArray(r.certs)) {
+    const certs = r.certs.map(toCert);
+    const owner = certs.find((c) => c.spends.some((s) => s.orderNum === orderNum));
+    const spend = owner?.spends.find((s) => s.orderNum === orderNum);
+    return {
+      cert: certs.find((c) => c.orderNum === orderNum) ?? null,
+      spend: spend && owner ? { ...spend, code: owner.code } : null
+    };
+  }
+  if (!('cert' in r) && !('spend' in r)) return null;
+  const cert = toCert(r.cert);
+  const spend = toSpend(r.spend);
+  return { cert: cert.orderNum ? cert : null, spend: spend.orderNum ? spend : null };
 }
 
 export type GiftOp =
@@ -375,6 +423,9 @@ export type GiftOp =
        *  якщо за ним уже платять. */
       previousInvoiceId: string;
     }
+  /** Списати відкладене: замовлення записане, а браузер покупця до
+   *  списання не дійшов. */
+  | { op: 'take'; orderNum: string }
   /** orderNum — номер КУПІВЛІ (G-…). */
   | { op: 'block' | 'unblock'; orderNum: string; note: string };
 
@@ -382,7 +433,18 @@ export async function giftSet(
   workerUrl: string,
   key: string,
   op: GiftOp
-): Promise<{ ok: boolean; error: string; reason: string; lost: boolean; cert?: GiftCert; spend?: GiftSpend }> {
+): Promise<{
+  ok: boolean;
+  error: string;
+  reason: string;
+  lost: boolean;
+  /** reason 'less': скільки вільно просто зараз. */
+  left: number;
+  /** reason 'less': номер замовлення, що тримає решту. */
+  holder: string;
+  cert?: GiftCert;
+  spend?: GiftSpend;
+}> {
   const r = await ask(workerUrl, { ...op, type: 'gift-set', key });
   const ok = r.ok === true;
   const cert = toCert(r.cert);
@@ -392,6 +454,8 @@ export async function giftSet(
     error: ok ? '' : str(r.error) || SILENT,
     reason: ok ? '' : str(r.reason),
     lost: r.lost === true,
+    left: giftMoney(r.left),
+    holder: str(r.holder),
     ...(cert.orderNum ? { cert } : {}),
     ...(spend.orderNum ? { spend } : {})
   };

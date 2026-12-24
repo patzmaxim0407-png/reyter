@@ -7664,6 +7664,10 @@ label.a-promo-product i {
 .gf-lost li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-weight: 500; }
 .gf-lost li span { flex: 1 1 240px; }
 .gf-alarm { margin: 0; }
+/* Під підказкою поля адреси підпис отримувача злипався б із нею. */
+.gf-taker { margin-top: 16px; }
+/* Рядок довгий: на телефоні переносимо, а не відсуваємо суми за край. */
+.ao-sumline.gf-later span:last-child { white-space: normal; text-align: right; }
 /* Тривогу читають цілою: обрізана крапками вона нікого не спинить. */
 .gf-mark { white-space: normal; }
 /* І не витісняє з рядка «куди»: зайве переносимо вниз. */

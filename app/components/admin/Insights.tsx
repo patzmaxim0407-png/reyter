@@ -35,7 +35,8 @@ import { availability, productSizes } from '@/lib/catalog';
 import { orderDate, type AdminOrder } from '@/lib/admin/orders';
 import { ORDERS_LIMIT } from '@/lib/admin/live';
 import type { Catalogue } from '@/lib/catalog';
-import { dueOf, giftPayOf } from '@/lib/gift';
+import { dueOf, giftPayOf, isGiftBuy } from '@/lib/gift';
+import type { CertSale } from '@/lib/admin/gifts';
 
 /* ============================================================
    Аналітика магазину
@@ -68,7 +69,17 @@ const INK = '#062B5C';
 const GREEN = '#15803D';
 const MUTED = '#6E6A5E';
 
-export default function Insights({ orders, c }: { orders: AdminOrder[]; c: Catalogue }) {
+export default function Insights({
+  orders,
+  c,
+  sales
+}: {
+  orders: AdminOrder[];
+  c: Catalogue;
+  /** Продані сертифікати — з реєстру. undefined — ще питаємо,
+   *  null — не відповів. */
+  sales?: CertSale[] | null;
+}) {
   /* Два екрани під однією вкладкою: показники — це «що вже
      сталося», калькулятор — «що робити далі». Розділяти їх на
      дві вкладки не варто: думають про них одночасно. */
@@ -99,9 +110,9 @@ export default function Insights({ orders, c }: { orders: AdminOrder[]; c: Catal
 
   const view = useMemo(() => {
     const { from, to } = rangeOf(span, now);
-    const kpi = kpiOf(orders, c, from, to);
+    const kpi = kpiOf(orders, c, from, to, sales ?? []);
     const back = previous(span, now);
-    const was = back ? kpiOf(orders, c, back.from, back.to) : null;
+    const was = back ? kpiOf(orders, c, back.from, back.to, sales ?? []) : null;
     const rows = rowsOf(orders, c, from, to);
     const titles = new Map((c.categories || []).map((x) => [x.id, x.title]));
 
@@ -140,7 +151,7 @@ export default function Insights({ orders, c }: { orders: AdminOrder[]; c: Catal
           : o.payInvoiceId ? 'Картка онлайн' : 'При отриманні'
       )
     };
-  }, [orders, c, span, now, oldest]);
+  }, [orders, c, span, now, oldest, sales]);
 
   const { kpi, was } = view;
 
@@ -217,6 +228,10 @@ export default function Insights({ orders, c }: { orders: AdminOrder[]; c: Catal
         {kpi.gifts ? (
           <Kpi title="Продано сертифікатів" value={kpi.giftSum} was={was?.giftSum} money
                note={kpi.gifts + ' шт, послуга ' + kpi.giftFee.toLocaleString('uk') + ' грн — не у виручці'} />
+        ) : null}
+        {sales === null && orders.some(isGiftBuy) ? (
+          <Kpi title="Продано сертифікатів" value={0} text="—"
+               note="реєстр не відповів — числа немає, а не нуль" />
         ) : null}
       </div>
 
@@ -323,6 +338,7 @@ export default function Insights({ orders, c }: { orders: AdminOrder[]; c: Catal
 function Kpi({
   title,
   value,
+  text,
   was,
   money,
   big,
@@ -332,6 +348,8 @@ function Kpi({
 }: {
   title: string;
   value: number;
+  /** Замість числа, коли його не знаємо. */
+  text?: string;
   was?: number;
   money?: boolean;
   big?: boolean;
@@ -347,7 +365,7 @@ function Kpi({
     <div className={'ins-kpi' + (big ? ' is-big' : '') + (tone ? ' is-' + tone : '')}>
       <span className="ins-kpi__title">{title}</span>
       <b className="ins-kpi__value">
-        {value.toLocaleString('uk')}
+        {text ?? value.toLocaleString('uk')}
         {money ? <i> грн</i> : null}
       </b>
       <span className="ins-kpi__foot">

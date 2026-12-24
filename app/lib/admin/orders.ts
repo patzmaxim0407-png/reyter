@@ -523,6 +523,8 @@ export interface AdminOrder {
   trackKey?: string;
   message?: string;
   createdBy?: string;
+  /** Хто з менеджерів правив замовлення востаннє. */
+  editedBy?: string;
   /** Товар за цим замовленням уже знято з залишків. */
   stockApplied?: boolean;
   /** Бали програми лояльності за це замовлення вже нараховані.
@@ -543,7 +545,7 @@ export interface AdminOrder {
 }
 
 export interface GiftLogEntry {
-  op: 'back' | 'apply' | 'block' | 'unblock';
+  op: 'back' | 'free' | 'apply' | 'take' | 'drop' | 'write' | 'block' | 'unblock';
   /** Скільки гривень; у блокування — нуль. */
   amount: number;
   at: string;
@@ -552,7 +554,11 @@ export interface GiftLogEntry {
 
 const GIFT_LOG_TITLE: Record<GiftLogEntry['op'], string> = {
   back: 'Повернуто на сертифікат',
+  free: 'Відкладене звільнено',
   apply: 'Списано із сертифіката',
+  take: 'Списано із сертифіката',
+  drop: 'Сертифікат прибрано із замовлення',
+  write: 'Списання дописано в замовлення',
   block: 'Сертифікат заблоковано',
   unblock: 'Сертифікат розблоковано'
 };
@@ -566,8 +572,16 @@ export function giftLogText(e: { op?: string; amount?: number }): string {
 export async function logGift(
   db: Firestore,
   num: string,
-  entry: Omit<GiftLogEntry, 'at'>
+  entry: Omit<GiftLogEntry, 'at'>,
+  /** Документ, коли його вже знаємо: номер буває спільний. */
+  id?: string
 ): Promise<void> {
+  if (id) {
+    await updateDoc(doc(db, ORDER_COL, id), {
+      giftLog: arrayUnion({ ...entry, at: new Date().toISOString() })
+    });
+    return;
+  }
   const found = await getDocs(query(collection(db, ORDER_COL), where('num', '==', num), fsLimit(1)));
   const row = found.docs[0];
   if (!row) return;
@@ -1800,9 +1814,10 @@ export function giftText(raw: AdminOrder, gifts?: GiftMap | null): string {
   const m = orderMoney(o, gifts);
   if (m.state === 'none') return '';
   if (m.state === 'ok' || m.state === 'held') return m.code;
+  if (m.state === 'pending') return m.code + ' — ще не списано';
   return (
     m.code + ' — ' +
-    (m.state === 'unknown' || m.state === 'old'
+    (m.state === 'unknown' || m.state === 'stale' || m.state === 'old'
       ? 'вписано ' + fmt(m.claimed) + ' грн, з реєстром не звірено'
       : m.state === 'back'
         ? 'повернуто на сертифікат'
@@ -2253,7 +2268,7 @@ export interface MessageSource {
   customer: Customer;
 }
 
-export function buildOrderMessage(order: MessageSource, c: Catalogue): string {
+export function buildOrderMessage(order: MessageSource, c: Catalogue, gifts?: GiftMap | null): string {
   /* Купівля має свій текст — той самий, що приходить власникові в
      Telegram: із номіналом та імʼям, а не з артикулами. */
   if (isGiftBuy(order) && giftBuyOf(order)) {
@@ -2294,8 +2309,10 @@ export function buildOrderMessage(order: MessageSource, c: Catalogue): string {
   lines.push('Разом: ' + fmt(order.total) + ' грн');
   const gift = giftPayOf(order);
   if (gift) {
-    lines.push('🎁 Сертифікат ' + gift.code + ': −' + fmt(gift.off) + ' грн');
-    lines.push('До сплати: ' + fmt(cashOf(order)) + ' грн');
+    const due = cashOf(order, gifts);
+    const off = order.total - due;
+    if (off > 0) lines.push('🎁 Сертифікат ' + gift.code + ': −' + fmt(off) + ' грн');
+    lines.push('До сплати: ' + fmt(due) + ' грн');
   }
   lines.push('');
   lines.push('👤 ' + order.customer.name);
@@ -2324,6 +2341,8 @@ export interface ManualForm {
   promo: string;
   /** Галочка «повідомити покупця». */
   notify?: boolean;
+  /** Хто забере друкований сертифікат, куплений у подарунок. */
+  receiver?: { name: string; phone: string };
 }
 
 export interface ManualDraft {
@@ -2454,10 +2473,21 @@ const FORM_FIELDS = [
 
 /** Замовлення після редагування. Адресу беремо лише з форми: інакше
  *  стара закордонна пережила б заміну на відділення в Україні. */
-export function editedOrder(prev: AdminOrder, d: ManualDraft, source: string): AdminOrder {
+export function editedOrder(
+  prev: AdminOrder,
+  d: ManualDraft,
+  source: string,
+  receiver?: { name: string; phone: string }
+): AdminOrder {
   const rest = Object.fromEntries(
     Object.entries(prev.customer || {}).filter(([k]) => !FORM_FIELDS.includes(k))
   );
+  if (receiver && rest.giftBuy) {
+    rest.giftBuy = {
+      ...(rest.giftBuy as object),
+      receiver: { name: receiver.name.trim(), phone: receiver.phone.trim() }
+    };
+  }
   /* Знижку змінили руками — старий поділ на промокод і рівень уже
      не складається в неї. Не міняли — не чіпаємо. */
   const recut = (Number(prev.discount) || 0) !== d.discount;
@@ -2518,6 +2548,8 @@ export interface ManualDeps {
   source: string;
   /** Замовлення, яке редагують; null — нове. */
   editing?: AdminOrder | null;
+  /** За нього списуватимуть із сертифіката. */
+  gift?: boolean;
   /** Сповістити покупця. Викликається лише коли стоїть галочка
    *  і в замовленні є пошта. */
   notify?: (order: OrderDoc) => void;
@@ -2557,7 +2589,7 @@ export async function createManualOrder(
     const key = await trackKey(prev.num || '', d.customer.phone);
 
     const updated: AdminOrder = {
-      ...editedOrder(prev, d, deps.source),
+      ...editedOrder(prev, d, deps.source, form.receiver),
       trackKey: key || prev.trackKey || ''
     };
     updated.message = buildOrderMessage(
@@ -2568,7 +2600,8 @@ export async function createManualOrder(
         promoCode: d.promoCode,
         shipping: d.shipping,
         total: d.total,
-        customer: d.customer
+        // збережене замовлення, а не форма: вона не знає про сертифікат
+        customer: updated.customer as Customer
       },
       c
     );
@@ -2628,7 +2661,8 @@ export async function createManualOrder(
   }
 
   const order: OrderDoc = {
-    num: orderNumber(deps.now, deps.rand),
+    // реєстр сертифікатів тримає ключ за номером: там збіг — чужі гроші
+    num: orderNumber(deps.now, deps.rand, deps.gift ? { digits: 5 } : {}),
     date: deps.now.toISOString(),
     items: d.items,
     discount: d.discount,

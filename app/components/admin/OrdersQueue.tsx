@@ -60,6 +60,10 @@ export default function OrdersQueue({
   moneyBusy,
   onGiftBack,
   onGiftApply,
+  onGiftTake,
+  onGiftFree,
+  onGiftDrop,
+  onGiftWrite,
   onStatus,
   onEdit,
   onField,
@@ -94,6 +98,10 @@ export default function OrdersQueue({
   moneyBusy?: boolean;
   onGiftBack?(o: AdminOrder, amount?: number): void;
   onGiftApply?(o: AdminOrder): void;
+  onGiftTake?(o: AdminOrder): void;
+  onGiftFree?(o: AdminOrder): void;
+  onGiftDrop?(o: AdminOrder): void;
+  onGiftWrite?(o: AdminOrder): void;
   onStatus(o: AdminOrder, next: string): void | Promise<void>;
   onEdit?(o: AdminOrder): void;
   onField?(o: AdminOrder, field: 'ttn' | 'note', value: string): void;
@@ -176,7 +184,7 @@ export default function OrdersQueue({
                 })()}
                 pay={(() => {
                   // поки перша відповідь у дорозі, тривогу не піднімаємо
-                  const mark = gifts === undefined ? null : giftBadge(orderMoney(order, gifts));
+                  const mark = gifts === undefined ? null : giftBadge(orderMoney(order, gifts, payMoney?.(order)));
                   if (mark) return mark;
                   const r = payOf?.(order);
                   return r ? { text: payLabel(r.state), tone: payTone(r.state) } : undefined;
@@ -228,6 +236,10 @@ export default function OrdersQueue({
                     moneyBusy={moneyBusy}
                     onGiftBack={onGiftBack ? (n) => onGiftBack(order, n) : undefined}
                     onGiftApply={onGiftApply ? () => onGiftApply(order) : undefined}
+                    onGiftTake={onGiftTake ? () => onGiftTake(order) : undefined}
+                    onGiftFree={onGiftFree ? () => onGiftFree(order) : undefined}
+                    onGiftDrop={onGiftDrop ? () => onGiftDrop(order) : undefined}
+                    onGiftWrite={onGiftWrite ? () => onGiftWrite(order) : undefined}
                     onStatus={(next) => onStatus(order, next)}
                     onEdit={onEdit ? () => onEdit(order) : undefined}
                     onField={onField ? (f, v) => onField(order, f, v) : undefined}

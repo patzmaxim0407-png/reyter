@@ -268,13 +268,19 @@ console.log('\nСЕРТИФІКАТ');
     });
 
   const was = kpiOf(orders, c, from, to);
-  const only = kpiOf([...orders, buying()], c, from, to);
+  // продане — за реєстром і днем оплати, а не за статусом замовлення
+  const sale = [{ at: '2026-08-15T10:05:00Z', nominal: 1000, fee: 100 }];
+  const only = kpiOf([...orders, buying()], c, from, to, sale);
   ok('купівля сертифіката не додає ні виручки, ні маржі, ні замовлень',
      only.revenue === was.revenue && only.margin === was.margin && only.orders === was.orders && only.qty === was.qty,
      only.revenue + ' / ' + was.revenue);
   ok('а стоїть окремо: 1 шт, номінал 1000, друк 100',
      only.gifts === 1 && only.giftSum === 1000 && only.giftFee === 100,
      [only.gifts, only.giftSum, only.giftFee].join(' / '));
+  ok('«виконана», але неоплачена купівля у «продано» не входить',
+     kpiOf([...orders, buying()], c, from, to, []).gifts === 0);
+  ok('оплачене поза періодом — теж',
+     kpiOf([...orders, buying()], c, from, to, [{ ...sale[0], at: '2020-01-01T00:00:00Z' }]).gifts === 0);
 
   for (const off of [1000, 700]) {
     const both = kpiOf([...orders, buying(), goods(off)], c, from, to);

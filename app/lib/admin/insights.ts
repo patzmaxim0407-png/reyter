@@ -39,7 +39,8 @@
    без жодної на те причини.
    ============================================================ */
 
-import { GIFT_CARD_ID, GIFT_FEE_ID, isGiftBuy } from '../gift';
+import { isGiftBuy } from '../gift';
+import type { CertSale } from './gifts';
 import type { AdminOrder } from './orders';
 import type { Catalogue } from '../catalog';
 import type { Product } from '../types';
@@ -236,7 +237,15 @@ export function dateOf(o: AdminOrder): Date {
    ПІДСУМКИ
    ============================================================ */
 
-export function kpiOf(orders: AdminOrder[], c: Catalogue, from: Date, to: Date): Kpi {
+export function kpiOf(
+  orders: AdminOrder[],
+  c: Catalogue,
+  from: Date,
+  to: Date,
+  /** Продані сертифікати — з реєстру. Замовлення для них не джерело:
+   *  «Виконано» ставить людина, а оплату знає лише банк. */
+  sales: CertSale[] = []
+): Kpi {
   const byId = catalogueIndex(c);
   const sold = soldOrders(orders, from, to);
 
@@ -263,16 +272,11 @@ export function kpiOf(orders: AdminOrder[], c: Catalogue, from: Date, to: Date):
   }
 
   const goods = orders.filter((o) => !isGiftBuy(o));
-  const cards = orders.filter((o) => o.status === SOLD && isGiftBuy(o) && within(o, from, to));
-  const priceOf = (id: string) =>
-    cards.reduce(
-      (s, o) =>
-        s +
-        (o.items || [])
-          .filter((i) => i.id === id)
-          .reduce((n, i) => n + (Number(i.price) || 0) * (Number(i.qty) || 0), 0),
-      0
-    );
+  // день оплати, а не оформлення: тоді гроші й прийшли
+  const cards = sales.filter((x) => {
+    const t = Date.parse(x.at);
+    return t >= from.getTime() && t <= to.getTime();
+  });
 
   const dead = goods.filter((o) => o.status === 'cancelled' && within(o, from, to));
   /* Замовлення в дорозі. Без цього числа екран не пояснював
@@ -295,8 +299,8 @@ export function kpiOf(orders: AdminOrder[], c: Catalogue, from: Date, to: Date):
     pending: busy.length,
     pendingSum: busy.reduce((s, o) => s + Math.max(0, Math.round(Number(o.total) || 0)), 0),
     gifts: cards.length,
-    giftSum: Math.round(priceOf(GIFT_CARD_ID)),
-    giftFee: Math.round(priceOf(GIFT_FEE_ID)),
+    giftSum: cards.reduce((s, x) => s + x.nominal, 0),
+    giftFee: cards.reduce((s, x) => s + x.fee, 0),
     covered: revenue > 0 ? withCost / revenue : 0,
     buyers: buyers.size,
     repeat: [...buyers.values()].filter((n) => n > 1).length

@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import Combobox from '../Combobox';
 import { useToast } from '../Toasts';
 import { npCities, npWarehouses } from '@/lib/address';
-import { createWaybill, type Cabinet } from '@/lib/admin/np';
+import { createWaybill, placeByRef, placeMatches, type Cabinet } from '@/lib/admin/np';
 import { freeShipOf, paidForGoods, type AdminOrder } from '@/lib/admin/orders';
 import { receiverOf } from '@/lib/admin/gifts';
 import { GIFT_DECLARED, isGiftBuy } from '@/lib/gift';
@@ -174,6 +174,20 @@ export default function TtnCreate({
     }
     setSending(true);
     setRefusal('');
+    /* У купівлі реєстр звіряє адресу словами, а перевізник іде за
+       посиланням із замовлення — і воно могло б вести в інше місто. */
+    if (isGift) {
+      const place = await placeByRef(cabinet, String(c.cityRef || ''), String(c.branchRef || ''), num);
+      if (place && !placeMatches(place, c.city || '', num)) {
+        setSending(false);
+        setRefusal(
+          'Адреса словами й посилання на відділення ведуть у різні місця: перевізник повіз би сертифікат у ' +
+            place.cityName + ', №' + place.number + '. Уточніть адресу в покупця й оберіть її заново через ' +
+            '«Редагувати замовлення».'
+        );
+        return;
+      }
+    }
     const res = await createWaybill(cabinet, {
       citySender: since.cityRef,
       senderWarehouse: since.warehouseRef,

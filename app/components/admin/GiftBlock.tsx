@@ -111,7 +111,10 @@ export default function GiftBlock({
         <p className="gf-block__wait">
           {offline
             ? 'Дані сертифіката недоступні: реєстр не відповів. Код зʼявиться, щойно звʼязок відновиться.'
-            : buy.state === 'waiting'
+            : buy.gap && buy.state === 'active'
+              ? 'Код сховано: адреса в замовленні не та, що в реєстрі. Зʼясуйте з покупцем, куди надсилати, ' +
+                'і збережіть правильну через «Редагувати замовлення» — код зʼявиться.'
+              : buy.state === 'waiting'
               ? 'Код зʼявиться після оплати'
               : buy.state === 'blocked'
                 ? 'Сертифікат заблоковано' + (buy.note ? ': ' + buy.note : '') + ' — код не діє'
@@ -159,6 +162,15 @@ export default function GiftBlock({
           </>
         ) : null}
       </dl>
+
+      {/* Адресу правив менеджер — це не підробка, а виправлення:
+          показуємо обидві, без тривоги. */}
+      {buy.gap ? (
+        <p className={'ao-note' + (buy.gap.edited ? '' : ' ao-note--gap')}>
+          {buy.gap.edited ? 'Адресу виправлено в адмінці. ' : 'Адреси розійшлись. '}
+          У замовленні: {buy.gap.here || '—'}. У реєстрі: {buy.gap.there}.
+        </p>
+      ) : null}
 
       {!buy.verified ? (
         <p className="ao-note ao-note--gap">
