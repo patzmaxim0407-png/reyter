@@ -1,0 +1,119 @@
+import { NP_PRICE } from '../carriers.mjs';
+import { askCard, buyCard, BUYER, flat, goToBank, grn, payCreate } from './steps.mjs';
+import { press, ready, sleep, spoil, tally } from '../gift-steps.mjs';
+
+export default {
+  title: 'кабінет: числа після повторної оплати, доставка у відділенні, списання з кабінету',
+  size: 'phone',
+  async run(s, t) {
+    const { page, db } = s;
+    const price = s.product.price;
+    const mail = 'member@example.com';
+    await page.login({ email: mail });
+    const card = (num) => page.eval(`[...document.querySelectorAll('.order-card')].find((e) => e.innerText.includes(${JSON.stringify(num)}))?.innerText.replace(/\\s+/g, ' ') || ''`);
+    const cabinet = async (num) => {
+      for (let i = 0; i < 4; i++) {
+        await page.open('/account?tab=orders');
+        if (await page.waitText(num, 7000).then(() => true, () => false)) return;
+      }
+      throw new Error('у кабінеті немає ' + num);
+    };
+    const orderOf = async (code) => (await db.list('orders')).find((o) => o.customer?.gift?.code === code);
+
+    /* --- доставка у відділенні: «до сплати 0», але платити ще є за що --- */
+    let code = await buyCard(s, price);
+    await ready(s, { code });
+    await press(page);
+    await page.waitUrl('/thanks', 20_000);
+    await page.waitText('Сплачено сертифікатом');
+    const later = `Доставку (≈${NP_PRICE} грн) оплатите у відділенні при отриманні`;
+    t.ok('подяка: про доставку сказано', await page.has(later), await page.text('main'));
+    await page.shotBoth('подяка, доставка у відділенні');
+    const first = await orderOf(code);
+    await tally(s, t, 'з акаунта', code, [1, price, 1]);
+    await cabinet(first.num);
+    t.ok('кабінет: про доставку сказано', (await card(first.num)).includes(later), await card(first.num));
+
+    /* --- гроші сертифіката пішли на інше, доплатили карткою --- */
+    code = await buyCard(s, 1000);
+    await ready(s, { code, shipNow: true });
+    const inv = await goToBank(s);
+    const num = inv.reference;
+    const other = await payCreate(s, { gift: code });
+    const took = await s.worker.ask({ type: 'gift-take', orderNum: other.num, code });
+    t.eq('інше замовлення забрало гроші', took.gift?.off, price);
+    const off = 1000 - price;
+    const due = price + NP_PRICE - off;
+    await cabinet(num);
+    await page.click('Оплатити замовлення');
+    await page.waitText(`до сплати ${due} грн`);
+    await goToBank(s, `Оплатити ${due} грн`);
+    await page.click('Оплатити');
+    await page.waitUrl('/thanks');
+    await page.waitText('Оплату отримано');
+    const thanks = flat(await page.text('.paybox'));
+    t.ok('подяка: справжні числа', thanks.includes(grn(due)) && thanks.includes(grn(off)), thanks);
+    await cabinet(num);
+    await page.waitText('Оплату отримано');
+    await sleep(600);
+    const text = flat(await card(num));
+    t.ok('картка: ті самі числа, що на подяці', text.includes('−' + grn(off)) && text.includes('До сплати: ' + grn(due)), text);
+    t.eq('шапка: сплачене карткою', await page.eval(`[...document.querySelectorAll('.account__stat dd')][1]?.innerText.replace(/\\D/g, '') || ''`), String(due));
+    await page.shotBoth('кабінет після доплати');
+
+    /* --- списання не пройшло, а сертифікат заблокували: платимо карткою --- */
+    code = await buyCard(s, price);
+    const bought = (await s.worker.admin({ type: 'gift-list' })).certs.find((c) => c.code === code).orderNum;
+    await ready(s, { code });
+    await spoil(page, 'gift-take', 'stuck', 9);
+    await press(page);
+    for (let i = 0; i < 200 && !(await orderOf(code)); i++) await sleep(50);
+    t.ok('адмінка заблокувала', (await s.worker.admin({ type: 'gift-set', op: 'block', orderNum: bought, note: 'перевірка' })).ok);
+    const last = await orderOf(code);
+    await page.open('/thanks?num=' + last.num);
+    await page.waitText('сертифікат не списався');
+    t.ok('відмова: сказано чому', await page.has('Цей сертифікат не діє'), await page.text('main'));
+    await page.shotBoth('сертифікат не списався');
+    const pay = await goToBank(s, 'Оплатити без сертифіката');
+    t.eq('відмова: карткою повна сума', pay.amount, price * 100);
+    await page.click('Оплатити');
+    await page.waitText('Оплату отримано');
+    await cabinet(last.num);
+    await page.waitText('Оплату отримано');
+    await sleep(600);
+    const whole = flat(await card(last.num));
+    t.ok('усе карткою: рядка сертифіката в кабінеті немає', !whole.includes('−' + grn(price)) && whole.includes(grn(price)), whole);
+    await page.shotBoth('кабінет, усе карткою');
+
+    /* --- куплений електронний сертифікат: сплачено, але ще не готовий --- */
+    const gift = await askCard(s, 700);
+    await s.bank.pay(gift.invoiceId);
+    await db.set('orders/' + gift.num, {
+      num: gift.num, date: new Date().toISOString(), status: 'new', uid: 'uid-member', email: mail, subtotal: 750, discount: 0, shipping: 0, total: 750,
+      items: [{ id: 'GIFT-CARD', name: 'Подарунковий сертифікат', qty: 1, price: 700 }, { id: 'GIFT-FEE', name: 'Оформлення електронного сертифіката', qty: 1, price: 50 }],
+      customer: { ...BUYER, email: mail, giftBuy: { nominal: 700, fee: 50, kind: 'online', toName: 'Олена', who: 'self', via: 'email', at: mail } }
+    });
+    await cabinet(gift.num);
+    await page.waitText('Сертифікат оформимо після оплати');
+    t.ok('сплачена купівля: не «щойно надійде оплата»', !(await page.has('щойно надійде оплата')));
+
+    /* --- відстеження електронного: три кроки, а не шлях посилки --- */
+    const phone = BUYER.phone;
+    const key = await page.eval(`(async () => {
+      const raw = ${JSON.stringify(gift.num)} + '|' + ${JSON.stringify(phone.replace(/\D/g, '').slice(-9))};
+      const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+      return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('').slice(0, 40);
+    })()`);
+    await db.set('tracking/' + key, {
+      num: gift.num, date: new Date().toISOString(), status: 'done', total: 750, ttn: '', carrier: '', city: '', log: [],
+      items: [{ name: 'Подарунковий сертифікат', size: '', qty: 1 }]
+    });
+    await page.eval('localStorage.clear()');
+    await page.open('/track?num=' + gift.num);
+    await page.fill('#trkPhone', phone);
+    await page.clickOn('form.form-grid button');
+    await page.waitText('Сертифікат надіслано');
+    t.eq('відстеження: три кроки', await page.eval("document.querySelectorAll('.tracker__step').length"), 3);
+    await page.shotBoth('відстеження електронного');
+  }
+};

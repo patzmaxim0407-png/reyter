@@ -7,6 +7,8 @@
    копію, переписану руками.
    ============================================================ */
 
+import { giftPayOf, isGiftBuy } from './gift';
+
 export interface NewOrder {
   num: string;
   date: string;
@@ -142,4 +144,64 @@ export async function writeOrderDoc(
     if (code(e) !== 'permission-denied') throw e;
     return send(withoutSplit(doc));
   }
+}
+
+/* ---------- Замовлення, яке не можна записати двічі ----------
+   Із сертифікатом (і купівля самого сертифіката) id документа не
+   випадковий: повтор після обриву потрапляє в той самий документ.
+   Переписати наявний правила бази покупцеві не дають, тож друга
+   відмова там, де перша спроба могла дійти, означає «вже записано». */
+
+/** '' — звичайне замовлення, id дає база. */
+export function orderDocId(order: { num?: string; items?: unknown; customer?: unknown }, trackKey?: string): string {
+  if (!order.num || !trackKey || !(giftPayOf(order) || isGiftBuy(order))) return '';
+  return order.num + '-' + trackKey.slice(0, 12);
+}
+
+type Marks = Pick<Storage, 'getItem' | 'setItem'>;
+const SENT_KEY = 'reyter:order-sent';
+
+/** id документа → спроби, про які не відомо, що база їх відхилила. */
+function sentRead(store: Marks | null): [string, string[]][] {
+  try {
+    const raw: unknown = JSON.parse(store?.getItem(SENT_KEY) || '[]');
+    return Array.isArray(raw) ? raw.filter((x) => Array.isArray(x) && typeof x[0] === 'string' && Array.isArray(x[1])) : [];
+  } catch {
+    return [];
+  }
+}
+
+function sentEdit(store: Marks | null, id: string, edit: (tries: string[]) => string[]) {
+  const all = sentRead(store);
+  const tries = edit(all.find((x) => x[0] === id)?.[1] ?? []);
+  const rest = all.filter((x) => x[0] !== id);
+  try {
+    store?.setItem(SENT_KEY, JSON.stringify([...(tries.length ? [[id, tries]] : []), ...rest].slice(0, 20)));
+  } catch {
+    /* сховище закрите: повтор після перезавантаження не впізнаємо */
+  }
+}
+
+/** Записати документ під відомим id. Кидає, лише коли база справді
+ *  відмовила цьому замовленню. */
+export async function writeKeyedDoc(
+  set: (doc: Record<string, unknown>) => Promise<unknown>,
+  doc: Record<string, unknown>,
+  id: string,
+  store: Marks | null
+): Promise<string> {
+  const mine = Math.random().toString(36).slice(2, 10);
+  sentEdit(store, id, (tries) => [...tries, mine].slice(-8));
+  try {
+    await writeOrderDoc(async (x) => (await set(x), id), doc);
+  } catch (e) {
+    if ((e as { code?: string } | null)?.code !== 'permission-denied') throw e;
+    /* Дивимось аж тепер: ранню спробу база могла відхилити щойно.
+       Пізніша про нас нічого не каже. */
+    const tries = sentRead(store).find((x) => x[0] === id)?.[1] ?? [];
+    const before = tries.indexOf(mine) > 0;
+    sentEdit(store, id, (all) => all.filter((x) => x !== mine));
+    if (!before) throw e;
+  }
+  return id;
 }

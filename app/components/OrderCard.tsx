@@ -31,6 +31,8 @@ export interface OrderView {
     gift: GiftPay | null;
     due: number;
   };
+  /** Доставка, яку платять у відділенні: у суму вона не входить. */
+  later?: string;
   /** Електронний сертифікат. */
   online?: boolean;
 }
@@ -177,6 +179,8 @@ export default function OrderCard({
           </div>
         </>
       ) : null}
+
+      {o.later ? <div className="order-card__items">{o.later}</div> : null}
 
       {onRepeat || onCopy || pay ? (
         <div className="order-card__actions">

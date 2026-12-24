@@ -14,10 +14,11 @@ export const SIZES = {
   wide: { width: 1440, height: 900, mobile: false, deviceScaleFactor: 1 }
 };
 
-/* Другий замок: навіть якби сторож пропустив запит, ці імена в
-   браузері стенда нікуди не ведуть. */
-const PROD = ['firestore.googleapis.com', 'identitytoolkit.googleapis.com', 'securetoken.googleapis.com', '*.workers.dev',
-  'api.monobank.ua', 'pay.monobank.ua', 'pay.mbnk.biz', 'api.telegram.org', 'api.resend.com', 'api.novaposhta.ua', 'api.novapost.com'];
+/* Другий замок: імена в цьому браузері ведуть лише на цей компʼютер.
+   Перехоплення нижче живе, доки живий скрипт, а черга Firestore
+   переживає його й дописує своє потім — саме так 24.12.2026 тестові
+   замовлення потрапили в бойову базу. */
+const HOME_ONLY = 'MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE 127.0.0.1';
 const isProd = (host) => /(^|\.)(googleapis\.com|workers\.dev|monobank\.ua|mbnk\.biz|telegram\.org|resend\.com)$/.test(host);
 /** Лічильники глушимо мовчки: вони є на кожній сторінці. */
 const isCounter = (host) => /(googletagmanager|google-analytics|analytics\.google|doubleclick|facebook|clarity)\./.test(host);
@@ -32,7 +33,7 @@ export async function openBrowser({ chrome, dir }) {
     '--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check',
     '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
     '--disable-background-networking', '--disable-component-update', '--disable-sync', '--hide-scrollbars', '--lang=uk-UA',
-    '--host-resolver-rules=' + PROD.map((h) => `MAP ${h} ~NOTFOUND`).join(','), 'about:blank'
+    '--host-resolver-rules=' + HOME_ONLY, 'about:blank'
   ], { dir });
 
   const [port, path] = await until('Chrome', () => {
@@ -75,12 +76,15 @@ export async function openBrowser({ chrome, dir }) {
   };
 }
 
-async function newPage({ send: raw, listeners, site, bank, size, shots, violation, reroute = {}, onLoad = '' }) {
-  const { browserContextId } = await raw('Target.createBrowserContext');
+async function newPage(opts) {
+  const { send: raw, listeners, site, bank, size, shots, violation, reroute = {}, onLoad = '', context = '', who = { now: null } } = opts;
+  const browserContextId = context || (await raw('Target.createBrowserContext')).browserContextId;
   const { targetId } = await raw('Target.createTarget', { url: 'about:blank', browserContextId });
   const { sessionId } = await raw('Target.attachToTarget', { targetId, flatten: true });
   const send = (method, params) => raw(method, params, sessionId);
   let closed = false;
+  let tabs = 1;
+  const kids = [];
 
   const page = { errors: [], blocked: [], shots: [] };
 
@@ -107,6 +111,13 @@ async function newPage({ send: raw, listeners, site, bank, size, shots, violatio
       const answer = novaPoshta(JSON.parse(body || '{}'));
       if (!answer) violation('немає готової відповіді Нової Пошти: ' + body);
       return give(200, { ...CORS, 'content-type': 'application/json' }, JSON.stringify(answer ?? { success: false, errors: ['stand'] }));
+    }
+    if (who.now && ['identitytoolkit.googleapis.com', 'securetoken.googleapis.com'].includes(u.host)) {
+      if (request.method === 'OPTIONS') return give(204, CORS);
+      const { uid, email, name, token } = who.now;
+      return give(200, { ...CORS, 'content-type': 'application/json' }, JSON.stringify(u.host.startsWith('secure')
+        ? { access_token: token, id_token: token, refresh_token: 'stand', expires_in: '3600', token_type: 'Bearer', user_id: uid, project_id: '1' }
+        : { users: [{ localId: uid, email, displayName: name, emailVerified: true, validSince: '1700000000', providerUserInfo: [{ providerId: 'google.com', federatedId: '1', rawId: '1', email, displayName: name }] }] }));
     }
     if (resourceType === 'Document' && request.method === 'GET') {
       // «Оплатити ще раз» складає адресу рахунку саме, минаючи pageUrl
@@ -210,6 +221,8 @@ async function newPage({ send: raw, listeners, site, bank, size, shots, violatio
       await send('Emulation.setDeviceMetricsOverride', SIZES[name]);
       page.sizeName = name;
     },
+    /** Ширина в пікселях — коли двох розмірів замало. */
+    width: (px) => send('Emulation.setDeviceMetricsOverride', { ...SIZES[px < 700 ? 'phone' : 'wide'], width: px }),
     /** Відкрити шлях сайту (або повну адресу) й дочекатись, поки оживе. */
     open: async (to) => {
       const url = to.startsWith('http') ? to : site + to;
@@ -293,7 +306,58 @@ async function newPage({ send: raw, listeners, site, bank, size, shots, violatio
     },
     /** Що назбирав значок розробника Next («1 Issue»); порожньо — нічого. */
     issues: () => evaluate("document.querySelector('nextjs-portal')?.shadowRoot?.querySelector('[data-issues-open]')?.textContent ?? ''").catch(() => ''),
+    /** Ще одна вкладка тієї самої людини: сховище браузера спільне. */
+    tab: async () => {
+      const next = await newPage({ ...opts, context: browserContextId, who, shots: shots + '-' + ++tabs });
+      kids.push(next);
+      return next;
+    },
+    /** Закрити вкладку посеред роботи — запити, що вже пішли, підуть. */
+    kill: async () => {
+      closed = true;
+      await send('Page.close').catch(() => {});
+      listeners.delete(sessionId);
+    },
+    /** Звʼязок із базою чи воркером зник (і вернувся): mute(s.db.host). */
+    mute: (host, on = true) => send('Network.setBlockedURLs', {
+      urls: on ? [host, ...Object.keys(reroute).filter((x) => reroute[x] === host)].map((x) => `*${x}*`) : []
+    }),
+    /** Увійти в кабінет: сесія лягає туди, де її шукає Firebase Auth. */
+    login: async ({ email = 'member@example.com', uid = 'uid-member', name = 'Петро Учасник' } = {}) => {
+      const now = Date.now();
+      const part = (x) => Buffer.from(JSON.stringify(x)).toString('base64url');
+      const token = part({ alg: 'none', typ: 'JWT' }) + '.' + part({
+        iss: 'https://securetoken.google.com/reyter-18d2c', aud: 'reyter-18d2c', sub: uid, user_id: uid, email, email_verified: true, name,
+        iat: Math.floor(now / 1000), exp: Math.floor(now / 1000) + 3600, auth_time: Math.floor(now / 1000), firebase: { identities: { email: [email] }, sign_in_provider: 'google.com' }
+      }) + '.';
+      who.now = { uid, email, name, token };
+      const key = /apiKey:\s*'([^']+)'/.exec(readFileSync(new URL('../../lib/firebase.ts', import.meta.url), 'utf8'))[1];
+      const user = {
+        uid, email, emailVerified: true, displayName: name, isAnonymous: false, apiKey: key, appName: '[DEFAULT]', createdAt: String(now), lastLoginAt: String(now),
+        providerData: [{ providerId: 'google.com', uid: '1', displayName: name, email, phoneNumber: null, photoURL: null }],
+        stsTokenManager: { refreshToken: 'stand', accessToken: token, expirationTime: now + 3_500_000 }
+      };
+      await send('Page.navigate', { url: site + '/robots.txt' });
+      await wait('порожня сторінка', () => evaluate("location.pathname === '/robots.txt' && document.readyState === 'complete'"));
+      await evaluate(`(async () => {
+        const db = await new Promise((ok, no) => {
+          const r = indexedDB.open('firebaseLocalStorageDb', 1);
+          r.onupgradeneeded = () => r.result.createObjectStore('firebaseLocalStorage', { keyPath: 'fbase_key' });
+          r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+        });
+        await new Promise((ok, no) => {
+          const tx = db.transaction('firebaseLocalStorage', 'readwrite');
+          tx.objectStore('firebaseLocalStorage').put({ fbase_key: ${JSON.stringify(`firebase:authUser:${key}:[DEFAULT]`)}, value: ${JSON.stringify(user)} });
+          tx.oncomplete = ok; tx.onerror = () => no(tx.error);
+        });
+        db.close();
+      })()`);
+    },
     close: async () => {
+      for (const kid of kids) {
+        page.errors.push(...kid.errors);
+        page.blocked.push(...kid.blocked);
+      }
       closed = true;
       listeners.delete(sessionId);
       await raw('Target.disposeBrowserContext', { browserContextId }).catch(() => {});

@@ -142,7 +142,7 @@ export interface GiftChecked {
 }
 
 export async function giftCheck(workerUrl: string, code: string): Promise<GiftChecked> {
-  const r = await ask(workerUrl, { type: 'gift-check', code });
+  const r = await ask(workerUrl, { type: 'gift-check', code }, 15_000);
   const clean = giftNormalize(r.code) || giftNormalize(code);
   /* Без поля valid відповідь не про сертифікат (старий воркер):
      сказати «код не діє» було б неправдою. */
@@ -157,6 +157,34 @@ export async function giftCheck(workerUrl: string, code: string): Promise<GiftCh
     reason: ok && !valid ? oneOf<GiftCheckReason>(r.reason, CHECK_REASONS, '') : '',
     error: valid ? '' : str(r.error) || SILENT
   };
+}
+
+/* ---------- Списати за записаним замовленням ---------- */
+
+export type GiftTakeReason = '' | 'due' | 'empty' | 'blocked' | 'missing' | 'back' | 'off';
+
+export interface GiftTaken {
+  ok: boolean;
+  off: number;
+  left: number;
+  /** 'off' — сервіс не відповів: про гроші нічого не відомо. */
+  reason: GiftTakeReason;
+  error: string;
+}
+
+/** Списати відкладене. Кличемо ЛИШЕ коли замовлення вже в магазину.
+ *  Повторювати безпечно: списане вдруге не списується. */
+export async function giftTake(workerUrl: string, input: { orderNum: string; code: string }): Promise<GiftTaken> {
+  for (let attempt = 1; ; attempt++) {
+    const r = await ask(workerUrl, { type: 'gift-take', ...input }, 10_000);
+    const g = obj(r.gift);
+    if (r.ok === true && r.gift) return { ok: true, off: giftMoney(g.off), left: giftMoney(g.left), reason: '', error: '' };
+    const reason = oneOf<GiftTakeReason>(r.reason, ['due', 'empty', 'blocked', 'missing', 'back'], 'off');
+    if (reason !== 'off' || attempt === 3) {
+      return { ok: false, off: 0, left: giftMoney(r.left), reason, error: str(r.error) || SILENT };
+    }
+    await new Promise((go) => setTimeout(go, 400 * attempt));
+  }
 }
 
 /* ---------- Адмінка ---------- */

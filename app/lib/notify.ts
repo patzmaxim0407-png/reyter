@@ -16,8 +16,9 @@
 
 import { addressLine } from './address';
 import { uah } from './catalog';
-import { dueOf, giftBuyOf, giftPayOf, giftSendLine, isGiftBuy } from './gift';
+import { dueOf, giftBuyOf, giftMoney, giftPayOf, giftSendLine, isGiftBuy } from './gift';
 import { confirmLine, giftShipNote, type Order } from './order';
+import { t as ui } from './i18n';
 import type { Lang } from './types';
 
 export interface NotifySettings {
@@ -41,7 +42,7 @@ export interface NotifyResult {
 
 /* Поля сертифіката. Для звичайного замовлення — нічого: тіло
    запиту лишається таким, яким його знає й старий воркер. */
-function giftBody(order: Order, lang: Lang, t: (k: string) => string, left?: number) {
+function giftBody(order: Order, lang: Lang, left?: number) {
   const bought = isGiftBuy(order) ? giftBuyOf(order) : null;
   if (bought) {
     return {
@@ -50,7 +51,9 @@ function giftBody(order: Order, lang: Lang, t: (k: string) => string, left?: num
         kind: bought.kind,
         toName: bought.toName,
         who: bought.who,
-        to: giftSendLine(bought, addressLine(order.customer), t),
+        // to читає магазин, toBuyer — покупець у листі
+        to: giftSendLine(bought, addressLine(order.customer), (k) => ui(k, 'uk')),
+        toBuyer: giftSendLine(bought, addressLine(order.customer), (k) => ui(k, lang)),
         shipNote: giftShipNote(order, bought)
       }
     };
@@ -65,6 +68,13 @@ function giftBody(order: Order, lang: Lang, t: (k: string) => string, left?: num
       left: left === undefined ? '' : uah(left, lang)
     }
   };
+}
+
+/** Доставка, яку платять при отриманні: «≈94 грн». */
+function shipLater(order: Order, lang: Lang) {
+  const sum = giftMoney(order.customer.shipLater);
+  if (!sum || order.shipping || !(giftPayOf(order) || isGiftBuy(order))) return {};
+  return { shipLater: '≈' + uah(sum, lang) };
 }
 
 export function workerBody(order: Order, lang: Lang, t: (k: string) => string, giftLeft?: number) {
@@ -108,7 +118,8 @@ export function workerBody(order: Order, lang: Lang, t: (k: string) => string, g
     confirm: confirmLine(c, t),
     source: 'Сайт',
     lang: lang,
-    ...giftBody(order, lang, t, giftLeft)
+    ...giftBody(order, lang, giftLeft),
+    ...shipLater(order, lang)
   };
 }
 
