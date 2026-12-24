@@ -821,5 +821,27 @@ part('10. Дрібніше');
   });
 }
 
+/* ---------- 11. Доставка у відділенні ---------- */
+{
+  const later = (shipLater: unknown, more: object = {}) => {
+    const o = withGift(700);
+    return (giftLib.laterShip as (o: unknown) => string)({ ...o, shipping: 0, ...more, customer: { ...(o.customer as object), shipLater } }).replace(/\u00a0/g, ' ');
+  };
+  await check('доставку у відділенні названо, і сказано, що в суму вона не входить', () => {
+    const is = [later(94), later(true)];
+    return is.join('|') === '≈94 грн, у суму не входить — платить отримувач|за тарифом перевізника, у суму не входить — платить отримувач' || is;
+  });
+  await check('сплачену чи не згадану — ні', () => {
+    const is = [later(94, { shipping: 94 }), later(undefined), later('<b>'), later(-5)];
+    return is.join('') === '' || is;
+  });
+  await check('правка замовлення її не губить', () => {
+    const o = withGift(700);
+    const next = orderLib.editedOrder({ ...o, customer: { ...(o.customer as object), shipLater: 94 } } as never, { items: [], subtotal: 1000, discount: 0, shipping: 0, total: 1000, customer: { name: 'Олег', phone: '+380501112233', city: 'Київ' } } as never, 'Сайт');
+    return (next.customer as never as { shipLater?: unknown }).shipLater === 94 || next.customer;
+  });
+  ok('картка її показує', adminSrc('OrderCard').includes('laterShip(o)'));
+}
+
 console.log(failed ? '\nРозбіжностей: ' + failed : '\nусе зійшлося');
 process.exit(failed ? 1 : 0);

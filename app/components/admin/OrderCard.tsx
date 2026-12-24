@@ -24,6 +24,7 @@ import {
   giftAlarms,
   giftBadge,
   giftNote,
+  laterShip,
   noParcel,
   strayText,
   orderMoney,
@@ -200,6 +201,7 @@ export default function OrderCard({
      нічого, а в електронного немає й посилки. */
   const isGift = isGiftBuy(o);
   const online = noParcel(o);
+  const later = laterShip(o);
   const buy = buyView(o, gifts);
   const alarms = giftAlarms(o, gifts, twins);
   /* Гроші — за реєстром. Вписане в замовлення потрібне лише щоб
@@ -491,10 +493,10 @@ export default function OrderCard({
                 говорить із людиною по телефону саме зараз, і це
                 єдина мить, коли ця цифра ще може щось змінити. */}
             {!ship && (!free.reached || isGift) && !o.pickup && !isIntl && !online ? (
-              <div className="ao-sumline is-onhim">
+              <div className={'ao-sumline is-onhim' + (later ? ' gf-later' : '')}>
                 <span>Доставка</span>
                 <span>
-                  за тарифом перевізника — платить отримувач
+                  {later || 'за тарифом перевізника — платить отримувач'}
                   {free.need > 0 && !isGift ? <em> · до безкоштовної бракує {fmt(free.need)} грн</em> : null}
                 </span>
               </div>

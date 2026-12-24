@@ -7666,6 +7666,8 @@ label.a-promo-product i {
 .gf-alarm { margin: 0; }
 /* Під підказкою поля адреси підпис отримувача злипався б із нею. */
 .gf-taker { margin-top: 16px; }
+/* Рядок довгий: на телефоні переносимо, а не відсуваємо суми за край. */
+.ao-sumline.gf-later span:last-child { white-space: normal; text-align: right; }
 /* Тривогу читають цілою: обрізана крапками вона нікого не спинить. */
 .gf-mark { white-space: normal; }
 /* І не витісняє з рядка «куди»: зайве переносимо вниз. */

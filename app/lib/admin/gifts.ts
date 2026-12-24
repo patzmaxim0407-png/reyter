@@ -373,6 +373,16 @@ export function noParcel(o: GiftOrder): boolean {
   return isGiftBuy(o) && giftBuyOf(o)?.kind === 'online';
 }
 
+/** Доставка, яку отримувач заплатить у відділенні, або ''. Сайт
+ *  пише її, коли ціну показав, а в рахунок не взяв; true — ціни не
+ *  знав. Число з браузера, тож лише для ока: у суми воно не йде. */
+export function laterShip(o: GiftOrder): string {
+  const raw = ((o.customer || {}) as { shipLater?: unknown }).shipLater;
+  const sum = giftMoney(raw);
+  if (giftMoney(o.shipping) || !(sum || raw === true)) return '';
+  return (sum ? '≈' + uah(sum) : 'за тарифом перевізника') + ', у суму не входить — платить отримувач';
+}
+
 /** Сертифікат їде не покупцеві: адреса й отримувач у замовленні
  *  чужі, і вважати їх його власними не можна. */
 export function forOther(o: GiftOrder): boolean {
