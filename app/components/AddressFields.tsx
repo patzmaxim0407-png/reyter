@@ -53,7 +53,8 @@ export default function AddressFields({
   v,
   set,
   invalid,
-  prefix = 'co'
+  prefix = 'co',
+  only
 }: {
   v: AddressForm;
   set(patch: Partial<AddressForm>): void;
@@ -62,27 +63,32 @@ export default function AddressFields({
      кабінету. Якби id полів збігались, підпис клікав би не по
      тому полю, а браузер підставляв би збережене не туди. */
   prefix?: string;
+  /** Єдиний перевізник: вибирати нема з чого, тож і не питаємо.
+   *  Сертифікат, наприклад, їде лише Новою Поштою по Україні. */
+  only?: CarrierId;
 }) {
   const { t, tf } = useLang();
-  const intl = v.carrier === 'intl';
+  const intl = (only ?? v.carrier) === 'intl';
   const at = (name: string) => prefix + name;
 
   return (
     <div className="addr">
-      <div className="field">
-        <label htmlFor={at('Carrier')}>{t('addr.carrier')}</label>
-        <select
-          id={at('Carrier')}
-          value={v.carrier}
-          onChange={(e) => set({ carrier: e.target.value as CarrierId })}
-        >
-          {CARRIERS.map((x) => (
-            <option value={x.id} key={x.id}>
-              {tf(x, 'title')}
-            </option>
-          ))}
-        </select>
-      </div>
+      {only ? null : (
+        <div className="field">
+          <label htmlFor={at('Carrier')}>{t('addr.carrier')}</label>
+          <select
+            id={at('Carrier')}
+            value={v.carrier}
+            onChange={(e) => set({ carrier: e.target.value as CarrierId })}
+          >
+            {CARRIERS.map((x) => (
+              <option value={x.id} key={x.id}>
+                {tf(x, 'title')}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
 
       <div className="addr__np" hidden={intl}>
         <Combobox

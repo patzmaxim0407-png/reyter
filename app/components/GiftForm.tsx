@@ -1,0 +1,804 @@
+'use client';
+
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import type { User } from 'firebase/auth';
+import AddressFields, { focusAddressField } from './AddressFields';
+import GiftPreview from './GiftPreview';
+import { useLang } from './LangProvider';
+import * as cart from '@/lib/cart';
+import * as fb from '@/lib/firebase';
+import { fromForm, toForm, type AddressForm } from '@/lib/address';
+import { fmt, uah } from '@/lib/catalog';
+import { quote } from '@/lib/delivery';
+import { GIFT_DECLARED, GIFT_FEE, GIFT_MAX, GIFT_MIN, type GiftKind, type GiftVia, type GiftWho } from '@/lib/gift';
+import { giftCreate, type GiftCreated, type GiftCreateReason } from '@/lib/gift-api';
+import {
+  EMPTY_GIFT,
+  GIFT_NAME_MAX,
+  giftAddress,
+  giftAmountLeft,
+  giftAmountTyped,
+  giftAt,
+  giftDraft,
+  giftGate,
+  giftOrder,
+  giftProblems,
+  giftRequest,
+  giftShipNow,
+  giftStamp,
+  giftSum,
+  type GiftField,
+  type GiftForm as Form,
+  type GiftTariff
+} from '@/lib/gift-form';
+import { t as ui } from '@/lib/i18n';
+import { metaBrowserContext } from '@/lib/meta';
+import { orderPlaced } from '@/lib/notify';
+import { MESSENGERS, orderNumber, type Order } from '@/lib/order';
+import { payCreate, rememberInvoice } from '@/lib/pay';
+import { trackCreate, trackKey } from '@/lib/track';
+
+/* ============================================================
+   Купівля сертифіката
+   ------------------------------------------------------------
+   Правила — у lib/gift-form.ts, тут розмітка й порядок дій:
+   перевірити → рахунок у воркера → замовлення в базу → лист і
+   Telegram → сторінка банку. Кошика й промокоду не торкаємось.
+   ============================================================ */
+
+const DRAFT = 'reyter:gift-form';
+/** Остання купівля, за яку повели в банк. */
+const LAST = 'reyter:gift-last';
+/** Рахунок банку живе пів години — далі адреса нікуди не веде. */
+const BILL_LIFE = 25 * 60_000;
+
+interface Last {
+  stamp: string;
+  num: string;
+  invoiceId: string;
+  pageUrl: string;
+  at: number;
+}
+
+function stored(key: string): string | null {
+  try {
+    return sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function store(key: string, value: unknown) {
+  try {
+    if (value === null) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* приватний режим — тоді просто не памʼятаємо */
+  }
+}
+
+function lastBuy(): Last | null {
+  try {
+    const v = JSON.parse(stored(LAST) || 'null') as Last | null;
+    return v && v.num && v.stamp ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Не чекати довше, ніж варто: далі людину чекає банк. */
+function within<T>(ms: number, work: Promise<T>, other: T): Promise<T> {
+  return Promise.race([work.catch(() => other), new Promise<T>((r) => setTimeout(() => r(other), ms))]);
+}
+
+const newNumber = () => orderNumber(new Date(), undefined, { prefix: 'G-', digits: 5 });
+/** Повідомлення читає власник — воно завжди українською. */
+const uk = (k: string) => ui(k, 'uk');
+
+const FIELD_AT: Readonly<Record<GiftField, string>> = {
+  amount: 'giftAmount',
+  toName: 'giftToName',
+  name: 'giftName',
+  phone: 'giftPhone',
+  email: 'giftEmail',
+  receiverName: 'giftReceiverName',
+  receiverPhone: 'giftReceiverPhone',
+  city: 'giftCity',
+  branch: 'giftBranch',
+  atEmail: 'giftAtEmail',
+  atPhone: 'giftAtPhone'
+};
+
+const REASON: Readonly<Record<GiftCreateReason, string>> = {
+  '': 'gift.fail',
+  num: 'gift.fail',
+  nominal: 'gift.failField',
+  name: 'gift.failField',
+  contact: 'gift.failField',
+  shipping: 'gift.fail',
+  often: 'gift.failOften',
+  bank: 'gift.failBank',
+  off: 'gift.failOff'
+};
+
+/* Підпис, поле, підказка й помилка — завжди в тому самому порядку
+   і привʼязані одне до одного для читалок екрана. */
+function Field({
+  id,
+  label,
+  hint,
+  error,
+  children
+}: {
+  id: string;
+  label: string;
+  hint?: string;
+  error?: string;
+  children(a11y: { id: string; className?: string; 'aria-invalid': boolean; 'aria-describedby'?: string }): ReactNode;
+}) {
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      {children({
+        id,
+        className: error ? 'is-invalid' : undefined,
+        'aria-invalid': !!error,
+        'aria-describedby': error ? id + 'Err' : hint ? id + 'Hint' : undefined
+      })}
+      {error ? (
+        <p className="gift-err" id={id + 'Err'} role="alert">{error}</p>
+      ) : hint ? (
+        <p className="field__hint" id={id + 'Hint'}>{hint}</p>
+      ) : null}
+    </div>
+  );
+}
+
+function Pick<T extends string>({
+  name,
+  label,
+  value,
+  options,
+  onPick
+}: {
+  name: string;
+  label: string;
+  value: T;
+  options: { id: T; title: string; note: string; price?: string }[];
+  onPick(id: T): void;
+}) {
+  return (
+    <div className="gift-picks" role="radiogroup" aria-label={label}>
+      {options.map((o) => (
+        <label className="gift-pick" key={o.id}>
+          <input type="radio" name={name} checked={value === o.id} onChange={() => onPick(o.id)} />
+          <span className="gift-pick__title">{o.title}</span>
+          {o.price ? <span className="gift-pick__price">{o.price}</span> : null}
+          <span className="gift-pick__note">{o.note}</span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+export default function GiftForm() {
+  const { t, lang } = useLang();
+  const [f, setForm] = useState<Form>(EMPTY_GIFT);
+  const [ready, setReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  /* Помилка зʼявляється, коли з поля пішли або спробували
+     оплатити, — а не на першій набраній цифрі. */
+  const [left, setLeft] = useState<Partial<Record<GiftField, true>>>({});
+  const [tried, setTried] = useState(false);
+  const [refused, setRefused] = useState<{ field: GiftField | ''; text: string } | null>(null);
+  const [tariff, setTariff] = useState<GiftTariff>({ state: 'none' });
+  const [again, setAgain] = useState(0);
+  const [sending, setSending] = useState(false);
+  const lock = useRef(false);
+  /* Номер спроби, яка ще не вдалась: відповідь могла загубитись у
+     дорозі, і повтор із тим самим номером не заведе другої купівлі. */
+  const num = useRef('');
+
+  const set = (patch: Partial<Form>) => {
+    setRefused(null);
+    setForm((v) => ({ ...v, ...patch }));
+  };
+  const leave = (field: GiftField) => setLeft((v) => (v[field] ? v : { ...v, [field]: true }));
+
+  /* Профіль і чернетка — після монтування: сервер сховища не
+     бачить, і перший кадр мусить збігтися з його розміткою. */
+  useEffect(() => {
+    const p = cart.getProfile();
+    const mine = toForm(p);
+    setForm(
+      giftDraft(stored(DRAFT), {
+        ...EMPTY_GIFT,
+        name: String(p.name || ''),
+        phone: String(p.phone || ''),
+        email: String(p.email || ''),
+        mine: mine.carrier === 'np' ? mine : EMPTY_GIFT.mine
+      })
+    );
+    setReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (ready) store(DRAFT, f);
+  }, [ready, f]);
+
+  /* Пошта залогіненого — лише акаунтна: чужу правила бази
+     відхиляють разом з усім замовленням. */
+  useEffect(
+    () =>
+      fb.watchAuth((u) => {
+        setUser(u);
+        if (!u) return;
+        setForm((v) => ({ ...v, name: v.name || u.displayName || '', email: u.email || v.email }));
+      }),
+    []
+  );
+
+  /* «Назад» із банку повертає сторінку з памʼяті такою, якою її
+     лишили, — із заблокованою кнопкою. */
+  useEffect(() => {
+    const back = (e: PageTransitionEvent) => {
+      if (!e.persisted) return;
+      lock.current = false;
+      setSending(false);
+    };
+    window.addEventListener('pageshow', back);
+    return () => window.removeEventListener('pageshow', back);
+  }, []);
+
+  /* ---------- Доставка ---------- */
+
+  const addr = giftAddress(f);
+  const cityRef = f.kind === 'print' ? addr.cityRef : '';
+  const postomat = /поштомат|postomat/i.test(addr.branch);
+
+  useEffect(() => {
+    if (!cityRef) {
+      setTariff({ state: 'none' });
+      return;
+    }
+    let alive = true;
+    setTariff({ state: 'wait' });
+    /* free: false — сертифікат безкоштовно не возимо, хоч би яка
+       сума на ньому стояла. */
+    void within(
+      10_000,
+      quote({ carrier: 'np', cityRef, postomat, declared: GIFT_DECLARED, free: false }),
+      null
+    ).then((q) => {
+      if (!alive) return;
+      setTariff(q && !q.unknown && q.cost > 0 ? { state: 'ok', cost: q.cost, estimate: q.estimate } : { state: 'failed' });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [cityRef, postomat, again]);
+
+  const sum = giftSum(f, tariff);
+  const gate = giftGate(f, tariff);
+  const shipNow = giftShipNow(f);
+  const problems = giftProblems(f);
+
+  const say = (key: string) => t(key).replace('{min}', fmt(GIFT_MIN)).replace('{max}', fmt(GIFT_MAX));
+  const err = (field: GiftField): string => {
+    if (refused?.field === field) return refused.text;
+    const p = tried || left[field] ? problems.find((x) => x.field === field) : undefined;
+    return p ? say(p.key) : '';
+  };
+
+  function focus(field: GiftField) {
+    // поле могло щойно зʼявитись — чекаємо, доки його намалюють
+    requestAnimationFrame(() => {
+      if (field === 'city' || field === 'branch') return focusAddressField('gift', field);
+      const el = document.getElementById(FIELD_AT[field]);
+      el?.focus({ preventScroll: true });
+      const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      el?.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'center' });
+    });
+  }
+
+  function refuse(bill: GiftCreated) {
+    const at: Partial<Record<GiftCreateReason, GiftField>> = {
+      nominal: 'amount',
+      name: 'toName',
+      contact:
+        f.kind === 'print' ? (f.who === 'other' ? 'receiverPhone' : 'phone')
+          : f.who === 'other' ? (f.via === 'email' ? 'atEmail' : 'atPhone') : 'phone'
+    };
+    const field = at[bill.reason] ?? '';
+    /* Воркер пояснює українською і точніше за нас; англійській
+       сторінці кажемо своїми словами. */
+    setRefused({ field, text: field && lang === 'uk' && bill.error ? bill.error : t(REASON[bill.reason]) });
+    if (field) focus(field);
+  }
+
+  /** Та сама форма, за яку вже водили в банк: нової купівлі не
+   *  заводимо, а беремо свіжий рахунок за тим самим номером. */
+  async function payLast(url: string, last: Last): Promise<'gone' | 'paid' | 'fail'> {
+    const bill = await payCreate(url, { orderNum: last.num, items: [], previous: [last.invoiceId], lang });
+    if (bill.paidAlready || bill.paid) return 'paid';
+    if (bill.ok && bill.pageUrl) {
+      if (bill.invoiceId) rememberInvoice(last.num, bill.invoiceId);
+      store(LAST, { ...last, invoiceId: bill.invoiceId, pageUrl: bill.pageUrl, at: Date.now() });
+      window.location.assign(bill.pageUrl);
+      return 'gone';
+    }
+    if (last.pageUrl && Date.now() - last.at < BILL_LIFE) {
+      window.location.assign(last.pageUrl);
+      return 'gone';
+    }
+    return 'fail';
+  }
+
+  /** Усе, що після рахунку. Тут ніщо не має права спинити людину:
+   *  воркер уже знає про купівлю. Але й кинути запити напризволяще
+   *  не можна: перехід у банк обриває все, що ще в дорозі. */
+  async function record(url: string, order: Order) {
+    const key = await trackKey(order.num, order.customer.phone).catch(() => '');
+    /* Без звʼязку Firestore не відмовляє, а чекає вічно — тому з
+       межею. */
+    const id = await within(8000, fb.createOrder(order, { trackKey: key, lang }), null);
+
+    const mine = cart.getOrders();
+    mine.unshift({ ...order, _id: id, trackKey: key } as never);
+    cart.saveOrders(mine.slice(0, 50));
+
+    /* У профіль — лише про самого покупця. Адресу тільки свою й
+       тільки в порожній: чужа поїхала б з наступним замовленням. */
+    const was = cart.getProfile();
+    const profile = {
+      ...was,
+      name: order.customer.name,
+      phone: order.customer.phone,
+      email: order.customer.email,
+      ...(f.kind === 'print' && f.who === 'self' && !was.city && !was.intl ? fromForm(f.mine) : {})
+    };
+    cart.saveProfile(profile);
+
+    await within(
+      1500,
+      Promise.allSettled([
+        id && key ? trackCreate({ ...order, status: 'new', trackKey: key }) : null,
+        orderPlaced({ workerUrl: url }, order, lang, uk),
+        user ? fb.saveCloudProfile(user.uid, user.email ?? '', profile) : null
+      ]).then(() => true),
+      false
+    );
+  }
+
+  async function submit() {
+    if (lock.current) return;
+    setTried(true);
+    setRefused(null);
+    if (problems.length) return focus(problems[0].field);
+    if (gate !== 'pay') return;
+
+    lock.current = true;
+    setSending(true);
+    let leaving = false;
+    try {
+      const settings = (await fb.loadNotifySettings()) as { workerUrl?: string } | null;
+      const url = String(settings?.workerUrl || '');
+
+      if (!num.current) num.current = newNumber();
+      let ask = giftRequest(f, num.current, tariff, lang);
+      const stamp = giftStamp(ask);
+
+      const last = lastBuy();
+      if (last && last.stamp === stamp) {
+        const how = await payLast(url, last);
+        if (how === 'gone') {
+          leaving = true;
+          return;
+        }
+        if (how === 'paid') {
+          store(LAST, null);
+          setRefused({ field: '', text: t('gift.already') });
+          return;
+        }
+        setRefused({ field: '', text: t('gift.fail') });
+        return;
+      }
+
+      const meta = metaBrowserContext();
+      let bill = await giftCreate(url, { ...ask, meta });
+      for (let i = 1; i < 3 && bill.reason === 'num'; i++) {
+        num.current = newNumber();
+        ask = { ...ask, orderNum: num.current };
+        bill = await giftCreate(url, { ...ask, meta });
+      }
+      if (!bill.ok) {
+        if (bill.reason === 'num') num.current = '';
+        refuse(bill);
+        return;
+      }
+
+      const order = giftOrder({
+        f,
+        num: ask.orderNum,
+        tariff,
+        fee: bill.fee,
+        invoiceId: bill.invoiceId,
+        now: new Date(),
+        lang,
+        t: uk
+      });
+      num.current = '';
+      if (bill.invoiceId) rememberInvoice(order.num, bill.invoiceId);
+      store(LAST, { stamp, num: order.num, invoiceId: bill.invoiceId, pageUrl: bill.pageUrl, at: Date.now() });
+      await record(url, order).catch(() => {});
+
+      leaving = true;
+      window.location.assign(bill.pageUrl);
+    } catch {
+      setRefused({ field: '', text: t('gift.fail') });
+    } finally {
+      const free = () => {
+        lock.current = false;
+        setSending(false);
+      };
+      /* Ведемо в банк — кнопку тримаємо, щоб не блимнула живою.
+         Перехід скасували — за кілька секунд оживе сама. */
+      if (leaving) setTimeout(free, 8000);
+      else free();
+    }
+  }
+
+  /* ---------- Поле суми ----------
+     Пробіли тисяч зсувають курсор, і React ставив би його в кінець:
+     повертаємо за тою ж кількістю цифр ліворуч. Без залежностей
+     навмисно: стерли сам пробіл — сума та сама, а курсор утік. */
+  const amountRef = useRef<HTMLInputElement>(null);
+  const caret = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const el = amountRef.current;
+    const digits = caret.current;
+    caret.current = null;
+    if (!el || digits === null || document.activeElement !== el) return;
+    let at = 0;
+    for (let seen = 0; at < el.value.length && seen < digits; at++) if (/\d/.test(el.value[at])) seen++;
+    el.setSelectionRange(at, at);
+  });
+
+  const setAddr = (patch: Partial<AddressForm>) => {
+    setRefused(null);
+    setForm((v) =>
+      v.who === 'other' ? { ...v, theirs: { ...v.theirs, ...patch } } : { ...v, mine: { ...v.mine, ...patch } }
+    );
+  };
+
+  const tariffText =
+    tariff.state === 'ok' ? uah(tariff.cost, lang) : tariff.state === 'wait' ? t('gift.shipCounting') : '';
+  const at = giftAt(f);
+  const addrErr = err('city') || err('branch');
+  const messenger = f.via !== 'email';
+
+  return (
+    <div className="gift-grid">
+      <aside className="gift-side">
+        <GiftPreview amount={f.amount} name={f.toName} />
+      </aside>
+
+      <form
+        className="checkout-form gift-form"
+        noValidate
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
+        <section className="cosec">
+          <h2 className="cosec__head"><span className="cosec__num">1</span>{t('gift.step1')}</h2>
+          <div className="cosec__body form-grid">
+            <Pick<GiftKind>
+              name="gift-kind"
+              label={t('gift.kindLabel')}
+              value={f.kind}
+              onPick={(kind) => set({ kind })}
+              options={[
+                { id: 'print', title: t('gift.kindPrint'), note: t('gift.printNote'), price: '+' + uah(GIFT_FEE.print, lang) },
+                { id: 'online', title: t('gift.kindOnline'), note: t('gift.onlineNote'), price: '+' + uah(GIFT_FEE.online, lang) }
+              ]}
+            />
+
+            <Field id="giftAmount" label={t('gift.amount')} hint={say('gift.amountHint')} error={err('amount')}>
+              {(a) => (
+                <div className="gift-amount">
+                  <input
+                    {...a}
+                    ref={amountRef}
+                    inputMode="numeric"
+                    autoComplete="off"
+                    value={f.amount}
+                    onChange={(e) => {
+                      const el = e.target;
+                      caret.current = el.value.slice(0, el.selectionStart ?? 0).replace(/\D/g, '').length;
+                      set({ amount: giftAmountTyped(f.amount, el.value) });
+                    }}
+                    onBlur={() => {
+                      set({ amount: giftAmountLeft(f.amount) });
+                      if (f.amount) leave('amount');
+                    }}
+                  />
+                  <span aria-hidden="true">{t('gift.currency')}</span>
+                </div>
+              )}
+            </Field>
+
+            <Field
+              id="giftToName"
+              label={t('gift.toName')}
+              hint={t(f.kind === 'print' ? 'gift.toNameHint' : 'gift.toNameHintOnline')}
+              error={err('toName')}
+            >
+              {(a) => (
+                <input
+                  {...a}
+                  autoComplete="off"
+                  maxLength={GIFT_NAME_MAX}
+                  placeholder={t('gift.toNamePh')}
+                  value={f.toName}
+                  onChange={(e) => set({ toName: e.target.value })}
+                />
+              )}
+            </Field>
+          </div>
+        </section>
+
+        <section className="cosec">
+          <h2 className="cosec__head"><span className="cosec__num">2</span>{t('gift.step2')}</h2>
+          <div className="cosec__body form-grid">
+            <Field id="giftName" label={t('gift.buyerName')} error={err('name')}>
+              {(a) => (
+                <input {...a} autoComplete="name" value={f.name} onChange={(e) => set({ name: e.target.value })} />
+              )}
+            </Field>
+            <Field id="giftPhone" label={t('cart.phone')} error={err('phone')}>
+              {(a) => (
+                <input
+                  {...a}
+                  type="tel"
+                  autoComplete="tel"
+                  placeholder="+380..."
+                  value={f.phone}
+                  onChange={(e) => set({ phone: e.target.value })}
+                  onBlur={() => f.phone && leave('phone')}
+                />
+              )}
+            </Field>
+            <Field
+              id="giftEmail"
+              label={t('cart.email')}
+              hint={user?.email ? t('cart.emailLocked') : undefined}
+              error={err('email')}
+            >
+              {(a) => (
+                <input
+                  {...a}
+                  type="email"
+                  autoComplete="email"
+                  placeholder="you@example.com"
+                  readOnly={!!user?.email}
+                  value={f.email}
+                  onChange={(e) => set({ email: e.target.value })}
+                  onBlur={() => f.email && leave('email')}
+                />
+              )}
+            </Field>
+          </div>
+        </section>
+
+        <section className="cosec">
+          <h2 className="cosec__head"><span className="cosec__num">3</span>{t('gift.step3')}</h2>
+          <div className="cosec__body form-grid">
+            <Pick<GiftWho>
+              name="gift-who"
+              label={t('gift.whoLabel')}
+              value={f.who}
+              onPick={(who) => set({ who })}
+              options={[
+                { id: 'self', title: t('gift.self'), note: t('gift.selfNote') },
+                { id: 'other', title: t('gift.other'), note: t('gift.otherNote') }
+              ]}
+            />
+
+            {f.kind === 'print' ? (
+              <>
+                {f.who === 'other' ? (
+                  <>
+                    <Field id="giftReceiverName" label={t('gift.receiverName')} error={err('receiverName')}>
+                      {(a) => (
+                        <input
+                          {...a}
+                          autoComplete="off"
+                          value={f.receiverName}
+                          onChange={(e) => set({ receiverName: e.target.value })}
+                          onBlur={() => f.receiverName && leave('receiverName')}
+                        />
+                      )}
+                    </Field>
+                    <Field id="giftReceiverPhone" label={t('gift.receiverPhone')} error={err('receiverPhone')}>
+                      {(a) => (
+                        <input
+                          {...a}
+                          type="tel"
+                          autoComplete="off"
+                          placeholder="+380..."
+                          value={f.receiverPhone}
+                          onChange={(e) => set({ receiverPhone: e.target.value })}
+                          onBlur={() => f.receiverPhone && leave('receiverPhone')}
+                        />
+                      )}
+                    </Field>
+                  </>
+                ) : null}
+
+                <div>
+                  {/* key: свій вибір міста в кожного з двох отримувачів */}
+                  <AddressFields
+                    key={f.who}
+                    prefix="gift"
+                    only="np"
+                    v={addr}
+                    set={setAddr}
+                    invalid={err('city') ? 'city' : err('branch') ? 'branch' : null}
+                  />
+                  {addrErr ? <p className="gift-err" role="alert">{addrErr}</p> : null}
+                </div>
+
+                {f.who === 'self' ? (
+                  <fieldset className="ship-pay">
+                    <legend>{t('cart.delivery')}{tariffText ? ' · ' + tariffText : ''}</legend>
+                    <label>
+                      <input type="radio" name="gift-ship" checked={f.payShip === 'later'} onChange={() => set({ payShip: 'later' })} />
+                      {t('gift.shipLater')}
+                    </label>
+                    <label>
+                      <input type="radio" name="gift-ship" checked={f.payShip === 'now'} onChange={() => set({ payShip: 'now' })} />
+                      {t('gift.shipNow')}
+                    </label>
+                  </fieldset>
+                ) : (
+                  <p className="ship-pay__note gift-note">{t('gift.shipOther')}</p>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="field">
+                  <span className="gift-label" id="giftVia">{t('gift.viaLabel')}</span>
+                  <div className="ochips" role="radiogroup" aria-labelledby="giftVia">
+                    {[{ id: 'email', title: t('gift.viaEmail') }, ...MESSENGERS].map((m) => (
+                      <label className={'ochip ochip--' + m.id} key={m.id}>
+                        <input
+                          type="radio"
+                          name="gift-via"
+                          checked={f.via === m.id}
+                          onChange={() => set({ via: m.id as GiftVia })}
+                        />
+                        <span>{m.title}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                {f.who === 'self' ? (
+                  <p className="ship-pay__note gift-note">
+                    {at ? t('gift.selfTo').replace('{at}', at) : t(messenger ? 'gift.selfPhone' : 'gift.selfEmail')}
+                  </p>
+                ) : messenger ? (
+                  <Field
+                    key="phone"
+                    id="giftAtPhone"
+                    label={t(f.via === 'telegram' ? 'gift.atTelegram' : 'gift.atPhone')}
+                    error={err('atPhone')}
+                  >
+                    {(a) => (
+                      <input
+                        {...a}
+                        type={f.via === 'telegram' ? 'text' : 'tel'}
+                        autoComplete="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        placeholder={f.via === 'telegram' ? '+380... / @username' : '+380...'}
+                        value={f.atPhone}
+                        onChange={(e) => set({ atPhone: e.target.value })}
+                        onBlur={() => f.atPhone && leave('atPhone')}
+                      />
+                    )}
+                  </Field>
+                ) : (
+                  <Field key="email" id="giftAtEmail" label={t('gift.atEmail')} error={err('atEmail')}>
+                    {(a) => (
+                      <input
+                        {...a}
+                        type="email"
+                        autoComplete="off"
+                        placeholder="name@example.com"
+                        value={f.atEmail}
+                        onChange={(e) => set({ atEmail: e.target.value })}
+                        onBlur={() => f.atEmail && leave('atEmail')}
+                      />
+                    )}
+                  </Field>
+                )}
+              </>
+            )}
+          </div>
+        </section>
+
+        <section className="cosec">
+          <h2 className="cosec__head"><span className="cosec__num">4</span>{t('gift.step4')}</h2>
+          <div className="cosec__body form-grid">
+            <div className="checkout-summary">
+              <div>
+                <span>{t('gift.itemCard')}</span>
+                <span>{sum.nominal ? uah(sum.nominal, lang) : '—'}</span>
+              </div>
+              <div>
+                <span>{t(f.kind === 'print' ? 'gift.itemPrint' : 'gift.itemOnline')}</span>
+                <span>{uah(sum.fee, lang)}</span>
+              </div>
+              {f.kind === 'print' ? (
+                <div className="checkout-ship">
+                  <span>
+                    {t('cart.delivery')}
+                    {tariff.state === 'ok' && tariff.estimate ? <em className="checkout-parts">{t('dlv.about')}</em> : null}
+                    {!shipNow ? <em className="checkout-parts">{t('gift.shipAtPickup')}</em> : null}
+                  </span>
+                  <span className={!shipNow && tariff.state === 'ok' ? 'gift-later' : undefined}>
+                    {tariffText || <em className="checkout-ship__hint">{tariff.state === 'failed' ? '—' : t('dlv.pick')}</em>}
+                  </span>
+                </div>
+              ) : null}
+              <div className="sum">
+                <span>{t('cart.total')}</span>
+                <span>{sum.known ? uah(sum.total, lang) : '—'}</span>
+              </div>
+            </div>
+
+            <Field id="giftComment" label={t('cart.comment')}>
+              {(a) => (
+                <textarea
+                  {...a}
+                  placeholder={t('gift.commentPh')}
+                  maxLength={500}
+                  value={f.comment}
+                  onChange={(e) => set({ comment: e.target.value })}
+                />
+              )}
+            </Field>
+          </div>
+        </section>
+
+        {shipNow && tariff.state === 'failed' ? (
+          <p className="gift-err gift-err--row" role="alert">
+            {t('gift.shipFailed')}{' '}
+            <button type="button" onClick={() => setAgain((n) => n + 1)}>{t('gift.retry')}</button>
+          </p>
+        ) : null}
+        {refused && !refused.field ? <p className="gift-err" role="alert">{refused.text}</p> : null}
+
+        <div className="checkout-go">
+          <button
+            className="btn btn--primary btn--order"
+            type="submit"
+            disabled={sending || gate === 'wait' || gate === 'tariff'}
+          >
+            {sending
+              ? t('cart.sending')
+              : gate === 'wait'
+                ? t('gift.payWait')
+                : sum.known
+                  ? t('gift.pay').replace('{sum}', uah(sum.total, lang))
+                  : t('gift.payEmpty')}
+          </button>
+          <p className="pinfo__order-note">{t('gift.payNote')}</p>
+        </div>
+      </form>
+    </div>
+  );
+}

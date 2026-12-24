@@ -24,6 +24,7 @@ export default function SiteFooter() {
           <nav className="site-footer__col" aria-label="REYTER">
             <Link href={`${base}/#about`}>{t('nav.about')}</Link>
             <Link href={`${base}/#catalog`}>{t('nav.catalog')}</Link>
+            <Link href={`${base}/gift`}>{t('nav.gift')}</Link>
             <Link href={`${base}/#size-guide`}>{t('nav.size')}</Link>
             <Link href={`${base}/#delivery`}>{t('nav.delivery')}</Link>
           </nav>

@@ -1,0 +1,508 @@
+/* ============================================================
+   REYTER — подарунковий сертифікат
+   Банер на головній і сторінка /gift
+   ============================================================ */
+
+/* ---------- Сам сертифікат ----------
+   Місця поля й лінії виміряні на малюнку власника (4096×2340), а
+   текст міряється від ширини картки: на 320 px і на 980 px сума
+   лишається в полі однаково. */
+
+.gift-art {
+  position: relative;
+  display: block;
+  container-type: inline-size;
+  aspect-ratio: 4096 / 2340;
+  color: #fff;
+}
+
+.gift-art__img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.gift-art__sum,
+.gift-art__name {
+  position: absolute;
+  left: 42.1%;
+  display: flex;
+  line-height: 1.15;
+  --fit: 1;
+}
+
+.gift-art__sum {
+  top: 84.5%;
+  width: 32%;
+  height: 12%;
+  align-items: center;
+  padding-inline: 1.3cqw;
+  font-size: calc(3.9cqw * var(--fit));
+  white-space: nowrap;
+}
+
+.gift-art__sum b {
+  font-family: var(--font-display);
+  font-weight: 300;
+  font-size: 1.08em;
+  letter-spacing: -0.03em;
+}
+
+/* Імʼя — над білою лінією (73,6 %), під гаслом (59 %) */
+.gift-art__name {
+  top: 61%;
+  width: 44.6%;
+  height: 11.6%;
+  align-items: flex-end;
+  font-size: calc(4.4cqw * var(--fit));
+  font-weight: 600;
+}
+
+.gift-art__name > span {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.gift-art__name.is-empty,
+.gift-preview .gift-art__sum.is-empty {
+  opacity: 0.6;
+}
+
+/* ---------- Банер на головній ---------- */
+
+.gift-banner-section {
+  padding-block: 0 clamp(1rem, 3vw, 2rem);
+}
+
+.gift-banner {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  background: #1c4d9f; /* колір поля на самому малюнку */
+  box-shadow: var(--shadow-hover);
+  color: #fff;
+}
+
+.gift-banner:focus-visible {
+  outline: 3px solid var(--c-blue);
+  outline-offset: 3px;
+}
+
+/* Із засічками — як у макеті власника */
+.gift-banner__pill {
+  position: absolute;
+  left: 2.2%;
+  bottom: 3%;
+  padding: 0.55em 1.05em;
+  border-radius: 999px;
+  background: rgba(24, 66, 138, 0.94);
+  font-family: 'Noto Serif', Georgia, serif;
+  font-weight: 700;
+  font-size: 2.5cqw;
+  line-height: 1.3;
+  text-transform: uppercase;
+}
+
+.gift-banner__side {
+  display: none;
+}
+
+@media (min-width: 981px) {
+  .gift-banner {
+    display: grid;
+    grid-template-columns: 60% 1fr;
+    align-items: center;
+  }
+
+  /* Лінії візерунка обрізані краєм малюнка — розчиняємо їх у тлі
+     смуги, і шва не видно */
+  .gift-banner .gift-art__img {
+    -webkit-mask-image: linear-gradient(to right, #000 89%, transparent);
+    mask-image: linear-gradient(to right, #000 89%, transparent);
+  }
+
+  .gift-banner__pill {
+    display: none;
+  }
+
+  .gift-banner__side {
+    display: grid;
+    justify-items: start;
+    gap: 0.9rem;
+    padding: 1.5rem clamp(1.4rem, 3vw, 2.6rem) 1.5rem 0.4rem;
+  }
+
+  .gift-banner__title {
+    font-family: var(--font-display);
+    font-weight: 700;
+    font-size: clamp(1.35rem, 2.3vw, 1.85rem);
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+    text-wrap: balance;
+  }
+
+  .gift-banner__text {
+    line-height: 1.55;
+    color: rgba(255, 255, 255, 0.88);
+    text-wrap: pretty;
+  }
+
+  .gift-banner__side .btn {
+    margin-top: 0.5rem;
+  }
+
+  .gift-banner:hover .btn--light {
+    transform: translateY(-2px);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.3);
+  }
+}
+
+/* ---------- Сторінка ---------- */
+
+.gift-page {
+  padding-block: 1.6rem 3.5rem;
+}
+
+.gift-head {
+  margin-bottom: 1.6rem;
+}
+
+.gift-head__have {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-top: 0.2rem;
+  color: var(--c-blue);
+  font-weight: 600;
+  font-size: 0.95rem;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.gift-grid {
+  display: grid;
+  gap: 1.4rem;
+}
+
+/* Без цього довге імʼя чи відділення розпирали б колонку */
+.gift-grid > * {
+  min-width: 0;
+}
+
+.gift-preview .gift-art {
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  background: #1c4d9f;
+  box-shadow: var(--shadow-hover);
+}
+
+.gift-preview figcaption {
+  margin-top: 0.7rem;
+  font-size: 0.85rem;
+  color: var(--c-muted);
+}
+
+@media (min-width: 981px) {
+  .gift-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 480px);
+    gap: 2rem;
+    align-items: start;
+  }
+
+  /* У розмітці перегляд перший — на телефоні він над формою */
+  .gift-side {
+    grid-column: 2;
+    position: sticky;
+    top: calc(var(--header-h) + 20px);
+  }
+
+  .gift-form {
+    grid-column: 1;
+    grid-row: 1;
+  }
+}
+
+/* ---------- Форма ---------- */
+
+.gift-form .field textarea.is-invalid,
+.gift-form .field select.is-invalid {
+  border-color: var(--c-red);
+}
+
+.gift-err {
+  margin-top: 6px;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  color: var(--c-red);
+}
+
+.gift-err--row button {
+  min-height: 44px;
+  font-weight: 700;
+  text-decoration: underline;
+}
+
+.gift-amount {
+  position: relative;
+}
+
+.gift-amount input {
+  padding-right: 3.6rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.gift-amount span {
+  position: absolute;
+  right: 0.95rem;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--c-muted);
+  pointer-events: none;
+}
+
+.gift-label {
+  display: block;
+  margin-bottom: 0.45rem;
+  font-size: 0.83rem;
+  font-weight: 600;
+  color: var(--c-muted);
+}
+
+.gift-form .field .ochip {
+  display: inline-flex;
+  min-height: 44px;
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--c-ink);
+}
+
+.gift-form .ship-pay {
+  margin: 0;
+  gap: 0;
+}
+
+.gift-form .ship-pay label {
+  min-height: 44px;
+}
+
+.gift-form .gift-note {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Два варіанти картками: назва, ціна й пояснення. Справжній radio
+   всередині — працюють стрілки клавіатури й читалки. */
+.gift-picks {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.gift-pick {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-content: start;
+  gap: 2px 8px;
+  padding: 13px 15px;
+  border: 1.5px solid var(--c-line);
+  border-radius: 14px;
+  cursor: pointer;
+  transition: border-color var(--t-fast), background-color var(--t-fast);
+}
+
+.gift-pick:hover {
+  border-color: rgba(1, 74, 173, 0.45);
+}
+
+.gift-pick:has(input:checked) {
+  border-color: var(--c-blue);
+  background: rgba(1, 74, 173, 0.07);
+}
+
+.gift-pick:has(input:focus-visible) {
+  outline: 2px solid var(--c-blue);
+  outline-offset: 2px;
+}
+
+.gift-pick input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.gift-pick__title {
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--c-blue-ink);
+}
+
+.gift-pick__price {
+  font-weight: 700;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: var(--c-blue);
+  white-space: nowrap;
+}
+
+.gift-pick__note {
+  grid-column: 1 / -1;
+  font-size: 0.83rem;
+  line-height: 1.4;
+  color: var(--c-muted);
+}
+
+/* Ця доставка в суму не входить — не має читатись як доданок */
+.gift-later {
+  color: var(--c-muted);
+}
+
+@media (max-width: 480px) {
+  .gift-picks {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---------- Пояснення й перевірка коду ---------- */
+
+.gift-info {
+  display: grid;
+  gap: 14px;
+  margin-top: 2.4rem;
+}
+
+.gift-box {
+  min-width: 0;
+  padding: 22px 24px 24px;
+  border: 1px solid var(--c-line);
+  border-radius: 20px;
+  background: var(--c-paper);
+}
+
+.gift-box h2 {
+  margin-bottom: 0.9rem;
+  font-family: var(--font-display);
+  font-size: 1.1rem;
+  color: var(--c-blue-ink);
+}
+
+.gift-how,
+.gift-terms {
+  display: grid;
+  gap: 0.75rem;
+  line-height: 1.5;
+}
+
+.gift-how {
+  counter-reset: gift;
+}
+
+.gift-how li {
+  display: grid;
+  grid-template-columns: 26px 1fr;
+  gap: 12px;
+  counter-increment: gift;
+}
+
+.gift-how li::before {
+  content: counter(gift);
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: rgba(1, 74, 173, 0.1);
+  color: var(--c-blue);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.gift-terms {
+  padding-left: 1.1rem;
+  list-style: disc;
+}
+
+.gift-terms li::marker {
+  color: var(--c-blue);
+}
+
+.gift-check {
+  scroll-margin-top: calc(var(--header-h) + 16px);
+}
+
+.gift-check__note {
+  margin-bottom: 0.9rem;
+  color: var(--c-muted);
+}
+
+.gift-check__row {
+  display: flex;
+  gap: 10px;
+}
+
+.gift-check__row input {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.gift-check__row .btn {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding-inline: 1.2rem;
+}
+
+.gift-check__found {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--c-green-soft);
+  color: var(--c-green);
+  font-weight: 700;
+}
+
+@media (min-width: 981px) {
+  .gift-info {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .gift-check {
+    grid-column: 1 / -1;
+  }
+
+  .gift-check form,
+  .gift-check__found {
+    max-width: 560px;
+  }
+}
+
+@media (max-width: 560px) {
+  .gift-box {
+    padding: 18px 16px 20px;
+  }
+
+  .gift-check__row {
+    flex-direction: column;
+  }
+}
+
+/* Довга назва послуги не має ламати суму навпіл */
+.gift-form .checkout-summary > div > span:last-child {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.gift-form .checkout-summary .checkout-ship > span:last-child {
+  flex: 0 1 auto;
+  white-space: normal;
+}

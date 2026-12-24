@@ -42,7 +42,7 @@ ok(new Date(XMAS_POPUP_END).toISOString() === '2026-12-26T22:00:00.000Z', 'ме�
 
 for (const p of ['/', '/en', '/p/briefs-white', '/en/p/briefs-white', '/account'])
   ok(xmasPopupPath(p), 'показуємо на ' + p);
-for (const p of ['/checkout', '/en/checkout', '/thanks', '/thanks/123', '/track', '/en/track/abc', '/preview'])
+for (const p of ['/checkout', '/en/checkout', '/gift', '/en/gift', '/thanks', '/thanks/123', '/track', '/en/track/abc', '/preview'])
   ok(!xmasPopupPath(p), 'не заважаємо на ' + p);
 ok(xmasPopupPath('/trackers'), 'схожа назва не плутається з /track');
 

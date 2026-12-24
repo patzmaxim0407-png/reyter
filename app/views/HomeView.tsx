@@ -1,6 +1,7 @@
 import ProductCard from '@/components/ProductCard';
 import FriendlyShelf from '@/components/FriendlyShelf';
 import TelegramPromo from '@/components/TelegramPromo';
+import GiftBanner from '@/components/GiftBanner';
 import { FriendlyClub, HomeEffects, ReadMore, SizeGuideImage, ToTop } from '@/components/HomeInteractive';
 import { loadCatalog, loadDraftCatalog, loadStock } from '@/lib/firestore';
 import { freeFromOf, inCategory, visibleProducts, withFree } from '@/lib/catalog';
@@ -51,6 +52,8 @@ export default async function HomeView({ lang, previewDraft = false }: { lang: L
     </div></section>
 
     <FriendlyClub lang={lang} />
+
+    <GiftBanner lang={lang} />
 
     <section className="catalog" id="catalog">
       <div className="container"><header className="section-head reveal"><h2 className="section-title">{t('catalog.title', lang)}</h2><p className="section-sub">{t('catalog.sub', lang)}</p></header></div>

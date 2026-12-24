@@ -30,9 +30,13 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
 
   const home = { languages: { uk: `${base}/`, en: `${base}/en` } };
 
+  const gift = { languages: { uk: `${base}/gift`, en: `${base}/en/gift` } };
+
   return [
     { url: `${base}/`, changeFrequency: 'daily', priority: 1, alternates: home },
     { url: `${base}/en`, changeFrequency: 'daily', priority: 0.8, alternates: home },
+    { url: gift.languages.uk, changeFrequency: 'monthly', priority: 0.7, alternates: gift },
+    { url: gift.languages.en, changeFrequency: 'monthly', priority: 0.5, alternates: gift },
     // Категорії — це якорі на головній, окремих сторінок у них немає
     ...categories.map((c) => ({
       url: `${base}/#cat-${c.id}`,

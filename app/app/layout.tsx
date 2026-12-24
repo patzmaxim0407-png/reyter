@@ -5,12 +5,14 @@ import '../styles/layout.css';
 import '../styles/components.css';
 import '../styles/modal.css';
 import '../styles/app.css';
+import '../styles/gift.css';
 import Toasts from '@/components/Toasts';
 
 const inter = Inter({ subsets: ['latin', 'cyrillic'], variable: '--font-inter', display: 'swap' });
 const unbounded = Unbounded({
   subsets: ['latin', 'cyrillic'],
-  weight: ['500', '600', '700'],
+  // 300 — сума на подарунковому сертифікаті
+  weight: ['300', '500', '600', '700'],
   variable: '--font-unbounded',
   display: 'swap'
 });

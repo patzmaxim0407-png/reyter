@@ -43,9 +43,9 @@ export function nextXmasVisit(stored: string | null): { visits: number; show: bo
   return { visits, show: visits % 2 === 1 };
 }
 
-/** Де вікно заважало б: оформлення, подяка за замовлення,
- *  відстеження посилки й чернетки для власника. */
-const QUIET = ['/checkout', '/thanks', '/track', '/preview'];
+/** Де вікно заважало б: оформлення, купівля сертифіката, подяка за
+ *  замовлення, відстеження посилки й чернетки для власника. */
+const QUIET = ['/checkout', '/gift', '/thanks', '/track', '/preview'];
 
 export function xmasPopupPath(path: string): boolean {
   const bare = path === '/en' ? '/' : path.startsWith('/en/') ? path.slice(3) : path;
