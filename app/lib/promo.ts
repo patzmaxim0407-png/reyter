@@ -168,11 +168,26 @@ export interface PromoText {
 /* ---------- Дати ----------
    Дата без часової зони читається в поясі покупця — і це
    навмисно: «діє до 10-го» має закінчуватись опівночі на його
-   годиннику, а не на сервері. */
+   годиннику, а не на сервері.
+
+   З ПОЧАТКОМ так не можна. Правила бази вмикають код опівночі за
+   UTC, тобто о 02:00 за Києвом узимку і о 03:00 влітку. До тієї
+   хвилини база відхиляє замовлення з кодом цілком, і воно
+   губиться. Тому початок — пізніша з двох меж: краще сказати «ще
+   не почався», ніж узяти код і втратити покупку. Кінець за
+   годинником покупця в Києві настає раніше, ніж у бази, — там
+   розбіжність безпечна. */
 
 function startOfDay(iso: string): Date | null {
   const d = new Date(iso + 'T00:00:00');
   return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function startsFrom(iso: string): Date | null {
+  const here = startOfDay(iso);
+  const base = new Date(iso + 'T00:00:00Z');
+  if (!here || Number.isNaN(base.getTime())) return here;
+  return here > base ? here : base;
 }
 
 function endOfDay(iso: string): Date | null {
@@ -262,7 +277,7 @@ export function promoCheck(
   }
 
   if (promo.startsAt) {
-    const from = startOfDay(promo.startsAt);
+    const from = startsFrom(promo.startsAt);
     if (from && time < from) {
       return { ok: false, reason: 'not_started', date: promo.startsAt };
     }
