@@ -30,6 +30,7 @@ export async function openBrowser({ chrome, dir }) {
   mkdirSync(profile, { recursive: true });
   const child = start('chrome', chrome, [
     '--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check',
+    '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
     '--disable-background-networking', '--disable-component-update', '--disable-sync', '--hide-scrollbars', '--lang=uk-UA',
     '--host-resolver-rules=' + PROD.map((h) => `MAP ${h} ~NOTFOUND`).join(','), 'about:blank'
   ], { dir });
@@ -74,7 +75,7 @@ export async function openBrowser({ chrome, dir }) {
   };
 }
 
-async function newPage({ send: raw, listeners, site, bank, size, shots, violation, onLoad = '' }) {
+async function newPage({ send: raw, listeners, site, bank, size, shots, violation, reroute = {}, onLoad = '' }) {
   const { browserContextId } = await raw('Target.createBrowserContext');
   const { targetId } = await raw('Target.createTarget', { url: 'about:blank', browserContextId });
   const { sessionId } = await raw('Target.attachToTarget', { targetId, flatten: true });
@@ -95,6 +96,11 @@ async function newPage({ send: raw, listeners, site, bank, size, shots, violatio
     const give = (responseCode, h, body = '') => send('Fetch.fulfillRequest', { requestId, responseCode, responseHeaders: headers(h), body: b64(body) });
     const go = (location) => give(302, { location });
 
+    // база й воркер першої доріжки → свої; сторінка підміни не бачить
+    if (reroute[u.host]) {
+      u.host = reroute[u.host];
+      return send('Fetch.continueRequest', { requestId, url: u.href });
+    }
     if (u.host === 'api.novaposhta.ua') {
       if (request.method === 'OPTIONS') return give(204, CORS);
       const body = request.postData ?? (await send('Network.getRequestPostData', { requestId }).catch(() => ({}))).postData;
@@ -115,7 +121,10 @@ async function newPage({ send: raw, listeners, site, bank, size, shots, violatio
   }
 
   listeners.set(sessionId, (method, p) => {
-    if (method === 'Fetch.requestPaused') void guard(p).catch((e) => closed || page.errors.push('сторож: ' + e.message));
+    if (method === 'Fetch.requestPaused') {
+      // сторінку закрили раніше, ніж ми відповіли, — запиту вже немає
+      void guard(p).catch((e) => closed || /Invalid InterceptionId/.test(e.message) || page.errors.push('сторож: ' + e.message));
+    }
     if (method === 'Runtime.exceptionThrown') page.errors.push(p.exceptionDetails.exception?.description?.slice(0, 400) || p.exceptionDetails.text);
     if (method === 'Runtime.consoleAPICalled' && p.type === 'error') {
       page.errors.push(p.args.map((a) => a.value ?? a.description ?? '').join(' ').slice(0, 400));
@@ -127,7 +136,10 @@ async function newPage({ send: raw, listeners, site, bank, size, shots, violatio
   await send('Runtime.enable');
   await send('Network.enable');
   // усе своє — http, усе чуже — https: локальні запити сторож не гальмує
-  await send('Fetch.enable', { patterns: [{ urlPattern: 'https://*' }] });
+  const moved = Object.entries(reroute).filter(([from, to]) => from !== to).map(([from]) => ({ urlPattern: `http://${from}/*` }));
+  await send('Fetch.enable', { patterns: [{ urlPattern: 'https://*' }, ...moved] });
+  // кілька сценаріїв водночас: кожна сторінка має думати, що вона на екрані
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true });
   // значок розробника Next висить у кутку й лізе на знімки
   await send('Page.addScriptToEvaluateOnNewDocument', {
     source: `{const s=new CSSStyleSheet();s.replaceSync('nextjs-portal{display:none!important}');document.adoptedStyleSheets=[s]}\n${onLoad}`
@@ -279,6 +291,8 @@ async function newPage({ send: raw, listeners, site, bank, size, shots, violatio
       await page.size(was);
       await sleep(150);
     },
+    /** Що назбирав значок розробника Next («1 Issue»); порожньо — нічого. */
+    issues: () => evaluate("document.querySelector('nextjs-portal')?.shadowRoot?.querySelector('[data-issues-open]')?.textContent ?? ''").catch(() => ''),
     close: async () => {
       closed = true;
       listeners.delete(sessionId);

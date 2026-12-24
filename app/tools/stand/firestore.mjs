@@ -28,12 +28,17 @@ export const unwrap = (v) =>
   : Object.values(v)[0];
 const unwrapFields = (f) => Object.fromEntries(Object.entries(f || {}).map(([k, v]) => [k, unwrap(v)]));
 
-export async function openFirestore({ java, jar, port, dir, root }) {
+export async function openFirestore({ java, jar, port, dir, root, name = 'firestore' }) {
   const project = /projectId:\s*'([^']+)'/.exec(readFileSync(join(root, 'app/lib/firebase.ts'), 'utf8'))[1];
   const host = `127.0.0.1:${port}`;
   const path = `v1/projects/${project}/databases/(default)/documents`;
   const base = `http://${host}/${path}`;
-  const child = start('firestore', java, ['-jar', jar, '--host=127.0.0.1', '--port=' + port, '--project_id=' + project], { dir, cwd: dir });
+  const child = start(name, java, ['-jar', jar, '--host=127.0.0.1', '--port=' + port, '--project_id=' + project], {
+    dir,
+    cwd: dir,
+    // з українською мовою системи емулятор падає, щойно правило відмовляє
+    env: { JAVA_TOOL_OPTIONS: '-Duser.language=en -Duser.country=US' }
+  });
 
   await until('емулятор Firestore', async () => {
     if (child.gone) throw Object.assign(new Error('емулятор упав: ' + child.log()), { fatal: true });
@@ -78,7 +83,15 @@ export async function openFirestore({ java, jar, port, dir, root }) {
       return (r?.documents || []).map((d) => ({ id: d.name.split('/').pop(), ...unwrapFields(d.fields) }));
     },
     find: async (col, field, value) => (await db.list(col)).filter((x) => x[field] === value),
-    clear: () => call('DELETE', `http://${host}/emulator/v1/projects/${project}/databases/(default)/documents`)
+    /** Прибрати все, крім каталогу й налаштувань: першу базу читає
+     *  сервер сайту, і порожньою він її побачити не має — навіть на
+     *  мить, поки поруч іде інший сценарій. */
+    clear: async () => {
+      const { collectionIds = [] } = (await call('POST', `${base}:listCollectionIds`, { pageSize: 300 })) || {};
+      for (const col of collectionIds.filter((x) => !['published', 'settings'].includes(x))) {
+        for (const { id } of await db.list(col)) await call('DELETE', `${base}/${col}/${encodeURIComponent(id)}`);
+      }
+    }
   };
   return db;
 }

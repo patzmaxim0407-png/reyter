@@ -1,5 +1,6 @@
 /* Справжній код із worker/ у справжньому workerd (miniflare).
    Назовні він не виходить: кожен fetch воркера приходить сюди. */
+import { execFileSync } from 'node:child_process';
 import { createWriteStream, existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -11,11 +12,23 @@ export const MONO_TOKEN = 'stand-mono-token';
 const plain = (html) =>
   String(html).replace(/<style[\s\S]*?<\/style>/g, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;|\u00a0/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
 
-export async function openWorker({ root, dir, port, site, db, bank, violation }) {
+let before = '';
+/** Воркер, який ще не чув про сертифікати: worker.js перед комітом, що
+ *  додав gifts.js. Сайт і воркер викладають окремо, тож день, коли
+ *  сайт новий, а воркер такий, — справжній. */
+export function oldWorker(root) {
+  if (before) return before;
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1e8 });
+  const born = git('log', '--format=%H', '--diff-filter=A', '--', 'worker/gifts.js').trim().split('\n').pop();
+  if (!born) throw new Error('в історії немає коміту, що додав worker/gifts.js');
+  return (before = git('show', born + '^:worker/worker.js'));
+}
+
+export async function openWorker({ root, dir, port, site, db, bank, violation, name = 'worker', old = false }) {
   const { Miniflare, Response } = createRequire(join(root, 'app/package.json'))('miniflare');
   const src = join(root, 'worker');
   // реєстр сертифікатів зʼявляється разом із worker/index.js; доти воркер — один файл
-  const ledger = existsSync(join(src, 'index.js')) && existsSync(join(src, 'gifts.js'));
+  const ledger = !old && existsSync(join(src, 'index.js')) && existsSync(join(src, 'gifts.js'));
   const module = (name) => ({ type: 'ESModule', path: join(src, name), contents: readFileSync(join(src, name), 'utf8') });
 
   const out = {
@@ -74,12 +87,14 @@ export async function openWorker({ root, dir, port, site, db, bank, violation })
     return json({ error: 'stand' }, 502);
   }
 
-  const log = createWriteStream(join(dir, 'logs/worker.log'));
+  const log = createWriteStream(join(dir, `logs/${name}.log`), { flags: 'a' });
   const mf = new Miniflare({
     host: '127.0.0.1',
     port,
     modulesRoot: src,
-    modules: ledger ? ['index.js', 'worker.js', 'gifts.js'].map(module) : [module('worker.js')],
+    modules: ledger
+      ? ['index.js', 'worker.js', 'gifts.js'].map(module)
+      : [old ? { ...module('worker.js'), contents: oldWorker(root) } : module('worker.js')],
     // дата з wrangler.jsonc новіша, ніж уміє тутешній workerd
     compatibilityDate: '2026-08-01',
     ...(ledger ? { durableObjects: { GIFTS: { className: 'GiftLedger', useSQLite: true } } } : {}),
@@ -118,6 +133,9 @@ export async function openWorker({ root, dir, port, site, db, bank, violation })
     ask,
     /** Те саме з ключем адмінки. */
     admin: (body) => ask({ ...body, key: ADMIN_KEY }),
-    close: () => mf.dispose()
+    close: async () => {
+      await mf.dispose();
+      log.end();
+    }
   };
 }

@@ -80,6 +80,9 @@ export function adopt(name) {
   } catch {
     return;
   }
+  /* Воркер піднімається заново перед кожним сценарієм. Номер мертвого
+     система віддасть комусь іншому — у переліку йому не місце. */
+  for (const [pid, x] of mine) if (!x.group && bornAt(pid) !== x.born) mine.delete(pid);
   for (const pid of out.split(/\s+/).map(Number).filter(Boolean)) {
     const born = bornAt(pid);
     if (born && !mine.has(pid)) mine.set(pid, { name, born, group: false });
@@ -87,15 +90,19 @@ export function adopt(name) {
   write();
 }
 
+const stop = (signal) => {
+  for (const [pid, x] of mine) if (x.group || bornAt(pid) === x.born) kill(pid, x.group, signal);
+};
+
 export async function stopAll() {
-  for (const [pid, x] of mine) kill(pid, x.group, 'SIGTERM');
+  stop('SIGTERM');
   await sleep(400);
   killNow();
 }
 
 /** Без очікувань — для обробника 'exit', де чекати вже не можна. */
 export function killNow() {
-  for (const [pid, x] of mine) kill(pid, x.group, 'SIGKILL');
+  stop('SIGKILL');
   mine.clear();
   write();
 }
