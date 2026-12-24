@@ -126,8 +126,10 @@ export function trackerSteps(
 /** Рядок під крокоміром: чого чекати на поточному кроці.
  *  У скасованого замовлення кроків немає, тож підказка заміняє
  *  собою весь крокомір — як і в старому кабінеті. */
-export function trackerHint(status: string | null | undefined, t: Translate, online = false): string {
+/** paid — гроші точно прийшли: сторінка відстеження цього не знає. */
+export function trackerHint(status: string | null | undefined, t: Translate, online = false, paid = false): string {
   if (status === 'cancelled') return t('st.cancelledFull');
+  if (online && paid && onlineStatus(status) === 'new') return t('giftpay.stNewPaid');
   if (online) return t(ONLINE_HINTS[onlineStatus(status)] ?? 'giftpay.stNew');
 
   const steps = pathSteps(t);
@@ -284,4 +286,36 @@ export function orderSums(o: Record<string, unknown>): { goods: number; promo: n
   if (!right) return { goods: 0, promo: 0, loyalty: 0, shipping: 0 };
   const loyalty = Math.min(num(o.loyaltyOff), discount);
   return { goods, promo: discount - loyalty, loyalty, shipping };
+}
+
+/* ---------- Оформлене під іншим номером ---------- */
+
+/** Чи показувати замість крокоміра «оформлено під іншим номером».
+ *  gone — номери, про які так сказав воркер. Відправлене, виконане й
+ *  скасоване веде вже магазин: там статус важливіший. */
+export function orderMoved(o: { num: string; status?: string }, gone: Readonly<Record<string, true>>): boolean {
+  return gone[o.num] === true && !['shipped', 'done', 'cancelled'].includes(o.status || 'new');
+}
+
+/** Підсумки шапки. Оформлене під іншим номером — не ще одне
+ *  замовлення. Гроші — без сплаченого сертифікатом: їх уже
+ *  враховано, коли його купували. */
+export function orderTotals(rows: readonly { due: number; moved?: boolean }[]): { orders: number; spent: number } {
+  const real = rows.filter((o) => !o.moved);
+  return { orders: real.length, spent: real.reduce((sum, o) => sum + o.due, 0) };
+}
+
+/* ---------- Скільки карткою ---------- */
+
+/** Що з грошима за замовлення — зі слів банку й реєстру. */
+export type OrderFate = 'paid' | 'back' | 'owed';
+
+/** Підпис до суми, яку сертифікат не покрив; '' — рядка немає.
+ *  «До сплати» — лише коли точно не сплачено: поруч із «Оплату
+ *  отримано» воно лякає. Не знаємо — просто кажемо, що карткою. */
+export function cardLabel(o: { due: number; status?: string; moved?: boolean; fate?: OrderFate }): '' | 'acc.paidCard' | 'giftpay.due' | 'acc.byCard' {
+  if (!(o.due > 0)) return '';
+  if (o.fate === 'paid') return 'acc.paidCard';
+  if (o.moved || o.status === 'cancelled' || o.fate === 'back') return '';
+  return o.fate === 'owed' ? 'giftpay.due' : 'acc.byCard';
 }

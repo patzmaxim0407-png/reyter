@@ -12,7 +12,7 @@ import { copyText } from '@/lib/copy';
 import { useCart } from './CartProvider';
 import * as cart from '@/lib/cart';
 import * as fb from '@/lib/firebase';
-import { orderSums, repeatOrder } from '@/lib/account';
+import { orderSums, repeatOrder, type OrderFate } from '@/lib/account';
 import { giftBuyOf } from '@/lib/gift';
 import { payAgainOrder, shipLaterLine, type PayAgainOrder } from '@/lib/gift-checkout';
 import type { Catalogue } from '@/lib/catalog';
@@ -128,7 +128,9 @@ export default function OrdersTab({
   online,
   rows,
   mode,
-  onPaid
+  onPaid,
+  onGone,
+  onFate
 }: {
   c: Catalogue;
   user: User | null | undefined;
@@ -139,6 +141,8 @@ export default function OrdersTab({
   rows: Row[] | null;
   mode: OrdersMode;
   onPaid: (num: string, sum: { off: number; due: number }) => void;
+  onGone: (num: string) => void;
+  onFate: (num: string, fate?: OrderFate) => void;
 }) {
   const { t, lang } = useLang();
   const toast = useToast();
@@ -210,6 +214,8 @@ export default function OrdersTab({
                   small
                   closed={(o.status || 'new') === 'cancelled'}
                   onPaid={o.pay.gift ? (sum) => onPaid(o.num, sum) : undefined}
+                  onGone={() => onGone(o.num)}
+                  onFate={(fate) => onFate(o.num, fate)}
                 />
               ) : null
             }

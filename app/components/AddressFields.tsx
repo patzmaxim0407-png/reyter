@@ -54,7 +54,8 @@ export default function AddressFields({
   set,
   invalid,
   prefix = 'co',
-  only
+  only,
+  errorId
 }: {
   v: AddressForm;
   set(patch: Partial<AddressForm>): void;
@@ -66,6 +67,9 @@ export default function AddressFields({
   /** Єдиний перевізник: вибирати нема з чого, тож і не питаємо.
    *  Сертифікат, наприклад, їде лише Новою Поштою по Україні. */
   only?: CarrierId;
+  /** id тексту помилки під блоком: читач екрана прочитає його разом
+   *  із містом чи відділенням, у якому вона. */
+  errorId?: string;
 }) {
   const { t, tf } = useLang();
   const intl = (only ?? v.carrier) === 'intl';
@@ -98,6 +102,7 @@ export default function AddressFields({
           placeholder={t('addr.cityPh')}
           hint={t('addr.cityHint')}
           invalid={invalid === 'city'}
+          errorId={invalid === 'city' ? errorId : undefined}
           empty="addr.noCity"
           search={async (q) => {
             const list = await npCities(q);
@@ -131,6 +136,7 @@ export default function AddressFields({
           placeholder={t('addr.branchPh')}
           hint={t('addr.branchHint')}
           invalid={invalid === 'branch'}
+          errorId={invalid === 'branch' ? errorId : undefined}
           empty="addr.noBranch"
           needFirst="addr.pickCityFirst"
           search={async (q) => {

@@ -2469,7 +2469,7 @@ function giftBill(cert, lang) {
   const en = (lang || cert.info.lang) === 'en';
   const fee = cert.kind === 'print'
     ? (en ? 'Printing' : 'Друк сертифіката')
-    : (en ? 'Digital card processing' : 'Оформлення електронного сертифіката');
+    : (en ? 'Preparing the digital gift card' : 'Оформлення електронного сертифіката');
   const goods = cert.nominal + cert.fee;
   return {
     lines: [

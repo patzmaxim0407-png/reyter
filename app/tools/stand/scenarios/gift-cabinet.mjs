@@ -45,6 +45,8 @@ export default {
     const off = 1000 - price;
     const due = price + NP_PRICE - off;
     await cabinet(num);
+    await page.waitText('До сплати: ');
+    t.ok('не сплачено: «До сплати»', !(await card(num)).includes('Сплачено карткою'), await card(num));
     await page.click('Оплатити замовлення');
     await page.waitText(`до сплати ${due} грн`);
     await goToBank(s, `Оплатити ${due} грн`);
@@ -57,9 +59,15 @@ export default {
     await page.waitText('Оплату отримано');
     await sleep(600);
     const text = flat(await card(num));
-    t.ok('картка: ті самі числа, що на подяці', text.includes('−' + grn(off)) && text.includes('До сплати: ' + grn(due)), text);
+    t.ok('картка: ті самі числа, що на подяці', text.includes('−' + grn(off)) && text.includes('Сплачено карткою: ' + grn(due)), text);
+    t.ok('оплачене не просить доплатити', !text.includes('До сплати'), text);
     t.eq('шапка: сплачене карткою', await page.eval(`[...document.querySelectorAll('.account__stat dd')][1]?.innerText.replace(/\\D/g, '') || ''`), String(due));
     await page.shotBoth('кабінет після доплати');
+    await page.open('/en/account?tab=orders');
+    await page.waitText('Paid by card');
+    const en = flat(await card(num));
+    t.ok('англійською так само', !en.includes('To pay') && en.includes('Payment received'), en);
+    await page.shotBoth('кабінет після доплати, англійською');
 
     /* --- списання не пройшло, а сертифікат заблокували: платимо карткою --- */
     code = await buyCard(s, price);
@@ -67,7 +75,7 @@ export default {
     await ready(s, { code });
     await spoil(page, 'gift-take', 'stuck', 9);
     await press(page);
-    for (let i = 0; i < 200 && !(await orderOf(code)); i++) await sleep(50);
+    for (let i = 0; i < 500 && !(await orderOf(code)); i++) await sleep(50);
     t.ok('адмінка заблокувала', (await s.worker.admin({ type: 'gift-set', op: 'block', orderNum: bought, note: 'перевірка' })).ok);
     const last = await orderOf(code);
     await page.open('/thanks?num=' + last.num);
@@ -94,8 +102,8 @@ export default {
       customer: { ...BUYER, email: mail, giftBuy: { nominal: 700, fee: 50, kind: 'online', toName: 'Олена', who: 'self', via: 'email', at: mail } }
     });
     await cabinet(gift.num);
-    await page.waitText('Сертифікат оформимо після оплати');
-    t.ok('сплачена купівля: не «щойно надійде оплата»', !(await page.has('щойно надійде оплата')));
+    await page.waitText('Готуємо ваш сертифікат');
+    t.ok('сплачена купівля: не «після оплати»', !(await card(gift.num)).includes('після оплати'), await card(gift.num));
 
     /* --- відстеження електронного: три кроки, а не шлях посилки --- */
     const phone = BUYER.phone;

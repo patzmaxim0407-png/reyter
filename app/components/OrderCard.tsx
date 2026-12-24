@@ -2,7 +2,7 @@
 
 import Tracker from './Tracker';
 import { useLang } from './LangProvider';
-import { onlineStatus, statusInfo } from '@/lib/account';
+import { cardLabel, onlineStatus, statusInfo, type OrderFate } from '@/lib/account';
 import { uah } from '@/lib/catalog';
 import type { GiftPay } from '@/lib/gift';
 import type { OrderItem } from '@/lib/types';
@@ -37,6 +37,10 @@ export interface OrderView {
   later?: string;
   /** Електронний сертифікат. */
   online?: boolean;
+  /** Те саме вже оформлено під іншим номером: цей ніхто не чекає. */
+  moved?: boolean;
+  /** Що з грошима; немає — ще не знаємо. */
+  fate?: OrderFate;
 }
 
 function human(date: string | undefined, lang: string) {
@@ -87,6 +91,7 @@ export default function OrderCard({
   /* Рядки — лише ті, що мають зміст: у замовленні без знижок і
      доставки «Сума товарів» повторила б «Разом». */
   const m = o.money;
+  const card = m?.gift ? cardLabel({ due: m.due, status: o.status, moved: o.moved, fate: o.fate }) : '';
   const rows: [string, string][] = [];
   if (m && (m.promo || m.loyalty || m.shipping)) {
     rows.push([t('cart.subtotal'), uah(m.goods, lang)]);
@@ -103,7 +108,7 @@ export default function OrderCard({
       <div className="order-card__head">
         <span className="order-card__num">
           №{o.num}
-          {showStatus ? (
+          {showStatus && !o.moved ? (
             <span
               className={
                 'order-card__status' +
@@ -118,7 +123,11 @@ export default function OrderCard({
         {date ? <span className="order-card__date">{date}</span> : null}
       </div>
 
-      {showStatus ? <Tracker status={st} online={o.online} /> : null}
+      {o.moved ? (
+        <div className="tracker tracker--moved">{t('acc.moved')}</div>
+      ) : showStatus ? (
+        <Tracker status={st} online={o.online} paid={o.fate === 'paid'} />
+      ) : null}
 
       {showStatus && o.ttn ? (
         <div className="order-card__ttn">
@@ -177,13 +186,15 @@ export default function OrderCard({
               <dd>−{uah(m.gift.off, lang)}</dd>
             </div>
           </dl>
-          <div className="order-card__total">
-            {t('giftpay.due')}: {uah(m.due, lang)}
-          </div>
+          {card ? (
+            <div className="order-card__total">
+              {t(card)}: {uah(m.due, lang)}
+            </div>
+          ) : null}
         </>
       ) : null}
 
-      {o.later ? <div className="order-card__items">{o.later}</div> : null}
+      {o.later && !o.moved ? <div className="order-card__items">{o.later}</div> : null}
 
       {onRepeat || onCopy || pay ? (
         <div className="order-card__actions">

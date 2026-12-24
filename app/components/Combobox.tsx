@@ -52,6 +52,8 @@ export default function Combobox(props: {
   hint?: string;
   disabled?: boolean;
   invalid?: boolean;
+  /** id тексту помилки, який малює сама форма. */
+  errorId?: string;
   minChars?: number;
   openOnFocus?: boolean;
   /** Ключ тексту, коли пошук нічого не дав. */
@@ -74,6 +76,7 @@ export default function Combobox(props: {
     hint,
     disabled,
     invalid,
+    errorId,
     minChars = 2,
     openOnFocus,
     empty,
@@ -249,6 +252,8 @@ export default function Combobox(props: {
           role="combobox"
           aria-expanded={listOpen}
           aria-autocomplete="list"
+          aria-invalid={errorId ? true : undefined}
+          aria-describedby={errorId}
           onChange={(e) => {
             onType(e.target.value);
             run(e.target.value);
