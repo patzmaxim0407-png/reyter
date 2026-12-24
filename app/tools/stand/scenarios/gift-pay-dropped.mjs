@@ -24,7 +24,9 @@ export default {
 
     // той самий код — в іншому замовленні: покинутий рахунок гаситься
     const other = await payCreate(s, { gift: code });
-    t.eq('код закрив інше замовлення', [other.ok, other.paid, other.gift?.off].join(), `true,true,${price}`);
+    t.eq('код закриває інше замовлення', [other.ok, other.covered, other.gift?.off].join(), `true,true,${price}`);
+    t.eq('але до запису нічого не списано', (await cert(s, code)).spends.filter((x) => x.state === 'spent').length, 0);
+    t.eq('записали — списано', (await s.worker.ask({ type: 'gift-take', orderNum: other.num, code })).ok, true);
     t.eq('старий рахунок погашено', bank.invoice(first.invoiceId).status, 'expired');
     t.eq('оплатити його вже не можна', await bank.pay(first.invoiceId), false);
     t.eq('на сертифікаті решта', await left(s, code), 1000 - price);

@@ -9,11 +9,14 @@
    ============================================================ */
 
 import { onlineStatus, trackerHint, trackerSteps } from '../lib/account.ts';
+import { getOrders, setStorage } from '../lib/cart.ts';
 import * as C from '../lib/gift-checkout.ts';
 import { giftItems } from '../lib/gift.ts';
+import { giftCheck, giftTake } from '../lib/gift-api.ts';
 import { LANGS, t as ui } from '../lib/i18n.ts';
 import { loyaltyTerms } from '../lib/loyalty-terms.ts';
-import { orderDoc } from '../lib/order-doc.ts';
+import { workerBody } from '../lib/notify.ts';
+import { orderDoc, orderDocId, writeKeyedDoc } from '../lib/order-doc.ts';
 import { orderNumber, withoutShipping, type Order } from '../lib/order.ts';
 import { payCreate, type PayInvoice } from '../lib/pay.ts';
 
@@ -38,8 +41,15 @@ same('поле: недописаний сертифікат не йде в пр�
 same('поле: промокод', C.readCode(' xmas 10 '), { kind: 'promo', code: 'XMAS10' });
 same('поле: коротке RG — ще промокод', C.readCode('RG10'), { kind: 'promo', code: 'RG10' });
 same('поле: порожнє', C.readCode('   '), null);
+for (const text of [`Код: ${A}`, `${A} на 1000 грн`, `${A} ${A}`, A + A, 'РГ-4K7PM-9QXTD', 'рг 4к7рм 9qхтd', `Ваш сертифікат:\n«${A}».`, 'RG 10 знижка, RG-4K7PM-9QXTD']) {
+  same(`поле, вставлене: ${JSON.stringify(text)}`, C.readCode(text), { kind: 'gift', code: A });
+}
+same('поле: недописаний із підписом', C.readCode('Код: RG-4K7PM-9QX'), { kind: 'gift', code: '' });
+same('поле: зайвий знак — не вгадуємо', C.readCode(A + 'A'), { kind: 'gift', code: '' });
+same('поле: без RG — спершу промокод', C.readCode('4k7pm-9qxtd'), { kind: 'promo', code: '4K7PM-9QXTD', maybe: A });
+same('поле: звичайний промокод сертифікатом не вважаємо', [C.readCode('WELCOME10'), C.readCode('BERG-2026')], [{ kind: 'promo', code: 'WELCOME10' }, { kind: 'promo', code: 'BERG-2026' }]);
 same('незнайома причина — технічна, а не «немає такого»', C.giftReasonKey('teapot'), 'giftpay.offline');
-for (const r of ['shape', 'missing', 'blocked', 'empty', 'offline', 'retry', 'old', 'spent', 'changed']) {
+for (const r of ['shape', 'missing', 'blocked', 'empty', 'offline', 'retry', 'old', 'changed', 'prices', 'theirs', 'unsent', 'notTaken', 'typed', 'typedSkip', 'atBranch', 'checking']) {
   for (const lang of LANGS) {
     const text = ui('giftpay.' + r, lang);
     ok(`текст ${r} (${lang})`, text !== 'giftpay.' + r && text.length > 15);
@@ -53,10 +63,8 @@ same('повністю, решта лишається', C.giftSplit(1000, 0, { l
 same('рівно', C.giftSplit(1000, 0, { left: 1000 }), { off: 1000, due: 0, after: 0 });
 same('доставку сертифікат не покриває', C.giftSplit(1000, 80, { left: 5000 }), { off: 1000, due: 80, after: 4000 });
 same('товар за нуль — списувати нічого', C.giftSplit(0, 80, { left: 500 }), { off: 0, due: 80, after: 500 });
-const quote = { goods: 1000, shipping: 0, off: 700, due: 370 };
-same('названа воркером сума діє', C.giftSplit(1000, 0, { left: 700, quote }).due, 370);
-same('і не діє, щойно кошик інший', C.giftSplit(900, 0, { left: 700, quote }).due, 200);
-same('і щойно інша доставка', C.giftSplit(1000, 80, { left: 700, quote }).due, 380);
+same('частину тримає чуже замовлення', C.giftSplit(1000, 0, { left: 700, can: 200 }), { off: 200, due: 800, after: 500 });
+same('товарів менше, ніж вільно', C.giftSplit(150, 0, { left: 700, can: 200 }), { off: 150, due: 0, after: 550 });
 
 /* ---------- Відповідь воркера ---------- */
 
@@ -64,137 +72,200 @@ const bill = (x: Partial<PayInvoice>): PayInvoice => ({
   ok: true, invoiceId: 'inv', pageUrl: 'https://bank/inv', amount: 0, error: '', paid: false, ...x
 });
 const gift = { code: A, left: 700 };
-const seen = { goods: 1000, shipping: 0, gift };
+const seen = { subtotal: 1000, discount: 0, shipping: 0, gift };
 const verdict = (x: Partial<PayInvoice>, s = seen) => C.giftVerdict(bill(x), s);
 const paid = (off: number, left: number) => ({ paid: true, invoiceId: '', pageUrl: '', gift: { code: A, off, left } });
+const covered = (off: number, left: number) => ({ ...paid(off, left), paid: false, covered: true });
 
-same('збіглось — пишемо', verdict({ amount: 300, gift: { code: A, off: 700, left: 0 } }), { do: 'write', off: 700, left: 0 });
+same('збіглось — пишемо', verdict({ amount: 300, gift: { code: A, off: 700, left: 0 } }), { do: 'write', off: 700 });
 same('списалось менше — питаємо', verdict({ amount: 600, gift: { code: A, off: 400, left: 0 } }),
   { do: 'ask', gift: { code: A, left: 400 } });
-same('off той самий, а рахунок більший — теж питаємо', verdict({ amount: 370, gift: { code: A, off: 700, left: 0 } }),
-  { do: 'ask', gift: { code: A, left: 700, quote: { goods: 1000, shipping: 0, off: 700, due: 370 } } });
+same('решту тримає чуже замовлення — питаємо, і друге натискання проходить', (() => {
+  const x = { amount: 800, gift: { code: A, off: 200, left: 500 } };
+  const v = verdict(x);
+  return [v, v.do === 'ask' && verdict(x, { ...seen, gift: v.gift }).do];
+})(), [{ do: 'ask', gift: { code: A, left: 700, can: 200 } }, 'write']);
+same('рахунок не з наших чисел — перечитати ціни', verdict({ amount: 370, gift: { code: A, off: 700, left: 0 } }), { do: 'stale', gift: { code: A, left: 700 } });
+const sums = (goods: number, discount: number, shipping: number) => ({ amount: goods - discount + shipping - 700, sums: { goods, discount, promoOff: discount, loyalty: 0, shipping }, gift: { code: A, off: 700, left: 0 } });
+same('товари, знижка, доставка в рахунку ті самі', verdict(sums(1000, 0, 0)).do, 'write');
+for (const [name, x] of [['ціна', sums(1100, 0, 0)], ['знижка', sums(1100, 100, 0)], ['доставка', sums(920, 0, 80)]] as const) {
+  same(`у рахунку інша ${name} — не пишемо, навіть якщо сума та сама`, verdict(x).do, 'stale');
+}
 same('старий воркер: рахунок на повну суму', verdict({ amount: 1000 }), { do: 'old' });
 same('відповідь про чужий код', verdict({ amount: 300, gift: { code: B, off: 700, left: 0 } }), { do: 'old' });
 same('немає звʼязку', verdict({ ok: false }), { do: 'fail' });
 same('ok без сторінки банку', verdict({ pageUrl: '', amount: 300, gift: { code: A, off: 700, left: 0 } }), { do: 'fail' });
 same('сертифікат відмовив', verdict({ ok: false, giftError: true, reason: 'empty' }), { do: 'drop' });
 same('збій реєстру чи банку сертифіката не знімає', verdict({ ok: false, giftError: true, reason: 'off' }), { do: 'off' });
-same('промокод закрив усе — off нуль, але це успіх', verdict(paid(0, 700), { ...seen, goods: 0 }), { do: 'write', off: 0, left: 700 });
+same('промокод закрив усе — off нуль, але це успіх', verdict(covered(0, 700), { ...seen, discount: 1000 }), { do: 'write', off: 0 });
 same('причина — словами воркера', C.giftRefusal({ reason: 'empty', error: 'Саме оплачують' }, 'uk'), 'Саме оплачують');
 same('англійською — своя', C.giftRefusal({ reason: 'empty', error: 'Саме оплачують' }, 'en'), ui('giftpay.empty', 'en'));
 same('номер зайнятий', verdict({ ok: false, giftError: true, reason: 'num' }), { do: 'num' });
 same('номер уже оплачено — він чужий', verdict({ ok: false, paidAlready: true }), { do: 'num' });
-const full = { goods: 1000, shipping: 0, gift: { code: A, left: 5000 } };
-same('закрито повністю', verdict(paid(1000, 4000), full), { do: 'write', off: 1000, left: 4000 });
-same('списано за дешевший кошик — не віддаємо різницю', verdict(paid(600, 4400), full), { do: 'spent', off: 600 });
-same('доставку додали після списання', verdict(paid(1000, 4000), { ...full, shipping: 80 }), { do: 'spent', off: 1000 });
+const full = { ...seen, gift: { code: A, left: 5000 } };
+same('закрито повністю: відкладено', verdict(covered(1000, 4000), full), { do: 'write', off: 1000 });
+same('закрито повністю: уже списано', verdict(paid(1000, 4000), full), { do: 'write', off: 1000 });
+same('подешевшало — у базу не пишемо', verdict({ ...covered(800, 4200), sums: { goods: 800, discount: 0, promoOff: 0, loyalty: 0, shipping: 0 } }, full).do, 'stale');
+same('списане за інше — номер не наш', verdict(paid(600, 4400), full), { do: 'num' });
+
 {
-  const v = verdict({ amount: 370, gift: { code: A, off: 700, left: 0 } });
-  ok('друге натискання з новою сумою проходить', v.do === 'ask' &&
-    verdict({ amount: 370, gift: { code: A, off: 700, left: 0 } }, { ...seen, gift: v.gift }).do === 'write');
+  // ціни не зійшлись і після перечитування: друге натискання — згода на числа воркера
+  const x = { ...covered(738, 4262), sums: { goods: 820, discount: 82, promoOff: 82, loyalty: 0, shipping: 0 } };
+  const v = verdict(x, full);
+  same('згода на числа воркера', v.do === 'stale' && v.sums && verdict(x, { subtotal: v.sums.goods, discount: v.sums.discount, shipping: 0, gift: v.gift }).do, 'write');
 }
 
-/* ---------- Реєстр і загублена відповідь ---------- */
+/* ---------- Номер і повтори ---------- */
 
-/** Модель hold: списання за номером, повтор нічого не додає. */
-function ledger(nominal: number) {
-  const rows = new Map<string, { code: string; off: number; spent: boolean }>();
-  const left = () => nominal - [...rows.values()].reduce((n, r) => n + r.off, 0);
-  let invoices = 0;
-  return {
-    rows,
-    left,
-    hold(num: string, code: string, want: number, shipping = 0): PayInvoice {
-      const was = rows.get(num);
-      if (was && was.code !== code) return bill({ ok: false, giftError: true, reason: 'num' });
-      if (!was?.spent) {
-        rows.delete(num);
-        const off = Math.min(want, left());
-        rows.set(num, { code, off, spent: off === want && !shipping });
-      }
-      const r = rows.get(num)!;
-      return r.spent
-        ? bill(paid(r.off, left()))
-        : bill({ invoiceId: 'inv' + ++invoices, amount: want - r.off + shipping, gift: { code, off: r.off, left: left() } });
-    }
-  };
-}
 const LOST = bill({ ok: false, invoiceId: '', pageUrl: '' });
 let seq = 0;
 const newNum = () => 'R-261224-' + (10000 + ++seq);
-
-/** Сховище вкладки. */
-function tab() {
-  const box = new Map<string, string>();
-  return { getItem: (k: string) => box.get(k) ?? null, setItem: (k: string, v: string) => void box.set(k, v) };
+function box(init: Record<string, string> = {}) {
+  const m = new Map(Object.entries(init));
+  return { m, getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) };
 }
-
-for (const [name, goods, nominal] of [['повне', 1000, 5000], ['часткове', 1000, 700]] as const) {
-  const reg = ledger(nominal);
-  const store = tab();
-  const attempt = (lose: boolean) =>
-    C.giftBill({
-      goods, shipping: 0, gift: { code: A, left: nominal },
-      memo: C.giftTryRead(store),
-      save: (m) => C.giftTrySave(m, store),
-      newNum,
-      create: async (num) => {
-        const r = reg.hold(num, A, goods);
-        return lose ? LOST : r;
-      }
-    });
-  const first = await attempt(true);
-  same(`${name}: відповідь загубилась — не пишемо`, first.verdict.do, 'fail');
-  // нове читання зі сховища — те саме, що перезавантаження сторінки
-  const second = await attempt(false);
-  same(`${name}: повтор проходить`, second.verdict.do, 'write');
-  same(`${name}: номер той самий`, second.num, first.num);
-  same(`${name}: списано раз`, [reg.rows.size, reg.left()], [1, nominal - Math.min(goods, nominal)]);
-}
-
-same('після збою списане лишається нашим', C.giftUsable(4000, { ok: true, paid: true, amount: 0, gift: { off: 1000 } }), 5000);
-same('ще не списане вже є в залишку', C.giftUsable(700, { ok: true, paid: false, amount: 0, gift: { off: 700 } }), 700);
-same('оплачене карткою — вже інше замовлення', C.giftUsable(0, { ok: true, paid: true, amount: 300, gift: { off: 700 } }), 0);
-same('реєстр мовчить', C.giftUsable(0, { ok: false, paid: false, amount: 0 }), 0);
-
-/* ---------- Номери й рахунки ---------- */
+const cart = { code: A, promo: '', loyalty: false, shipping: 0, items: [{ id: 'A1', size: 'M', qty: 1 }], phone: '+380 50 111 22 33', email: 'a@b.co', address: 'Львів, №1' };
 {
-  const reg = ledger(5000);
-  reg.hold('R-261224-55555', B, 100);
+  const store = box();
+  const day = 24 * 3600_000;
+  const asked: { num: string; previous: string[] }[] = [];
+  const go = async (over: object = {}, answer = bill({ ...covered(1000, 4000) }), now = 1e12, more: object = {}) => {
+    await C.giftBill({
+      ...full, ...more, store, now, newNum, print: C.giftPrint({ ...cart, ...over }),
+      create: async (num, previous) => (asked.push({ num, previous }), answer)
+    });
+    return asked.at(-1)!.num;
+  };
+  const first = await go({}, LOST);
+  same('відповідь загубилась — номер той самий, хай і в новій вкладці', await go(), first);
+  same('телефон записано інакше — людина та сама', await go({ phone: '0501112233' }), first);
+  for (const [name, over] of [
+    ['кількість', { items: [{ id: 'A1', size: 'M', qty: 2 }] }], ['розмір', { items: [{ id: 'A1', size: 'L', qty: 1 }] }],
+    ['телефон', { phone: '+380671112233' }], ['адреса', { address: 'Київ, №2' }], ['доставка в сумі', { shipping: 80 }]
+  ] as const) {
+    const was = await go();
+    ok(`інше замовлення (${name}) — інший номер`, (await go(over)) !== was);
+  }
+  const was = await go();
+  same('за добу ще той самий', await go({}, undefined, 1e12 + day - 1), was);
+  ok('через добу вже новий', (await go({}, undefined, 1e12 + day + 1)) !== was);
+
+  C.giftTryDone(store);
+  const one = await go({}, bill({ invoiceId: 'x', amount: 300, gift: { code: A, off: 700, left: 0 } }), 1e12, { gift });
+  same('рахунок є, а замовлення ще не писали — номер той самий, попередній рахунок гасимо',
+    [await go({}, LOST, 1e12, { gift }), asked.at(-1)!.previous], [one, ['x']]);
+  C.giftTryDone(store);
+  const w = await go();
+  ok('уже пробували записати з іншими сумами — номер новий', (await go({}, undefined, 1e12, { subtotal: 1200 })) !== w);
+  C.giftTryDone(store);
+  C.giftTryTold('чужий', store);
+  ok('магазину вже сказали — лише про цей номер', !C.giftTryRead(store).told);
+  const told = await go();
+  C.giftTryTold(told, store);
+  ok('магазину вже сказали', C.giftTryRead(store).told === true);
+  await go({ address: 'Київ' });
+  ok('про нове замовлення ще ні', !C.giftTryRead(store).told);
+  C.giftTryDone(store);
+  same('записане — забуто', C.giftTryRead(store), { num: '', print: '', at: 0, previous: [] });
+}
+same('криве сховище не валить форму', C.giftTryRead(box({ 'reyter:gift-try': '{"num":5,"previous":"a"}' })), { num: '', print: '', at: 0, previous: [] });
+{
   const nums = ['R-261224-55555', 'R-261224-66666'];
-  const memo: C.GiftTry = { nums: {}, previous: [] };
   const r = await C.giftBill({
-    goods: 1000, shipping: 0, gift: { code: A, left: 4900 }, memo, save() {},
-    newNum: () => nums.shift()!, create: async (num) => reg.hold(num, A, 1000)
+    ...full, print: 'x', store: box(), newNum: () => nums.shift()!,
+    create: async (num) => num.endsWith('55555') ? bill({ ok: false, giftError: true, reason: 'num' }) : bill(covered(1000, 4000))
   });
   same('зайнятий номер міняємо самі', [r.num, r.verdict.do], ['R-261224-66666', 'write']);
-}
-{
   let calls = 0;
-  const r = await C.giftBill({
-    goods: 1000, shipping: 0, gift, memo: { nums: {}, previous: [] }, save() {}, newNum,
-    create: async () => (calls++, bill({ ok: false, giftError: true, reason: 'num' }))
-  });
-  same('і не без кінця', [calls, r.verdict.do], [2, 'fail']);
+  const no = await C.giftBill({ ...full, print: 'x', store: box(), newNum, create: async () => (calls++, bill({ ok: false, giftError: true, reason: 'num' })) });
+  same('і не без кінця', [calls, no.verdict.do], [2, 'fail']);
 }
-{
-  const memo: C.GiftTry = { nums: {}, previous: [] };
-  const sent: string[][] = [];
-  const answers = [bill({ invoiceId: 'full', amount: 1000 }), bill({ invoiceId: 'new', amount: 300, gift: { code: A, off: 700, left: 0 } })];
-  const run = () => C.giftBill({
-    goods: 1000, shipping: 0, gift, memo, save() {}, newNum,
-    create: async (_n, previous) => (sent.push(previous), answers.shift()!)
-  });
-  same('старий воркер — не успіх', (await run()).verdict.do, 'old');
-  await run();
-  same('його рахунок гасимо наступним запитом', sent, [[], ['full']]);
-  memo.nums[B] = 'R-261224-77777';
-  C.giftTryDone(memo, A);
-  same('записане замовлення звільняє лише свій номер', memo, { nums: { [B]: 'R-261224-77777' }, previous: [] });
-}
-same('криве сховище не валить форму', C.giftTryRead({ getItem: () => '{"nums":{"x":1},"previous":"a"}', setItem() {} }), { nums: {}, previous: [] });
 ok('номер із сертифікатом — пʼять цифр', /^R-\d{6}-\d{5}$/.test(orderNumber(new Date(), undefined, { digits: 5 })));
 ok('звичайний — три', /^R-\d{6}-\d{3}$/.test(orderNumber(new Date())));
+
+/* ---------- Один документ на замовлення ---------- */
+{
+  const KEY = '0123456789abcdef0123';
+  same('id: сертифікат, купівля, звичайне', [
+    orderDocId({ num: 'R-1', customer: { gift: { code: A, off: 5 } } }, KEY), orderDocId({ num: 'G-261224-10001' }, KEY),
+    orderDocId({ num: 'R-1', customer: {} }, KEY), orderDocId({ num: 'G-261224-10001' }, '')
+  ], ['R-1-0123456789ab', 'G-261224-10001-0123456789ab', '', '']);
+
+  const denied = Object.assign(new Error('ні'), { code: 'permission-denied' });
+  /** База: новий документ приймає, наявний переписати не дає. */
+  const base = (good = (_: object) => true) => {
+    const docs = new Map<string, object>();
+    return { docs, set: async (x: Record<string, unknown>) => { if (docs.has('k') || !good(x)) throw denied; docs.set('k', x); } };
+  };
+  const D = { num: 'R-1', promoOff: 1 };
+  const code = (p: Promise<unknown>) => p.then((x) => x, (e) => e.code ?? 'інше');
+  {
+    const b = base(); const store = box();
+    void writeKeyedDoc(async (x) => { await b.set(x); return new Promise(() => {}); }, D, 'k', store);
+    await new Promise((r) => setTimeout(r));
+    same('записано, а відповідь не прийшла: повтор — успіх, документ один', [await code(writeKeyedDoc(b.set, D, 'k', store)), b.docs.size], ['k', 1]);
+  }
+  {
+    const b = base(() => false); const store = box();
+    same('перша в житті спроба й відмова — справжня', await code(writeKeyedDoc(b.set, D, 'k', store)), 'permission-denied');
+    same('і вдруге теж: позначку прибрано', await code(writeKeyedDoc(b.set, D, 'k', store)), 'permission-denied');
+  }
+  {
+    const b = base((x) => !('promoOff' in x)); const store = box();
+    same('старі правила: повтор без розкладеної знижки', [await code(writeKeyedDoc(b.set, D, 'k', store)), b.docs.get('k')], ['k', { num: 'R-1' }]);
+  }
+  {
+    // перша стояла в черзі без звʼязку, і база відхилила її аж тепер
+    const b = base(() => false); const store = box();
+    let wake = () => {};
+    const slow = writeKeyedDoc(async (x) => { await new Promise<void>((r) => (wake = r)); await b.set(x); }, { num: 'R-1' }, 'k', store).catch(() => {});
+    await new Promise((r) => setTimeout(r));
+    const second = writeKeyedDoc(async (x) => { wake(); await new Promise((r) => setTimeout(r, 5)); wake(); await new Promise((r) => setTimeout(r, 5)); await b.set(x); }, D, 'k', store);
+    same('запізніла відмова не видає себе за запис', [await code(second), await slow], ['permission-denied', undefined]);
+  }
+  same('криве сховище не заважає записати', await code(writeKeyedDoc(base().set, D, 'k', box({ 'reyter:order-sent': '{"a":1}' }))), 'k');
+}
+
+/* ---------- Списання й межі часу ---------- */
+{
+  const real = globalThis.fetch;
+  const run = async <T,>(answers: (object | 'lost')[], fn: () => Promise<T>) => {
+    let n = 0;
+    globalThis.fetch = (async () => {
+      const x = answers[Math.min(n++, answers.length - 1)];
+      if (x === 'lost') throw new TypeError('немає');
+      return new Response(JSON.stringify(x));
+    }) as typeof fetch;
+    const out = await fn();
+    globalThis.fetch = real;
+    return { out, n };
+  };
+  const take = () => giftTake('https://w.test', { orderNum: 'R-1', code: A });
+  const yes = { ok: true, gift: { off: 1000, left: 500 } };
+  const a = await run(['lost', { ok: false, reason: 'off' }, yes], take);
+  same('списання: до трьох спроб', [a.n, a.out.ok, a.out.off, a.out.left], [3, true, 1000, 500]);
+  const b = await run(['lost'], take);
+  same('списання: мовчить — не вигадуємо причини', [b.n, b.out.ok, b.out.reason], [3, false, 'off']);
+  const c = await run([{ ok: false, reason: 'empty', left: 1000, error: 'Порожньо' }], take);
+  same('списання: відмову не повторюємо, left її не скасовує', [c.n, c.out.ok, c.out.reason], [1, false, 'empty']);
+  same('списання: чому — словами', [C.giftTakeRefusal(c.out, 'uk'), C.giftTakeRefusal(c.out, 'en'), C.giftTakeRefusal({ reason: 'back', error: 'x' }, 'en')],
+    ['Порожньо', ui('giftpay.empty', 'en'), ui('giftpay.notNow', 'en')]);
+
+  const waits: (number | undefined)[] = [];
+  const timer = globalThis.setTimeout;
+  const spy = async (fn: () => Promise<unknown>) => {
+    globalThis.setTimeout = ((f: () => void, ms?: number) => (waits.push(ms), timer(f, ms))) as never;
+    await run([yes], fn);
+    globalThis.setTimeout = timer;
+  };
+  await spy(() => giftCheck('https://w.test', A));
+  await spy(() => payCreate('https://w.test', { orderNum: 'R-1', items: [], gift: A }));
+  await spy(take);
+  const n = waits.length;
+  await spy(() => payCreate('https://w.test', { orderNum: 'R-1', items: [] }));
+  same('межі часу: перевірка, рахунок, списання; звичайний рахунок — без межі', [waits.slice(0, n), waits.length - n], [[15000, 40000, 10000], 0]);
+  same('не дочекались — undefined', await C.within(new Promise(() => {}), 5), undefined);
+}
 
 /* ---------- Що лягає в замовлення ---------- */
 
@@ -205,6 +276,10 @@ const plain: Order = {
   customer: { name: 'Олена', phone: '+380501112233', email: 'a@b.co' } as Order['customer']
 };
 const mine = C.withGift(plain, 'R-261224-12345', { code: A, off: 700 }, t);
+{
+  const w = C.withSums(plain, { goods: 1200, discount: 150, promoOff: 120, loyalty: 30, shipping: 80 });
+  same('замовлення за числами воркера', [w.subtotal, w.discount, w.promoOff, w.loyaltyOff, w.total], [1200, 150, 120, 30, 1130]);
+}
 same('у customer.gift — код і off воркера', mine.customer.gift, { code: A, off: 700 });
 same('сума замовлення повна', [mine.total, mine.discount], [980, 100]);
 ok('текст знає новий номер і доплату', !!mine.message?.includes('R-261224-12345') &&
@@ -236,6 +311,7 @@ async function sentBy(input: Parameters<typeof payCreate>[1]) {
 {
   const o = C.payAgainOrder({ ...plain, loyaltyOff: 40 });
   const body = await sentBy(C.payAgainInput(o, ctx));
+  ok('телефон шлемо', body.phone === '+380501112233');
   same('звичайне: усе для тієї самої суми',
     [body.promo, body.shipping, body.idToken, body.loyalty, body.previousInvoiceIds, body.items],
     ['XMAS10', 80, 'tok', true, ['old'], [{ id: 'A1', size: 'M', qty: 2 }]]);
@@ -266,12 +342,35 @@ same('повтор: старий воркер', again({ amount: 1000 }), 'old');
 same('повтор: сертифікат відмовив', again({ ok: false, giftError: true, reason: 'empty' }), 'nogift');
 same('повтор: технічний збій — ще раз, а не повна сума', again({ ok: false, giftError: true, reason: 'off' }), 'fail');
 same('повтор: уже оплачено', again({ ok: false, paidAlready: true }), 'paid');
+same('повтор: сертифікат закриває — лишилось списати', again({ covered: true, pageUrl: '', gift: { code: A, off: 1000, left: 0 } }, 0), 'take');
 same('повтор: усе закрив сертифікат', again({ paid: true, pageUrl: '', gift: { code: A, off: 1000, left: 0 } }, 0), 'paid');
 same('повтор: списав менеджер — суму спершу показуємо', again({ amount: 300, gift: { code: '', off: 700, left: 0 } }, 1000, false), 'ask');
 same('повтор: немає звʼязку', again({ ok: false, pageUrl: '' }), 'fail');
 same('повтор без сертифіката на повну суму', again({ amount: 1000 }, 1000, false), 'go');
 
+/* ---------- Доставка у відділенні ---------- */
+{
+  const later = (shipLater: unknown, more: object = {}) => ({ ...mine, shipping: 0, ...more, customer: { ...mine.customer, shipLater } }) as Order;
+  same('доставка у відділенні: рядок', [C.shipLaterLine(later(94), 'uk'), C.shipLaterLine(later(94), 'en')],
+    ['Доставку (≈94 грн) оплатите у відділенні при отриманні.', 'You will pay for delivery (≈UAH 94) at the branch on pickup.']);
+  same('суми не знали — без неї', C.shipLaterLine(later(true), 'uk'), t('giftpay.atBranchPlain'));
+  same('безкоштовна, сплачена, звичайне замовлення, порожньо — мовчимо', [later(undefined), later(94, { shipping: 94 }), { ...plain, shipping: 0 }, null].map((o) => C.shipLaterLine(o, 'uk')), ['', '', '', '']);
+  const body = (o: Order) => workerBody(o, 'uk', t) as Record<string, unknown>;
+  same('у лист', [body(later(94)).shipLater, 'shipLater' in body(later(true)), 'shipLater' in body({ ...plain, shipping: 0 })], ['≈94 грн', false, false]);
+  const buy = (kind: 'print' | 'online', who: 'self' | 'other') => ({ num: 'G-261224-1', shipping: 0, items: giftItems(1000, kind), customer: { giftBuy: { nominal: 1000, kind, who, toName: 'О', ...(kind === 'online' ? { via: 'telegram', at: '@olena' } : { receiver: { name: 'Olena', phone: '1' } }) } } });
+  same('друкований собі — так, електронний і чужому — ні', [buy('print', 'self'), buy('online', 'self'), buy('print', 'other')].map((o) => !!C.shipLaterLine(o, 'uk')), [true, false, false]);
+  const en = (workerBody({ ...plain, ...buy('online', 'other') } as never, 'en', (k) => ui(k, 'en')) as { giftBuy: { to: string; toBuyer: string } }).giftBuy;
+  same('куди надіслати: магазину — українською, покупцеві — його мовою', [en.to, en.toBuyer], [t('gift.toMessenger').replace('{via}', 'Telegram') + ' @olena', ui('gift.toMessenger', 'en').replace('{via}', 'Telegram') + ' @olena']);
+}
+
 /* ---------- Кабінет і умови ---------- */
+
+for (const bad of ['{"a":1}', '"x"', '5', '[null,3,"a",{"num":"R-1"}]']) {
+  setStorage(box({ 'reyter:orders': bad }));
+  same(`зіпсована історія ${bad}`, getOrders().map((o) => o.num), bad.startsWith('[') ? ['R-1'] : []);
+}
+setStorage(null);
+ok('купівля: підказка не бреше сплаченому', !/щойно надійде|once it is paid/.test(ui('giftpay.stNew', 'uk') + ui('giftpay.stNew', 'en')));
 
 same('електронний: три кроки', trackerSteps('confirmed', t, true).map((s) => s.id), ['new', 'confirmed', 'done']);
 same('електронний: «Відправлено» — ще не крок назад', [onlineStatus('shipped'), trackerSteps('shipped', t, true)[1].current], ['confirmed', true]);

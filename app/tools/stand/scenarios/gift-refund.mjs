@@ -23,7 +23,8 @@ export default {
     const b = buyNum();
     const codeB = await buyCard(s, 1000, b);
     const used = await payCreate(s, { gift: codeB });
-    t.eq('перед поверненням ним заплатили', used.paid, true);
+    const took = await s.worker.ask({ type: 'gift-take', orderNum: used.num, code: codeB });
+    t.eq('перед поверненням ним заплатили', [used.covered, took.ok].join(), 'true,true');
     bank.knobs.lose = true;
     const back = await s.worker.admin({ type: 'pay-refund', invoiceId: invoiceOf(b) });
     t.ok('адмінка повернула', back.ok, back.error);

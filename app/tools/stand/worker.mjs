@@ -26,7 +26,8 @@ export function oldWorker(root) {
 
 export async function openWorker({ root, dir, port, site, db, bank, violation, name = 'worker', old = false }) {
   const { Miniflare, Response } = createRequire(join(root, 'app/package.json'))('miniflare');
-  const src = join(root, 'worker');
+  // STAND_WORKER — тека з іншою версією воркера: його пишуть окремою гілкою
+  const src = process.env.STAND_WORKER || join(root, 'worker');
   // реєстр сертифікатів зʼявляється разом із worker/index.js; доти воркер — один файл
   const ledger = !old && existsSync(join(src, 'index.js')) && existsSync(join(src, 'gifts.js'));
   const module = (name) => ({ type: 'ESModule', path: join(src, name), contents: readFileSync(join(src, name), 'utf8') });

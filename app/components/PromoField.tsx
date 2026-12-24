@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useRef, useState } from 'react';
+import { useId, useRef } from 'react';
 import { useLang } from './LangProvider';
 import type { Promo } from '@/lib/promo';
 import { uah } from '@/lib/catalog';
@@ -46,8 +46,10 @@ export default function PromoField({
   discount,
   partial,
   gift,
+  code,
   message,
   busy,
+  onCode,
   onApply,
   onDropPromo,
   onDropGift
@@ -57,23 +59,24 @@ export default function PromoField({
   partial: boolean;
   /** off — скільки з нього спишеться за цей кошик. */
   gift: { code: string; left: number; off: number } | null;
+  /** Вписане в поле. Його тримає сторінка: про код, забутий без
+   *  «Застосувати», вона мусить знати перед оплатою. */
+  code: string;
   message: { ok: boolean; text: string } | null;
   busy: boolean;
-  /** false — код не прийнято: лишаємо його в полі, щоб виправити
-   *  одну літеру, а не набирати все наново. */
-  onApply(raw: string): Promise<boolean>;
+  onCode(raw: string): void;
+  onApply(): Promise<unknown>;
   onDropPromo(): void;
   onDropGift(): void;
 }) {
   const { t, lang } = useLang();
-  const [code, setCode] = useState('');
   const input = useRef<HTMLInputElement>(null);
   const hint = useId();
   const label = t(promo ? 'giftpay.field' : gift ? 'promo.placeholder' : 'giftpay.placeholder');
 
   async function apply() {
     if (busy || !code.trim()) return;
-    if (await onApply(code)) setCode('');
+    await onApply();
     input.current?.focus();
   }
 
@@ -112,7 +115,7 @@ export default function PromoField({
             aria-describedby={message ? hint : undefined}
             autoComplete="off"
             spellCheck={false}
-            onChange={(e) => setCode(e.target.value)}
+            onChange={(e) => onCode(e.target.value)}
             onKeyDown={(e) => {
               // інакше Enter у цьому полі відправляв би всю форму
               if (e.key !== 'Enter') return;

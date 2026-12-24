@@ -14,9 +14,9 @@ import * as cart from '@/lib/cart';
 import * as fb from '@/lib/firebase';
 import { repeatOrder } from '@/lib/account';
 import { giftBuyOf } from '@/lib/gift';
-import { payAgainOrder, type PayAgainOrder } from '@/lib/gift-checkout';
+import { payAgainOrder, shipLaterLine, type PayAgainOrder } from '@/lib/gift-checkout';
 import type { Catalogue } from '@/lib/catalog';
-import type { OrderItem } from '@/lib/types';
+import type { Lang, OrderItem } from '@/lib/types';
 
 /* ============================================================
    Історія замовлень
@@ -41,6 +41,23 @@ export interface Row extends OrderView {
   pay: PayAgainOrder;
   /** Скільки з суми заплатили грошима, а не сертифікатом. */
   due: number;
+  /** Доставка, яку ще платити у відділенні, — обома мовами. */
+  shipLater: Record<Lang, string>;
+}
+
+/** Що про оплату каже реєстр: у документі лишається те, що було при
+ *  оформленні, а доплатити могли вже іншу суму. */
+export type PaidNow = Record<string, { off: number; due: number }>;
+
+export function withPaid(row: Row, paid: PaidNow): Row {
+  const sum = paid[row.num];
+  const gift = row.money?.gift;
+  if (!sum || !row.money || !gift) return row;
+  return {
+    ...row,
+    due: sum.due,
+    money: { ...row.money, gift: sum.off ? { ...gift, off: sum.off } : null, due: sum.due }
+  };
 }
 
 export type OrdersMode = 'cloud' | 'local' | 'down';
@@ -61,6 +78,7 @@ export function toRow(o: Record<string, unknown>): Row {
     payInvoiceId: typeof o.payInvoiceId === 'string' ? o.payInvoiceId : '',
     pay,
     due: pay.due,
+    shipLater: { uk: shipLaterLine(o, 'uk'), en: shipLaterLine(o, 'en') },
     money: {
       goods: Number(o.subtotal) || 0,
       discount: Number(o.discount) || 0,
@@ -111,7 +129,8 @@ export default function OrdersTab({
   user,
   online,
   rows,
-  mode
+  mode,
+  onPaid
 }: {
   c: Catalogue;
   user: User | null | undefined;
@@ -121,6 +140,7 @@ export default function OrdersTab({
      та два різні числа на одному екрані. */
   rows: Row[] | null;
   mode: OrdersMode;
+  onPaid: (num: string, sum: { off: number; due: number }) => void;
 }) {
   const { t, lang } = useLang();
   const toast = useToast();
@@ -173,7 +193,7 @@ export default function OrdersTab({
         rows.map((o, i) => (
           <OrderCard
             key={o.num + i}
-            o={o}
+            o={['done', 'cancelled'].includes(o.status || '') ? o : { ...o, later: o.shipLater[lang] }}
             showStatus={mode === 'cloud'}
             pay={
               /* Показуємо на всіх станах: у «Новому» це кнопка
@@ -191,6 +211,7 @@ export default function OrdersTab({
                   lang={lang}
                   small
                   closed={(o.status || 'new') === 'cancelled'}
+                  onPaid={o.pay.gift ? (sum) => onPaid(o.num, sum) : undefined}
                 />
               ) : null
             }

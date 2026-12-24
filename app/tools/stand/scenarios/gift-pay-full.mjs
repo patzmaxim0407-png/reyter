@@ -1,5 +1,5 @@
 import { NP_PRICE } from '../carriers.mjs';
-import { buyCard, enterCode, fillCheckout, goToBank, left, putInCart, settled } from './steps.mjs';
+import { buyCard, cert, enterCode, fillCheckout, goToBank, left, putInCart, settled } from './steps.mjs';
 
 export default {
   title: 'сертифікат на все: без банку, відповідь загубилась, решта — на другу покупку, далі порожньо',
@@ -29,7 +29,8 @@ export default {
     await page.click('Підтвердити замовлення');
     await page.waitText('двічі з сертифіката не спишеться');
     t.eq('без відповіді замовлення не пишемо', (await db.list('orders')).length, 0);
-    t.eq('а гроші вже списані', await left(s, code), price);
+    const held = await cert(s, code);
+    t.eq('гроші лише відкладено, не списано', [held.held, held.spends.filter((x) => x.state === 'spent').length].join(), `${price},0`);
     await page.shot('відповідь загубилась');
 
     // людина оновлює сторінку й пробує ще раз

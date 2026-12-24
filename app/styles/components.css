@@ -1312,7 +1312,17 @@
 /* ---------- Оплата сертифікатом ----------
    Код із 14 знаків не має ламатись посеред групи, а хрестик на
    бейджі — вимагати влучання нігтем. */
-.checkout-code {
+.checkout-code,
+.promo__badge b,
+.account__stat dd,
+.paybox b {
+  white-space: nowrap;
+}
+
+/* Окрім доставки: доки міста немає, там стоїть ціла підказка, і без
+   переносу вона розпирала б сторінку на телефоні. */
+.checkout-summary > div:not(.checkout-ship) > span:last-child {
+  flex: 0 0 auto;
   white-space: nowrap;
 }
 

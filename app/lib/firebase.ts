@@ -14,9 +14,9 @@
    ============================================================ */
 
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
-import type { Product } from './types';
+import type { Category, Product } from './types';
 import { fromNow } from './attribution';
-import { orderDoc, writeOrderDoc, type NewOrder } from './order-doc';
+import { orderDoc, orderDocId, writeKeyedDoc, writeOrderDoc, type NewOrder } from './order-doc';
 import {
   getAuth,
   onAuthStateChanged,
@@ -39,6 +39,8 @@ import {
   getDocs,
   addDoc,
   updateDoc,
+  setDoc,
+  getDocFromServer,
   query,
   where,
   limit,
@@ -138,6 +140,43 @@ export async function loadFriendlyProducts(): Promise<Product[]> {
   } catch {
     // немає прав — це не помилка, а відповідь «вам не видно»
     return [];
+  }
+}
+
+/** Каталог і правила знижок, якими вони є просто зараз, повз кеш
+ *  сторінки: вкладка могла стояти відкритою, поки ціни мінялись.
+ *  null — база не відповіла. */
+export async function loadFreshShop(): Promise<{
+  products: Product[];
+  /** Закриті товари клубу — лише тому, хто ввійшов. */
+  mine: Product[];
+  categories: Category[] | undefined;
+  freeFrom: number;
+  loyalty: Record<string, unknown> | undefined;
+} | null> {
+  const d = db();
+  if (!d) return null;
+  try {
+    const read = async (...path: [string, string]) => (await getDocFromServer(doc(d, ...path))).data() ?? {};
+    const [next, current, settings, mine] = await Promise.all([
+      read('published', 'next').catch(() => ({}) as Record<string, unknown>),
+      read('published', 'catalog'),
+      read('settings', 'public'),
+      auth()?.currentUser ? loadFriendlyProducts() : []
+    ]);
+    // запланована публікація вмикається сама — як у lib/firestore.ts
+    const at = Number((next as Record<string, unknown>).publishAt) || 0;
+    const live = (at > 0 && at <= Date.now() ? next : current) as { products?: Product[]; categories?: Category[] };
+    if (!live.products?.length) return null;
+    return {
+      products: live.products,
+      mine,
+      categories: live.categories,
+      freeFrom: Math.round(Number(settings.freeFrom) || 0),
+      loyalty: settings.loyalty as Record<string, unknown> | undefined
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -388,6 +427,14 @@ function withFrom(customer: NewOrder['customer']): NewOrder['customer'] {
   }
 }
 
+function marks(): Storage | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
 export async function createOrder(
   order: NewOrder,
   opts: { trackKey?: string; lang?: string } = {}
@@ -409,6 +456,11 @@ export async function createOrder(
       { ...order, customer: withFrom(order.customer) },
       { uid: user?.uid, userEmail: user?.email, trackKey: opts.trackKey, lang: opts.lang }
     );
+    const id = orderDocId(order, opts.trackKey);
+    if (id) {
+      const set = (x: Record<string, unknown>) => setDoc(doc(d, 'orders', id), { ...x, created: serverTimestamp() });
+      return await writeKeyedDoc(set, body, id, marks());
+    }
     return await writeOrderDoc(
       async (x) => (await addDoc(collection(d, 'orders'), { ...x, created: serverTimestamp() })).id,
       body

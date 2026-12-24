@@ -6,8 +6,8 @@ import { useLang } from './LangProvider';
 import { useToast } from './Toasts';
 import * as fb from '@/lib/firebase';
 import { uah } from '@/lib/catalog';
-import { giftNormalize } from '@/lib/gift';
 import { giftCheck, type GiftCheckReason, type GiftChecked } from '@/lib/gift-api';
+import { readCode } from '@/lib/gift-checkout';
 import { giftSaveCode } from '@/lib/promo';
 
 const WHY: Readonly<Record<GiftCheckReason, string>> = {
@@ -39,7 +39,9 @@ export default function GiftCheck() {
 
   async function check() {
     if (busy) return;
-    const clean = giftNormalize(code);
+    // вставляють і з підписом, і без «RG-» — як в оформленні
+    const read = readCode(code);
+    const clean = (read?.kind === 'gift' ? read.code : read?.maybe) || '';
     setFound(null);
     setBad('');
     // недописаний код видно й без воркера
@@ -88,7 +90,7 @@ export default function GiftCheck() {
               autoComplete="off"
               autoCapitalize="characters"
               spellCheck={false}
-              maxLength={40}
+              maxLength={200}
               onChange={(e) => {
                 seq.current++;
                 setCode(e.target.value);

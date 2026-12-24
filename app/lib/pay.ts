@@ -65,6 +65,35 @@ export interface PayInvoice {
    *  reason, людський текст — в error. */
   giftError?: boolean;
   reason?: string;
+  /** Сертифікат закриває все, але гроші лише ВІДКЛАДЕНО: спишуться
+   *  запитом gift-take, коли замовлення вже записане. */
+  covered?: boolean;
+  /** З чого воркер порахував рахунок. Старий воркер цього не каже. */
+  sums?: BillSums;
+}
+
+export interface BillSums {
+  /** Товари до знижок. */
+  goods: number;
+  /** Уся знижка: promoOff + loyalty. */
+  discount: number;
+  promoOff: number;
+  loyalty: number;
+  shipping: number;
+}
+
+/** Скільки чекаємо рахунку, якщо замовлення із сертифікатом. */
+const GIFT_BILL_MS = 40_000;
+
+function billSums(r: Record<string, unknown>): Pick<PayInvoice, 'covered' | 'sums'> {
+  const sums = {
+    goods: Number(r.goods), discount: Number(r.discount), promoOff: Number(r.promoOff) || 0,
+    loyalty: Number(r.loyalty) || 0, shipping: Number(r.shipping)
+  };
+  return {
+    ...(r.covered === true ? { covered: true } : {}),
+    ...(r.goods !== undefined && Object.values(sums).every(Number.isFinite) ? { sums } : {})
+  };
 }
 
 export interface GiftCharge {
@@ -90,14 +119,22 @@ export interface PayLine {
 
 /** Один запит до воркера. Не кидає ніколи: немає звʼязку — це
  *  така сама відповідь з ok: false. */
-export async function ask(url: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+export async function ask(
+  url: string,
+  body: Record<string, unknown>,
+  /** Довше не чекаємо, мс. Без межі — скільки чекає браузер. */
+  ms?: number
+): Promise<Record<string, unknown>> {
   const where = normalizeUrl(url);
   if (!where) return { ok: false, error: 'Не налаштовано адресу воркера' };
+  const stop = ms ? new AbortController() : null;
+  const timer = stop ? setTimeout(() => stop.abort(), ms) : undefined;
   try {
     const res = await fetch(where, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
+      body: JSON.stringify(body),
+      ...(stop ? { signal: stop.signal } : {})
     });
     const data: unknown = await res.json();
     // null чи рядок замість обʼєкта — це не відповідь воркера
@@ -106,6 +143,8 @@ export async function ask(url: string, body: Record<string, unknown>): Promise<R
   } catch {
     // lost: запит міг дійти й виконатись — не знаємо, а не «не вийшло»
     return { ok: false, lost: true, error: 'Немає звʼязку з платіжним сервісом' };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -153,7 +192,7 @@ export async function payCreate(
     meta: input.meta || {},
     lang: input.lang || 'uk',
     ...(input.gift ? { gift: input.gift } : {})
-  });
+  }, input.gift ? GIFT_BILL_MS : undefined);
   return {
     ok: r.ok === true,
     invoiceId: String(r.invoiceId || ''),
@@ -164,7 +203,8 @@ export async function payCreate(
     paid: r.paid === true,
     ...giftCharge(r.gift),
     giftError: r.giftError === true,
-    reason: String(r.reason || '')
+    reason: String(r.reason || ''),
+    ...billSums(r)
   };
 }
 
