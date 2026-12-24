@@ -59,7 +59,7 @@ import {
 import { t as ui } from '../i18n';
 import { buildMessage, orderNumber, type Confirm, type Customer, type Order } from '../order';
 import type { GiftMap } from '../pay';
-import { buyView, cashOf, giftAlarms, hasOwnAddress, noParcel, orderMoney, searchCode, trustedOrder } from './gifts';
+import { buyView, cashOf, giftAlarms, goneOf, goneText, hasOwnAddress, noParcel, orderMoney, searchCode, trustedOrder } from './gifts';
 import {
   promoCheck,
   promoMessage,
@@ -1798,6 +1798,8 @@ export const CSV_HEAD = [
 /** Що сказати про сертифікат у таблиці й на папері. Код купівлі
  *  сюди не потрапляє: файл із кодами — це файл із грошима. */
 export function giftText(raw: AdminOrder, gifts?: GiftMap | null): string {
+  const gone = goneOf(raw, gifts);
+  if (gone) return goneText(gone);
   const o = trustedOrder(raw, gifts);
   const alarm = giftAlarms(raw, gifts).map((a) => ' — УВАГА: ' + a.mark.toLowerCase()).join('');
   const buy = buyView(o, gifts);

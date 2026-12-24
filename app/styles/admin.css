@@ -6955,8 +6955,10 @@ label.a-promo-product i {
 /* Платить отримувач — спокійним кольором: це звичайний хід речей,
    а не подія. Але рядок є завжди, бо його відсутність читалася як
    «про доставку забули». Хвостик про поріг — ще дрібнішим: це
-   підказка менеджерові, а не частина рахунку. */
-.ao-sumline.is-onhim span:last-child { color: var(--c-muted); font-weight: 500; }
+   підказка менеджерові, а не частина рахунку.
+   Це речення, а не число: на телефоні його переносимо, інакше
+   рядок ширший за картку й відсуває всі суми за край. */
+.ao-sumline.is-onhim span:last-child { color: var(--c-muted); font-weight: 500; white-space: normal; text-align: right; }
 .ao-sumline.is-onhim em { font-style: normal; font-size: 11px; opacity: .8; }
 
 /* Підсумок замовлення розійшовся зі збереженим. Бурштиновий, а не
@@ -7633,11 +7635,11 @@ label.a-promo-product i {
 .gf-code b.is-dead { color: var(--c-muted); text-decoration: line-through; }
 .gf-code b.is-none { font-family: inherit; font-size: 0.95rem; letter-spacing: 0; color: var(--c-muted); }
 
-.gf-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 16px; margin: 0; font-size: 0.88rem; }
+.gf-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 5px 16px; margin: 0; font-size: 0.88rem; }
 .gf-facts dt { color: var(--c-muted); }
 .gf-facts dd { margin: 0; overflow-wrap: anywhere; }
 /* Пошта буває довша за картку: ламаємо її, а не картку. */
-.gf-cabinet { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.gf-cabinet { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
 .gf-cabinet span { min-width: 0; overflow-wrap: anywhere; }
 .gf-facts a,
 .gf-spends a { color: var(--c-blue); text-decoration: underline; text-underline-offset: 2px; }
@@ -7672,8 +7674,6 @@ label.a-promo-product i {
 .gf-alarm { margin: 0; }
 /* Під підказкою поля адреси підпис отримувача злипався б із нею. */
 .gf-taker { margin-top: 16px; }
-/* Рядок довгий: на телефоні переносимо, а не відсуваємо суми за край. */
-.ao-sumline.gf-later span:last-child { white-space: normal; text-align: right; }
 /* Тривогу читають цілою: обрізана крапками вона нікого не спинить. */
 .gf-mark { white-space: normal; }
 /* І не витісняє з рядка «куди»: зайве переносимо вниз. */

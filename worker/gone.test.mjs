@@ -55,7 +55,7 @@ price = [{ ok: false, reason: 'busy', invoice: 'I' }, { ok: true, changed: true 
 assert.ok(await gone({ type: 'gift-set', op: 'price', orderNum: 'R-261224-00001', total: 1700, shipping: 0 }), 'нову суму не віддано');
 assert.deepEqual(steps, ['price', '/invoice/status', '/invoice/remove', 'price'], 'рахунок погашено, а суму не змінено');
 
-for (const type of ['pay-create', 'pay-link', 'pay-paid', 'pay-map', 'gift-create', 'gift-check', 'gift-take', 'gift-list']) {
+for (const type of ['pay-create', 'pay-link', 'pay-paid', 'pay-map', 'gift-create', 'gift-check', 'gift-take', 'gift-list', 'gift-mine', 'gift-keep']) {
   assert.ok(await gone({ type, orderNum: 'R-261224-00001', items: [], code: 'RG-22222-22222' }), type + ': не віддано в waitUntil');
 }
 console.log('✓ Браузер пішов: запити про гроші доводимо до кінця');

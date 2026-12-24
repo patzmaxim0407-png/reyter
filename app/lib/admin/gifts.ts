@@ -109,6 +109,8 @@ export interface OrderMoney {
    *  після списання. Саме її взяв би з покупця кабінет. null — усе
    *  сходиться або міняти вже пізно. */
   wrongDue: number | null;
+  /** Номер замовлення, яким замінили це. */
+  gone: string;
 }
 
 /** Телефон для порівняння: +380…, 380… і 0… — той самий номер. */
@@ -133,6 +135,28 @@ function spendOf(o: GiftOrder, gifts: GiftMap | null | undefined): GiftMapSpend 
   const s = gifts?.spends[num];
   if (!s || giftPayOf(o)) return s;
   return gifts?.shared?.has(num) || alienSpend(o, gifts) || s.off <= s.returned || s.state === 'back' ? undefined : s;
+}
+
+/** Номер, на який замовлення замінили. Покупець почав оформлення
+ *  спочатку, а старий запис дійшов до бази сам: грошей за ним немає
+ *  й не буде. Сертифіката в ньому самому може вже не бути, тож питаємо
+ *  лише за номером. Списали руками вже після заміни — воно чинне. */
+export function goneOf(o: GiftOrder, gifts: GiftMap | null | undefined): string {
+  if (isGiftBuy(o)) return '';
+  const s = gifts?.spends[String(o.num || '')];
+  return s?.gone && s.state === 'back' ? s.gone : '';
+}
+
+export const goneText = (num: string) => 'Замінено на №' + num + ' — не відправляйте';
+
+/** Чому замінене замовлення не можна вести далі. Порожньо — можна:
+ *  назад і в «Скасовано» дорога відкрита. */
+export function goneLock(o: GiftOrder, gifts: GiftMap | null | undefined, next: string): string {
+  const num = goneOf(o, gifts);
+  if (!num || next === 'cancelled' || next === 'new') return '';
+  // уже поїхало — закрити можна, інакше воно висіло б довіку
+  if (next === 'done' && o.status === 'shipped') return '';
+  return 'Покупець оформив це замовлення ще раз — під №' + num + '. Відправляйте те, а це скасуйте або видаліть';
 }
 
 /** Чи торкається замовлення сертифікатів узагалі. Решту реєстр не
@@ -230,7 +254,8 @@ export function orderMoney(
     covered: state === 'ok' && due === 0,
     unwritten: !said && !!spend && state !== 'none',
     debt,
-    wrongDue
+    wrongDue,
+    gone: goneOf(o, gifts)
   };
 }
 
@@ -238,6 +263,8 @@ export function orderMoney(
  *  відповіді, лишається вписане в замовленні. */
 export function cashOf(o: GiftOrder, gifts?: GiftMap | null): number {
   const m = orderMoney(o, gifts);
+  // за покупку платять під новим номером
+  if (m.gone) return m.card;
   return ['unknown', 'stale', 'old'].includes(m.state) ? dueOf(o) : m.due;
 }
 
@@ -279,6 +306,7 @@ export function readyToConfirm(
 /** Мітка оплати, коли сертифікат каже більше за рахунок у банку.
  *  null — показуємо стан рахунку, як у звичайного замовлення. */
 export function giftBadge(m: OrderMoney): { text: string; tone: 0 | 1 | 2 } | null {
+  if (m.gone) return null; // про це каже тривога
   switch (m.state) {
     case 'ok':
       if (m.debt) return { text: 'Бракує ' + uah(m.debt), tone: 2 };
@@ -301,6 +329,7 @@ export function giftBadge(m: OrderMoney): { text: string; tone: 0 | 1 | 2 } | nu
 
 /** Пояснення під сумою в картці. */
 export function giftNote(m: OrderMoney): { text: string; bad: boolean } | null {
+  if (m.gone) return null;
   const n = (v: number) => v.toLocaleString('uk-UA') + ' грн';
   if (m.unwritten) {
     return {
@@ -580,6 +609,8 @@ export interface GiftAlarm {
   mark: string;
   /** Повністю — у картці. */
   text: string;
+  /** Замінене: справжнє замовлення — під цим номером. */
+  gone?: string;
 }
 
 /* Такі номери дають лише там, де замішаний сертифікат. */
@@ -609,6 +640,16 @@ export function giftAlarms(
   twins?: ReadonlySet<string>
 ): GiftAlarm[] {
   const out: GiftAlarm[] = [];
+  const gone = goneOf(o, gifts);
+  if (gone) {
+    out.push({
+      mark: goneText(gone),
+      text:
+        goneText(gone) + '. Покупець почав оформлення спочатку, і гроші взято за новим номером. ' +
+        'Це замовлення скасуйте або видаліть.',
+      gone
+    });
+  }
   // звичайному замовленню сусід із його трицифровим номером не вада
   if (twins?.has(String(o.num || '')) && (usesGift(o) || LONG_NUM.test(String(o.num)))) {
     out.push({
@@ -627,7 +668,7 @@ export function giftAlarms(
         '. Вірте реєстру: замовлення в базі міг записати хтось інший.'
     });
   }
-  const tail = giftPayOf(o) ? alienSpend(o, gifts) : '';
+  const tail = giftPayOf(o) && !gone ? alienSpend(o, gifts) : '';
   if (tail) {
     const phone = String(((o.customer || {}) as { phone?: unknown }).phone ?? '');
     out.push({
@@ -775,7 +816,7 @@ export function mergeRow(map: GiftMap | null | undefined, num: string, row: Gift
   if (s) {
     spends[num] = {
       code: s.code ?? map?.spends[num]?.code ?? '', off: s.amount, returned: s.returned, due: s.due,
-      state: s.state, tail: s.tail ?? map?.spends[num]?.tail ?? ''
+      state: s.state, tail: s.tail ?? map?.spends[num]?.tail ?? '', ...(s.gone ? { gone: s.gone } : {})
     };
   }
   return { ...map, certs, spends };

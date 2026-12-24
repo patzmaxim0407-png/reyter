@@ -23,6 +23,7 @@ import {
   buyView,
   giftAlarms,
   giftBadge,
+  goneLock,
   giftNote,
   laterShip,
   noParcel,
@@ -301,7 +302,7 @@ export default function OrderCard({
           onChange={(e) => onStatus(e.target.value)}
         >
           {STATUSES.map((x) => {
-            const lock = x.id === st ? null : statusLock(o as never, parcel, x.id as never);
+            const lock = x.id === st ? null : goneLock(o, gifts, x.id) || statusLock(o as never, parcel, x.id as never);
             return (
               <option value={x.id} key={x.id} disabled={!!lock} title={lock || undefined}>
                 {x.title}
@@ -417,6 +418,12 @@ export default function OrderCard({
           {alarms.map((a) => (
             <p className="ao-error gf-alarm" role="alert" key={a.mark}>
               {a.text}
+              {a.gone ? (
+                <>
+                  {' '}
+                  <a href={'/admin/orders?q=' + encodeURIComponent(a.gone)}>Відкрити №{a.gone}</a>
+                </>
+              ) : null}
             </p>
           ))}
           {buy ? (
@@ -508,7 +515,7 @@ export default function OrderCard({
                 говорить із людиною по телефону саме зараз, і це
                 єдина мить, коли ця цифра ще може щось змінити. */}
             {!ship && (!free.reached || isGift) && !o.pickup && !isIntl && !online ? (
-              <div className={'ao-sumline is-onhim' + (later ? ' gf-later' : '')}>
+              <div className="ao-sumline is-onhim">
                 <span>Доставка</span>
                 <span>
                   {later || 'за тарифом перевізника — платить отримувач'}
@@ -635,7 +642,7 @@ export default function OrderCard({
                   Списати {fmt(cash.held)} грн
                 </button>
               ) : null}
-              {onPayLink && !(pay && isPaid(pay.state)) && !cash.covered && cash.state !== 'pending' ? (
+              {onPayLink && !cash.gone && !(pay && isPaid(pay.state)) && !cash.covered && cash.state !== 'pending' ? (
                 <button className="btn btn--ghost btn--sm" type="button" disabled={moneyBusy} onClick={onPayLink}>
                   Надіслати посилання на оплату
                 </button>
@@ -682,7 +689,7 @@ export default function OrderCard({
                   Дописати сертифікат
                 </button>
               ) : null}
-              {onGiftDrop && st !== 'done' && st !== 'cancelled' && !cash.unwritten && ['missing', 'back', 'held', 'pending'].includes(cash.state) ? (
+              {onGiftDrop && !cash.gone && st !== 'done' && st !== 'cancelled' && !cash.unwritten && ['missing', 'back', 'held', 'pending'].includes(cash.state) ? (
                 <button className="btn btn--ghost btn--sm" type="button" disabled={moneyBusy} onClick={onGiftDrop}>
                   Прибрати сертифікат із замовлення
                 </button>
@@ -813,7 +820,7 @@ export default function OrderCard({
                      потім натискають ще раз. Тому замкнені стани
                      гаснуть одразу, а причина стоїть у підказці
                      під курсором. */
-                  const lock = x.id === st ? null : statusLock(o as never, parcel, x.id as never);
+                  const lock = x.id === st ? null : goneLock(o, gifts, x.id) || statusLock(o as never, parcel, x.id as never);
                   return (
                     <button
                       key={x.id}
@@ -916,7 +923,7 @@ export default function OrderCard({
               </p>
             ) : null}
 
-            {!hasTtn && !o.pickup && !isIntl && onMakeTtn && st !== 'cancelled' ? (
+            {!hasTtn && !o.pickup && !isIntl && onMakeTtn && !cash.gone && st !== 'cancelled' ? (
               <button
                 className="btn btn--primary btn--sm ao-ttn__make"
                 type="button"
@@ -1005,7 +1012,7 @@ export default function OrderCard({
         {/* Статус міняється значками вище — тут його дублювати не
             треба. Одна дія, запропонована чотири рази, змушує
             щоразу вибирати, якими з однакових дверей увійти. */}
-        {next && !embedded ? (
+        {next && !embedded && !cash.gone ? (
           <button className="btn btn--primary btn--sm" type="button" onClick={() => onStatus(next.id)}>
             {next.label}
           </button>
