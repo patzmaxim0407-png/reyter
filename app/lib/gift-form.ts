@@ -335,6 +335,9 @@ export function giftOrder(input: {
     t: input.t
   });
   if (input.invoiceId) order.payInvoiceId = input.invoiceId;
+  /* Доставку людина платитиме у відділенні: скільки приблизно —
+     скажуть лист, сторінка подяки й кабінет. */
+  if (f.kind === 'print' && !giftShipNow(f) && input.tariff.state === 'ok') order.customer.shipLater = input.tariff.cost;
   return order;
 }
 
