@@ -1171,7 +1171,8 @@ test('список і pay-map', async () => {
   assert.deepEqual(m.gifts.certs[c.orderNum], {
     code: c.code, nominal: 1000, left: 300, state: 'active', kind: 'print', toName: 'Олена', note: '', who: 'other', via: '', at: '',
     buyer: { name: BUYER.name, phone: BUYER.phone }, receiver: { name: 'Леся Українка', phone: '+380501112233' },
-    delivery: BUY.delivery, email: BUYER.email, comment: BUY.comment, paid: m.gifts.certs[c.orderNum].paid
+    delivery: BUY.delivery, email: BUYER.email, comment: BUY.comment, paid: m.gifts.certs[c.orderNum].paid,
+    mail: '', given: 0, kept: 0
   });
   assert.ok(m.gifts.certs[c.orderNum].paid > 0);
   assert.deepEqual(m.gifts.spends[o], { code: c.code, off: 700, returned: 0, due: 0, state: 'spent', tail: '971112233' });
@@ -2710,7 +2711,8 @@ test('кабінет: купівлю вхід не затримує й не ла
   let free;
   const gate = new Promise((s) => { free = s; });
   base.onUser = () => gate;
-  const r = await ask('gift-create', { ...BUY, ...SELF, buyer, orderNum: num('G'), idToken: token('uid-slow', buyer.email) });
+  const slow = ask('gift-create', { ...BUY, ...SELF, buyer, orderNum: num('G'), idToken: token('uid-slow', buyer.email) });
+  const r = await Promise.race([slow, new Promise((s) => setTimeout(s, 2000, { ok: 'чекає' }))]);
   assert.equal(r.ok, true, 'рахунок чекав на базу');
   base.onUser = null;
   free();

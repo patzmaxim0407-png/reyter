@@ -1061,6 +1061,10 @@ check('додати код у кабінет', () => {
     assert.equal(w.run('keep', { uid: 'u1', code: codes[i] }).ok, true);
   }
   assert.deepEqual(seen(w, { uid: 'u1' }), codes.slice(2).reverse());
+  assert.equal(w.all('SELECT * FROM keeps').length, 30);
+  // а за поштою їх буває й більше — у відповіді однаково тридцять
+  w.all("UPDATE certs SET mail = 'o@x.ua', given = 1");
+  assert.deepEqual(seen(w, { mail: 'o@x.ua' }), codes.slice(2).reverse());
 });
 
 check('менеджер змінює пошту', () => {
