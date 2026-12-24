@@ -535,11 +535,12 @@ function shopWords(d) {
 }
 
 /* wait — що сказати під сумами: із сертифіката ще не списано. */
-function orderText(d, { warn = '', wait = '', unpaid = true } = {}) {
+function orderText(d, { warn = '', wait = '', unpaid = true, instead = '' } = {}) {
   if (d.giftBuy && typeof d.giftBuy === 'object') return giftOrderText(d, warn, unpaid);
   const L = warn ? [warn] : [];
 
   L.push('🛍 НОВЕ ЗАМОВЛЕННЯ №' + flat(d.orderNum, 40));
+  if (instead) L.push('↪️ Замість №' + flat(instead, 40) + ': якщо те зʼявиться в адмінці, не відправляйте');
   if (d.source) L.push('Звідки: ' + flat(d.source, 40));
   L.push('');
 
@@ -2685,6 +2686,38 @@ function giftFreer(env, ctx, pays) {
   };
 }
 
+/** Та сама покупка під новим номером: старий гасимо ДО броні й рахунку,
+ *  інакше за неї заплатять двічі. null — шлях вільний; інакше —
+ *  відмова. Рахунок, за яким саме платять, не чіпаємо. */
+async function giftReplace(env, ctx, num, old, pays, sure) {
+  const ref = clip(old && old.orderNum, 40).trim();
+  const code = clip(old && old.code, 60).trim();
+  if (!code || ref === num || isGiftNum(ref) || !NUM_RE.test(ref)) return null;
+  const before = (paid) => ({
+    reason: 'before', before: { orderNum: ref, paid },
+    error: paid ? 'Попереднє замовлення №' + ref + ' уже оформлено й сплачено'
+      : 'За попереднім замовленням №' + ref + ' саме йде оплата. Зачекайте хвилину'
+  });
+  const off = (error) => ({ giftError: true, reason: 'off', error });
+  const seen = new Map([[ref, pays.get(ref) || []]]);
+  let dead = '';
+  for (let i = 0; i < 6; i++) {
+    const r = await giftLedger(env, ctx, 'replace', { orderNum: ref, code, by: num, seen: [...seen], dead }, { tries: 2 });
+    if (r.ok) return null;
+    if (r.reason === 'before') return before(r.paid);
+    // про останню спробу карткою знає лише банк, а він промовчав
+    if (r.reason === 'look' && !sure) return off(BANK_SILENT);
+    if (r.reason === 'look') seen.set(r.target, pays.get(r.target) || []);
+    else if (r.reason === 'busy') {
+      const state = await killInvoice(env, r.invoice);
+      if (PAYING.includes(state)) return before(state === 'success');
+      if (state) return off(BANK_SILENT);
+      dead = r.invoice;
+    } else return off(LATER);
+  }
+  return off(TRY_AGAIN);
+}
+
 /** Рахунки за номером, які щойно показала виписка, — у реєстр. */
 function giftSettle(env, ctx, orderNum, list, who) {
   return giftLedger(env, ctx, 'bank', { orderNum, list, who }, { tries: 2 });
@@ -2830,6 +2863,11 @@ function giftNewsText(n) {
   if (n.event === 'extra') {
     return paid + (n.due > 0 ? '\n⚠️ Доплату за цим замовленням уже отримано' : '\n⚠️ Доплати тут не чекали: сертифікат закрив усе') + over;
   }
+  if (n.gone) {
+    return '🚨 ' + paid + '\nЗамість цього замовлення вже оформлено №' + clip(n.gone, 40) +
+      ', із сертифіката ' + n.code + ' тут нічого не списано. Це друга оплата тієї самої покупки: поверніть ' + uah(n.came) +
+      ' на картку або домовтесь із покупцем';
+  }
   if (n.returned > 0) {
     return '🚨 ' + paid + '\nСписання із сертифіката ' + n.code + ' за цим замовленням скасовано, ' + uah(n.returned) +
       ' повернуто на нього. Перевірте, чи замовлення чинне: якщо ні — поверніть ' + uah(n.came) + ' на картку';
@@ -2894,6 +2932,16 @@ async function giftTruth(env, ctx, d) {
   return { ...giftShow(book, buy, d), shop: giftShow(book, buy, { ...d, lang: 'uk' }).d };
 }
 
+/** Яке замовлення це замінило. Браузер лише підказує, про що спитати:
+ *  не звірилось — не кажемо нічого. */
+async function giftInstead(env, ctx, d) {
+  const old = typeof d.replaces === 'string' ? clip(d.replaces, 40).trim() : '';
+  const num = clip(d.orderNum, 40).trim();
+  if (!num || !NUM_RE.test(old) || isGiftNum(old)) return '';
+  const r = await giftLedger(env, ctx, 'order', { orderNum: old });
+  return r.spend && r.spend.gone === num ? old : '';
+}
+
 function giftShow(book, buy, d) {
   const digits = (v) => clip(v, 60).replace(/\D/g, '');
   const en = d.lang === 'en';
@@ -2955,7 +3003,7 @@ function giftShow(book, buy, d) {
      списане руками телефону не має, і нового замовлення за ним не буває. */
   const fits = !!s && s.state !== 'back' && Number(digits(d.gift.off)) === off && Number(digits(d.gift.due)) === s.due &&
     Number(digits(d.total)) === off + s.due && !!s.tail && s.tail === tail;
-  if (!fits) return { d: { ...d, gift: null }, warn: bad, mail: true, say: book.down ? 'giftCheck' : '' };
+  if (!fits) return { d: { ...d, gift: null }, warn: s && s.gone ? '⚠️ Замінено на №' + s.gone + ' — не відправляйте' : bad, mail: true, say: book.down ? 'giftCheck' : '' };
   return {
     d: {
       ...d,
@@ -3001,7 +3049,8 @@ async function giftSetNow(env, ctx, d) {
   if (op === 'take') {
     const r = await giftLedger(env, ctx, 'take', { orderNum: num, admin: true }, { tries: 2 });
     if (r.down) return r;
-    return r.ok ? { ok: true, cert: r.cert, spend: r.spend } : { ok: false, reason: r.reason, left: r.left, error: r.error };
+    return r.ok ? { ok: true, cert: r.cert, spend: r.spend }
+      : { ok: false, reason: r.reason, left: r.left, error: r.error, ...(r.gone ? { gone: true } : {}) };
   }
   const ask = {
     orderNum: num, amount: d.amount, returned: d.returned, code: clip(d.code, 60), want: d.want, total: d.total,
@@ -3819,7 +3868,8 @@ const routes = {
       }
       if (r.ok) return reply({ ok: true, gift: giftShare(r) }, 200, cors);
       return reply({
-        ok: false, reason: r.down ? 'off' : r.reason, left: r.left || 0, error: r.down ? GIFT_OFF : r.error
+        ok: false, reason: r.down ? 'off' : r.reason, left: r.left || 0, error: r.down ? GIFT_OFF : r.error,
+        ...(r.gone ? { gone: true } : {})
       }, 200, cors);
     }
 
@@ -3909,6 +3959,8 @@ const routes = {
         const answer = () => reply({
           ok: true,
           ...giftPaid(book),
+          // чинний уже інший номер — а який, стороннім не кажемо
+          ...(book.spend && book.spend.gone ? { paid: false, gone: true } : {}),
           ...(book.spend && book.spend.state === 'spent' ? { gift: giftShare(book) } : {}),
           ...(buy ? { buy } : {})
         }, 200, cors);
@@ -4272,6 +4324,13 @@ const routes = {
       if (own.reason === 'often') return refuse({ reason: 'often', error: own.error }, 429);
       let book = own.spend || null;
       const pays = paysByNum(seen.list);
+      if (book && book.gone) {
+        if (pays.has(num)) await giftSettle(env, ctx, num, pays.get(num), 'pay');
+        return refuse({
+          reason: 'num', gone: true,
+          error: fromShop && giftAdmin(env, d) ? 'Замість цього замовлення оформлено №' + book.gone : 'Ви оформили це замовлення ще раз, під іншим номером'
+        });
+      }
       if (!fromShop && isBuy && (own.kind || own.down)) known('num', request);
 
       /* Посилання з адмінки за замовленням, яке змінили після списання.
@@ -4417,6 +4476,14 @@ const routes = {
       if (wantsGift && (own.invoice || older.length) && !(own.same && book.state === 'spent')) {
         const look = await giftLedger(env, ctx, 'look', { code }, { tries: 2 });
         if (!look.ok) return refuse(giftWhy(look));
+      }
+
+      /* Спроб могло бути кілька, і якась до нас не дійшла: тоді за нею не
+         видно попередньої. Тож сайт може назвати всі. */
+      const olds = fromShop || isBuy || !num ? [] : [].concat(d.replaces || []).slice(-10);
+      for (const old of olds) {
+        const stop = await giftReplace(env, ctx, num, old, pays, seen.ok);
+        if (stop) return refuse(stop);
       }
 
       /* Новий рахунок скасовує старий. Без цього в замовлення
@@ -4597,7 +4664,7 @@ export default {
 async function sayOrder(env, ctx, d) {
   /* Про сертифікат у цьому запиті розповідає браузер, а числа,
      контакт і суми беремо з реєстру. */
-  const truth = await giftTruth(env, ctx, d);
+  const [truth, instead] = await Promise.all([giftTruth(env, ctx, d), giftInstead(env, ctx, d)]);
   const letter = truth.letter || truth.d;
   const to = String(truth.d.to || '').trim();
   const wantsMail = !!to && truth.mail;
@@ -4616,7 +4683,7 @@ async function sayOrder(env, ctx, d) {
     // silent — перевірка листа з адмінки: у Telegram не шумимо
     d.silent === true
       ? Promise.resolve({ ok: false, sent: 0, total: 0, skipped: true, error: '' })
-      : tgSend(env, orderText(shopWords(truth.shop), truth))
+      : tgSend(env, orderText(shopWords(truth.shop), { ...truth, instead }))
   ]);
 
   // ok = хоч один канал спрацював; сайт розбирає деталі й за

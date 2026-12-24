@@ -177,6 +177,7 @@ const BAD_SHAPE = 'Код сертифіката набрано не повні�
 const MISSING = 'Такого сертифіката немає. Перевірте код';
 const BLOCKED = 'Цей сертифікат не діє. Напишіть нам — розберемось';
 const EMPTY = 'На цьому сертифікаті вже нічого не лишилось';
+const REPLACED = 'Ви оформили це замовлення ще раз, під іншим номером';
 const GOING = 'Повернення ще йде';
 const REFUSED = 'Банк відхилив повернення. Розблокуйте сертифікат або поверніть кошти ще раз';
 
@@ -238,6 +239,8 @@ function readBuy(d) {
 /* pays.gone — повернуто разом із тим, що банк іще обробляє;
    pays.wait — відколи чекаємо, чим скінчиться повернення (0 — ні);
    pays.asked — коли востаннє питали банк про стару купівлю;
+   spends.gone — номер, під яким покупку оформили наново: за цим грошей
+   більше не беруть;
    certs.mail, tail, uid — власник; given — відколи йому видно (0 — ще
    ні: подарунок не має виказати себе, поки їде);
    keeps — у чиї кабінети код додали, ввівши його. */
@@ -265,7 +268,7 @@ const MIGRATIONS = [
      returned INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL, state TEXT NOT NULL,
      invoice TEXT NOT NULL DEFAULT '', tail TEXT NOT NULL DEFAULT '',
      took INTEGER NOT NULL DEFAULT 0, got INTEGER NOT NULL DEFAULT 0, plain INTEGER NOT NULL DEFAULT 0,
-     made INTEGER NOT NULL, changed INTEGER NOT NULL
+     made INTEGER NOT NULL, changed INTEGER NOT NULL, gone TEXT NOT NULL DEFAULT ''
    );
    CREATE INDEX spends_code ON spends (code, state);
    CREATE TABLE pays (
@@ -290,7 +293,7 @@ const MIGRATIONS = [
 
 const OPS = new Set([
   'create', 'drop', 'invoice', 'order', 'bank', 'refund', 'look', 'hold', 'release', 'take', 'price',
-  'back', 'apply', 'block', 'unblock', 'sync', 'sent', 'list', 'row', 'own', 'wallet', 'keep', 'mail'
+  'back', 'apply', 'block', 'unblock', 'sync', 'sent', 'list', 'row', 'own', 'wallet', 'keep', 'mail', 'replace'
 ]);
 
 export class GiftLedger {
@@ -432,7 +435,7 @@ export class GiftLedger {
     return {
       orderNum: row.order_num, code: row.code, amount: row.amount, returned: row.returned,
       due: row.due, plain: row.plain, took: row.took, got: row.got, state: row.state, tail: row.tail,
-      made: row.made, changed: row.changed
+      made: row.made, changed: row.changed, gone: row.gone
     };
   }
 
@@ -840,6 +843,10 @@ export class GiftLedger {
       event = state === 'spent' ? 'spent' : came ? (row.due > 0 ? 'short' : 'extra') : '';
     } else if (state === 'spent' && came) {
       event = got < row.due ? 'short' : was.got >= row.due && got > row.due ? 'extra' : 'spent';
+    } else if (state === 'back' && came && row.gone) {
+      /* Замість нього вже оформлено інше. Хоч би скільки прийшло — повна
+         ціна чи доплата, — це друга оплата тієї самої покупки. */
+      event = 'lost';
     } else if (state === 'back' && came) {
       /* Списання вже немає, а гроші прийшли. Повна ціна — платили без
          сертифіката. Рівно доплата — старий рахунок оплатили в
@@ -872,7 +879,7 @@ export class GiftLedger {
     if (event && !quiet) {
       this.tell(num, event, {
         came: now.came, invoice: now.invoice, code: row.code, off: row.amount - row.returned, due: row.due,
-        state, returned: row.returned,
+        state, returned: row.returned, gone: row.gone,
         left: this.mine(cert, num), over: Math.max(0, over), again
       });
     }
@@ -973,6 +980,7 @@ export class GiftLedger {
         got: was.got, left: this.mine(cert, num), rev: was.changed, others: []
       };
     }
+    if (was && was.gone) return { ...taken, gone: true };
     // за цим номером уже ходили гроші — нова спроба хай має новий
     if (was && (was.returned > 0 || was.got > 0)) return taken;
     if (cert.state !== 'active') return no('blocked', BLOCKED);
@@ -1031,6 +1039,9 @@ export class GiftLedger {
         ? fail('due', 'За замовленням ще треба доплатити карткою')
         : { ...this.both(num, false), left: this.mine(cert, num) };
     }
+    if (row.gone) {
+      return no('back', d.admin ? 'Замість цього замовлення оформлено №' + row.gone : REPLACED, { left: this.mine(cert, num), gone: true });
+    }
     if (row.state === 'back' && row.returned > 0) return fail('back', 'Списання за цим замовленням скасовано');
     /* plain — покупець передумав і платить карткою повну ціну. Стара
        вкладка не має списати ще й із коду. */
@@ -1045,6 +1056,42 @@ export class GiftLedger {
     const left = this.mine(cert, num);
     if (!d.admin) this.tell(num, 'covered', { code: row.code, off: row.amount, left });
     return { ...this.both(num, true), left };
+  }
+
+  /** Покупку оформлюють наново під номером by: старий гасне назавжди, і
+   *  жодна вкладка грошей за ним уже не візьме. Код доводить, що це та
+   *  сама людина; не збігся — поле просто не діє й нічого не каже.
+   *
+   *  seen — [[номер, рахунки]] з виписки: оплату вебхук міг ще не
+   *  донести. Старий номер могли вже раз замінити (відповідь на ту
+   *  спробу загубилась), тож ідемо до того, що чинний зараз. */
+  replace(d) {
+    const by = line(d.by, 40);
+    const old = line(d.orderNum, 40);
+    const code = giftNormalize(d.code);
+    const skip = { ok: true, changed: false };
+    let row = this.spend(old);
+    if (!by || by === old || !code || !row || row.code !== code) return skip;
+    let num = old;
+    for (const been = new Set([old]); row && row.gone && row.gone !== by && !been.has(row.gone); been.add(num)) {
+      num = row.gone;
+      row = this.spend(num);
+    }
+    const list = new Map(Array.isArray(d.seen) ? d.seen : []).get(num);
+    if (!list) return no('look', 'Спершу виписка', { target: num });
+    const before = (paid) => no('before', '', { paid });
+    // остання спроба була карткою — про неї знає лише банк
+    if (!row) return list.some((x) => x.paid > x.back) ? before(true) : skip;
+    this.money(num, list, 'pay');
+    row = this.spend(num);
+    if (row.state === 'spent' || row.got > 0) return before(true);
+    if (row.gone === by) return skip;
+    if (row.invoice && row.invoice !== d.dead) return no('busy', 'Є живий рахунок', { invoice: row.invoice });
+    this.sql.exec(
+      `UPDATE spends SET state = 'back', gone = ?, plain = 0, invoice = '', changed = ? WHERE order_num = ?`, by, this.stamp(row), num
+    );
+    if (row.state === 'held') this.move('release', num, row.code, row.amount, 'pay');
+    return { ok: true, changed: true };
   }
 
   /** Списане замовлення змінили: доплата йде за новою сумою, вгору чи
@@ -1077,6 +1124,7 @@ export class GiftLedger {
     if (!row) return { ok: true, changed: false, state: '' };
     if (row.state === 'spent') return no('spent', 'Замовлення вже сплачено сертифікатом');
     if (d.rev != null && row.changed !== d.rev) return no('stale', 'Замовлення щойно змінилось');
+    if (row.gone && d.plain) return no('gone', REPLACED, { gone: true });
     if (row.invoice && row.invoice !== d.dead) return no('busy', 'Є живий рахунок', { invoice: row.invoice });
     const plain = Math.max(0, whole(d.plain ?? 0));
     if (row.state === 'back' && !plain) return { ok: true, changed: false, state: 'back', rev: row.changed };
@@ -1181,7 +1229,7 @@ export class GiftLedger {
     this.sql.exec(
       `INSERT INTO spends (order_num, code, amount, due, state, made, changed) VALUES (?, ?, ?, ?, 'spent', ?, ?)
        ON CONFLICT (order_num) DO UPDATE SET code = excluded.code, amount = excluded.amount, returned = 0,
-         due = excluded.due, state = 'spent', invoice = '', plain = 0, changed = excluded.changed`,
+         due = excluded.due, state = 'spent', invoice = '', plain = 0, changed = excluded.changed, gone = ''`,
       num, code, amount, due, this.now(), this.stamp(was)
     );
     this.move('apply', num, code, -amount, 'admin');
@@ -1275,7 +1323,7 @@ export class GiftLedger {
       `SELECT * FROM spends WHERE made > ?
         ORDER BY (state = 'back' AND returned = 0 AND took = 0), made DESC LIMIT ?`, old, SHOW_SPENDS
     )) {
-      spends[r.order_num] = { code: r.code, off: r.amount, returned: r.returned, due: r.due, state: r.state, tail: r.tail };
+      spends[r.order_num] = { code: r.code, off: r.amount, returned: r.returned, due: r.due, state: r.state, tail: r.tail, gone: r.gone };
     }
     const waits = this.rows(
       'SELECT invoice, order_num FROM pays WHERE wait > ? ORDER BY wait DESC LIMIT 5', Math.max(0, now - ASK_DAYS * DAY)
