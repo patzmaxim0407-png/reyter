@@ -613,7 +613,7 @@ part('1. Подорожчало після списання');
     const { sent } = await talkTo({ ok: true }, () => payLink(W, 'k', { orderNum: N, items: [], email: 'a@b.c' }));
     return !('total' in sent) && !('gift' in sent);
   });
-  ok('екран її справді шле', adminSrc('OrdersAdmin').includes('{ gift, total: Math.round(Number(o.total) || 0) }'));
+  ok('екран її справді шле', adminSrc('OrdersAdmin').includes('{ gift, total: billOf(o).total }'));
 }
 
 part('2. Перед скасуванням — реєстр');
@@ -841,6 +841,188 @@ part('10. Дрібніше');
     return (next.customer as never as { shipLater?: unknown }).shipLater === 94 || next.customer;
   });
   ok('картка її показує', adminSrc('OrderCard').includes('laterShip(o)'));
+}
+
+/* ---------- 12. Склад змінили після списання ---------- */
+{
+  const L = giftLib as never as Record<string, (...a: unknown[]) => unknown>;
+  const changed = (total: number, more: object = {}) => withGift(1000, { total, shipping: 0, ...more });
+  const book = (due: number, more: object = {}) => map({ [N]: spend({ off: 1000, due, ...more }) });
+  const wrong = (o: unknown, m: unknown, pay?: unknown) => (orderMoney(o as never, m as never, pay as never, now) as never as { wrongDue?: number | null }).wrongDue;
+  await check('реєстр чекає 700, а треба 200 чи 1 200 — картка це знає', () => {
+    const is = [wrong(changed(1200), book(700)), wrong(changed(2200), book(700)), wrong(changed(1700), book(700))];
+    return JSON.stringify(is) === '[700,700,null]' || is;
+  });
+  await check('товар дешевший за списане: доплата — лише доставка', () => {
+    const is = [wrong(changed(880, { shipping: 80 }), book(80)), wrong(changed(880, { shipping: 80 }), book(700))];
+    return JSON.stringify(is) === '[null,700]' || is;
+  });
+  await check('карткою вже платили, виконано, скасовано, відкладено, чуже, реєстр мовчить — мовчимо', () => {
+    const o = changed(1200);
+    const is = [
+      wrong(o, book(700), card(700)), wrong(changed(1200, { status: 'done' }), book(700)), wrong(changed(1200, { status: 'cancelled' }), book(700)),
+      wrong(o, book(700, { state: 'held' })), wrong(o, { ...book(700), shared: new Set([N]) }), wrong(o, null), wrong(o, map())
+    ];
+    return is.every((x) => x === null) || is;
+  });
+  await check('гроші карткою повернули повністю — знову можна', () => {
+    const is = wrong(changed(2200), book(700), { paid: 700, refunded: 700, count: 0, invoices: [] });
+    return is === 700 || is;
+  });
+  await check('сума для реєстру — та сама, що в посиланні й у списанні', () => {
+    const o = changed(1279.6, { shipping: 80 });
+    const b = L.billOf(o) as { total: number; shipping: number };
+    const p = applyPlan(o, { card: 0 }, 5000);
+    const src = adminSrc('OrdersAdmin');
+    return (b.total === 1280 && b.shipping === 80 && p.total === b.total && p.shipping === b.shipping &&
+      src.includes('total: billOf(o).total') && src.includes("op: 'price', orderNum: num, ...billOf(o)")) || [b, p];
+  });
+  await check('реєстрові кажемо лише про сертифікат і лише коли сума змінилась', () => {
+    const plain = { ...changed(1700), customer: { name: 'Олег', phone: '+380501112233' } };
+    const is = [
+      L.priceMoved(changed(1700), changed(1200), book(700)), L.priceMoved(changed(1700), changed(1700, { shipping: 80 }), book(700)),
+      L.priceMoved(changed(1700), changed(1200), null), L.priceMoved(plain, { ...plain, total: 1200 }, book(700)),
+      L.priceMoved(changed(1700), changed(1700), book(700)), L.priceMoved(plain, { ...plain, total: 1200 }, map()),
+      L.priceMoved(plain, { ...plain, total: 1200 }, null), L.priceMoved(buying('print'), { ...buying('print'), total: 5 }, book(700))
+    ];
+    return JSON.stringify(is) === '[true,true,true,true,false,false,false,false]' || is;
+  });
+  const said = (r: object, o: unknown = changed(1200), byHand = false) =>
+    String(L.priceText({ ok: true, changed: true, error: '', reason: '', lost: false, ...r }, o, byHand)).replace(/\u00a0/g, ' ');
+  await check('нову доплату названо', () => {
+    const is = [said({ spend: { amount: 1000, returned: 0, due: 200 } }), said({ spend: { amount: 1000, returned: 0, due: 0 } }, changed(1000))];
+    return is.join('|') === 'Доплата тепер 200 грн|Доплачувати нічого' || is;
+  });
+  await check('списане більше за товар — і про це', () => {
+    const is = said({ spend: { amount: 1000, returned: 0, due: 80 } }, changed(880, { shipping: 80 }));
+    return (is.startsWith('Доплата тепер 80 грн.') && is.includes('на 200 грн більше') && is.includes('«Повернути на сертифікат»')) || is;
+  });
+  await check('відмова: збережено, доплата стара, чому і як повторити', () => {
+    const is = said({ ok: false, changed: false, reason: 'paying', error: 'Покупець саме платить за старою сумою.' });
+    return (is.startsWith('Замовлення збережено, а доплата в реєстрі лишилась старою.') && is.includes('саме платить') && is.includes('«Оновити доплату»')) || is;
+  });
+  await check('старий воркер і обрив — без загадок', () => {
+    const is = [said({ ok: false, error: 'Невідома дія' }), said({ ok: false, lost: true, error: 'x' })];
+    return (is[0].includes('Воркер старий') && !is[0].includes('Невідома дія') && is[1].includes('Відповідь не дійшла') && is.every((x) => x.includes('«Оновити доплату»'))) || is;
+  });
+  await check('нічого не змінилось: після збереження мовчимо, на кнопку відповідаємо', () => {
+    const is = [said({ changed: false }), said({ changed: false }, changed(1200), true)];
+    return (is[0] === '' && is[1].length > 10) || is;
+  });
+  const src = adminSrc('OrdersAdmin');
+  ok('форма каже про збережене, картка має кнопку', adminSrc('ManualOrder').includes('onSaved?.(live!, res.order)') && adminSrc('OrderCard').includes('Оновити доплату') && src.includes('onSaved='));
+  ok('частина гривні, мінус і слова — не сума', ['300,5', '300.5', '-5', 'abc', '0', ''].every((x) => askedSum(x, 700) === 0) && askedSum('300,00', 700) === 300, ['300,5', '-5', 'abc'].map((x) => askedSum(x, 700)));
+  ok('повернення на картку: хибне число — не «повернути все»', src.includes('answer.trim() ? askedSum(answer, Math.floor(left)) : 0'));
+  ok('списати більше за замовлення не просимо', [0, 300, 5000].every((left) => { const p = applyPlan(changed(880, { shipping: 80 }), { card: 0 }, left); return p.want === 800 && p.want <= p.total; }));
+}
+
+part('Кабінет отримувача: кому видно сертифікат');
+{
+  const L = (await import('../lib/admin/gifts.ts')) as unknown as Record<string, (...a: unknown[]) => unknown>;
+  const Api = (await import('../lib/gift-api.ts')) as unknown as Record<string, (...a: unknown[]) => Promise<Record<string, unknown>>>;
+  const G = 'G-261224-48213';
+  const TTN = '20451234567890';
+  const cert = (x: object = {}) => ({ code: CODE, nominal: 1000, left: 1000, state: 'active', kind: 'online', toName: 'Олена', note: '', mail: 'olena@example.com', given: 0, kept: 0, ...x });
+  const bookOf = (x: object = {}) => ({ certs: { [G]: cert(x) }, spends: {} });
+  const nums = (o: unknown, x: object = {}, code = '', more: object = {}) =>
+    (L.givenNums([o], { ...bookOf(x), ...more }, code ? new Map([[TTN, { code }]]) : new Map()) as string[]).join();
+  const done = (kind: 'print' | 'online', o: object = {}) => ({ ...buying(kind), status: 'done', ...o });
+
+  await check('електронний: лише «Виконано»', () => {
+    const is = [nums(done('online')), nums({ ...buying('online'), status: 'shipped' }), nums({ ...buying('online'), status: 'new' })];
+    return is.join('|') === G + '||' || is;
+  });
+  await check('друкований: «Виконано» або «отримано» в трекері', () => {
+    const sent = { ...buying('print'), status: 'shipped', ttn: '2045 1234 567890' };
+    const p = { kind: 'print' };
+    const is = [nums(done('print'), p), nums(sent, p, '9'), nums(sent, p, '7'), nums(sent, p), nums({ ...sent, ttn: '' }, p, '9')];
+    return is.join('|') === [G, G, '', '', ''].join('|') || is;
+  });
+  await check('електронному накладна не доказ, скасоване — не вручене', () => {
+    const is = [nums({ ...buying('online'), status: 'shipped', ttn: TTN }, {}, '9'), nums({ ...buying('print'), status: 'cancelled', ttn: TTN }, { kind: 'print' }, '9')];
+    return is.join('') === '' || is;
+  });
+  await check('лише рівно given: 0 і лише оплачений', () => {
+    const is = [nums(done('online'), { given: 5 }), nums(done('online'), { given: undefined }), nums(done('online'), { state: 'waiting' })];
+    return is.join('') === '' && nums(done('online')) === G || is;
+  });
+  await check('спільний номер, мовчазний реєстр і звичайне замовлення — нічого', () => {
+    const is = [
+      nums(done('online'), {}, '', { shared: new Set([G]) }), (L.givenNums([done('online')], null, new Map()) as string[]).join(),
+      nums(order({ num: '777', status: 'done' }))
+    ];
+    return is.join('') === '' || is;
+  });
+
+  const U = 'https://w.test';
+  await check('pay-map: є кого назвати — поле є, немає — запит такий, як був', async () => {
+    const pay = payMap as unknown as (...a: unknown[]) => Promise<unknown>;
+    const a = (await talkTo({ ok: true, map: {} }, () => pay(U, 'k', [G]))).sent;
+    const b = (await talkTo({ ok: true, map: {} }, () => pay(U, 'k', []))).sent;
+    const c = (await talkTo({ ok: true, map: {} }, () => pay(U, 'k'))).sent;
+    return (JSON.stringify(a.given) === JSON.stringify([G]) && JSON.stringify(b) === JSON.stringify({ type: 'pay-map', key: 'k' }) && JSON.stringify(c) === JSON.stringify(b)) || [a, b, c];
+  });
+  await check('поля реєстру доходять, у старого воркера їх немає', async () => {
+    const answer = (c: object) => ({ ok: true, map: {}, gifts: { certs: { [G]: c }, spends: {} } });
+    const at = async (c: object) => ((await talkTo(answer(c), () => payMap(U, 'k'))).got.gifts?.certs[G] ?? {}) as Record<string, unknown>;
+    const { mail: _m, given: _g, kept: _k, ...old } = cert();
+    const a = await at(cert({ given: 7, kept: 2 })), b = await at(old);
+    return (a.mail === 'olena@example.com' && a.given === 7 && a.kept === 2 && !('mail' in b) && !('given' in b) && !('kept' in b)) || [a, b];
+  });
+  await check('«Змінити пошту»: запит, відповідь і свіже в мапі', async () => {
+    const row = { orderNum: G, code: CODE, nominal: 1000, left: 1000, state: 'active', kind: 'online', mail: 'new@example.com', given: 9, kept: 1, info: { buyer: {} }, spends: [] };
+    const { sent, got } = await talkTo({ ok: true, changed: true, cert: row }, () => Api.giftSet(U, 'k', { op: 'mail', orderNum: G, mail: 'new@example.com' }));
+    const m = L.mergeRow(bookOf(), G, { cert: got.cert, spend: null }) as { certs: Record<string, Record<string, unknown>> };
+    const c = m.certs[G];
+    return (sent.type === 'gift-set' && sent.op === 'mail' && sent.mail === 'new@example.com' && c.mail === 'new@example.com' && c.given === 9 && c.kept === 1) || [sent, c];
+  });
+
+  const line = (x: object) => {
+    const r = L.cabinetLine({ who: 'other', ...cert(x) }) as { mail: string; say: string; kept: string } | null;
+    return r && [r.mail, r.say, r.kept].filter(Boolean).join(' · ');
+  };
+  await check('рядок «Кабінет» — словами', () => {
+    const is = [
+      line({ given: 5 }), line({}), line({ kind: 'print' }), line({ mail: '' }), line({ given: 5, kept: 1 }), line({ mail: '', kept: 3 }),
+      line({ who: 'self', state: 'waiting', given: 5 }), line({ state: 'blocked', given: 5 }), line({ mail: undefined })
+    ];
+    const must = [
+      'olena@example.com · видно', 'olena@example.com · зʼявиться, щойно надішлете', 'olena@example.com · зʼявиться, щойно отримають',
+      'не привʼязано: отримувач додасть кодом', 'olena@example.com · видно · код додали в 1 кабінеті',
+      'не привʼязано: отримувач додасть кодом · код додали в 3 кабінетах', 'olena@example.com · зʼявиться після оплати',
+      'olena@example.com · заблокований, заплатити ним не можна', null
+    ];
+    return JSON.stringify(is) === JSON.stringify(must) || is;
+  });
+
+  const plan = (raw: string, x: object = {}) => L.mailPlan(raw, { code: CODE, ...cert(x) }) as { mail?: string; error?: string; title?: string; text?: string };
+  await check('підтвердження каже, у кого зникне й у кого зʼявиться', () => {
+    const p = plan(' New@Example.com ', { given: 5 });
+    return (p.mail === 'new@example.com' && !!p.text?.includes('зникне з кабінету olena@example.com і зʼявиться в кабінеті new@example.com') &&
+      p.text.includes('бачить код') && p.text.includes('заплатити')) || p;
+  });
+  await check('ще не вручений — попереджаємо, що побачать одразу', () => {
+    const p = plan('new@example.com');
+    return (!!p.text?.includes('одразу') && !p.text.includes('зникне')) || p;
+  });
+  await check('перша пошта, відвʼязати, додані кодом', () => {
+    const a = plan('new@example.com', { mail: '', given: 5 }), b = plan('  ', { given: 5, kept: 2 });
+    return (!a.text?.includes('зникне') && !!a.text?.includes('зʼявиться в кабінеті new@example.com') && b.mail === '' &&
+      !!b.text?.includes('зникне з кабінету olena@example.com') && !!b.text.includes('в 2 кабінетах') && !b.text.includes('зʼявиться')) || [a, b];
+  });
+  await check('хибна й та сама пошта до воркера не йдуть', () => {
+    const is = ['olena', 'a@b', 'a b@c.de', 'olena@example.com', 'OLENA@example.com'].map((x) => plan(x));
+    return is.every((p) => p.mail === undefined && !!p.error) && !!plan('', { mail: '' }).error || is;
+  });
+  const said = (r: object) => String(L.mailRefusal({ error: '', reason: '', lost: false, ...r }));
+  await check('відмови — словами', () => {
+    const is = [said({ reason: 'mail', error: 'x' }), said({ reason: 'key', error: 'Невірний ключ' }), said({ reason: 'off', error: 'Сертифікати вимкнено' }), said({ lost: true, error: 'x' }), said({ error: 'Невідома дія' })];
+    return (is[0].includes('Перевірте пошту') && is[1].includes('Невірний ключ') && is[2].includes('вимкнено') && is[3].includes('Відповідь не дійшла') &&
+      is[4].includes('Воркер старий') && !is[4].includes('Невідома дія') && is.every((x) => x.startsWith('Пошту не змінено') || x.startsWith('Відповідь не дійшла'))) || is;
+  });
+  await check('в історії — що зроблено, без самої пошти', () => giftLogText({ op: 'mail', amount: 0 }) === 'Змінено пошту кабінету' || giftLogText({ op: 'mail' }));
+  const src = adminSrc('OrdersAdmin');
+  ok('картка й вкладка мають рядок, обхід називає вручені', adminSrc('GiftBlock').includes('<GiftCabinet') && adminSrc('GiftsAdmin').includes('<GiftCabinet') && src.includes('payMap(url, workerKey, givenNow.current)'));
 }
 
 console.log(failed ? '\nРозбіжностей: ' + failed : '\nусе зійшлося');

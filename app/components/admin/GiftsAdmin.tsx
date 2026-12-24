@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { GiftCode, GiftContact } from './GiftBlock';
+import { GiftCabinet, GiftCode, GiftContact } from './GiftBlock';
 import { useAsk } from './AskProvider';
 import { useToast } from '../Toasts';
 import { fmt } from '@/lib/catalog';
@@ -16,6 +16,8 @@ import {
   findCerts,
   listTrouble,
   lostSpends,
+  mailPlan,
+  mailRefusal,
   patchCerts,
   spendsToCheck,
   type CertGroup
@@ -170,7 +172,7 @@ export function GiftsView({
   );
   const shown = found.slice(0, limit);
 
-  async function run(op: GiftOp, amount: number, done: string, free = false) {
+  async function run(op: Exclude<GiftOp, { op: 'price' }>, amount: number, done: string, free = false) {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
@@ -178,9 +180,11 @@ export function GiftsView({
       const r = await act(op);
       if (!r.ok) {
         toast(
-          r.lost
-            ? 'Відповідь не дійшла. Перевірте суми на сертифікаті, перш ніж повторювати'
-            : 'Не вийшло. ' + r.error
+          op.op === 'mail'
+            ? mailRefusal(r)
+            : r.lost
+              ? 'Відповідь не дійшла. Перевірте суми на сертифікаті, перш ніж повторювати'
+              : 'Не вийшло. ' + r.error
         );
         // на екрані старі числа — показуємо свіжі, а не просимо оновити
         if (r.lost || r.reason === 'stale') await onRefresh();
@@ -257,6 +261,22 @@ export function GiftsView({
     });
     if (typeof answer !== 'string') return;
     await run({ op: 'block', orderNum: c.orderNum, note: answer.trim() }, 0, c.code + ' заблоковано ✓');
+  }
+
+  async function onMail(c: GiftCert) {
+    const answer = await ask({
+      title: 'Пошта кабінету',
+      text: 'До якої пошти привʼязати ' + c.code + '? Порожнє поле — відвʼязати.',
+      okText: 'Далі',
+      input: c.mail ?? '',
+      label: 'Пошта',
+      placeholder: 'olena@example.com'
+    });
+    if (typeof answer !== 'string') return;
+    const plan = mailPlan(answer, c);
+    if ('error' in plan) return toast(plan.error);
+    if ((await ask({ title: plan.title, text: plan.text, okText: plan.okText, danger: true })) !== true) return;
+    await run({ op: 'mail', orderNum: c.orderNum, mail: plan.mail }, 0, plan.done);
   }
 
   async function onUnblock(c: GiftCert) {
@@ -426,6 +446,7 @@ export function GiftsView({
                 busy={busy}
                 onBack={(s) => void onBack(c, s)}
                 onFree={(s) => void onFree(c, s)}
+                onMail={() => void onMail(c)}
                 onBlock={() => void onBlock(c)}
                 onUnblock={() => void onUnblock(c)}
               />
@@ -473,6 +494,7 @@ function CertCard({
   busy,
   onBack,
   onFree,
+  onMail,
   onBlock,
   onUnblock
 }: {
@@ -481,6 +503,7 @@ function CertCard({
   busy: boolean;
   onBack(s: GiftSpend): void;
   onFree(s: GiftSpend): void;
+  onMail(): void;
   onBlock(): void;
   onUnblock(): void;
 }) {
@@ -533,6 +556,7 @@ function CertCard({
             </>
           )}
         </dd>
+        <GiftCabinet c={{ ...c, who: info.who }} busy={busy} onMail={onMail} />
         <dt>Покупець</dt>
         <dd>
           {info.buyer.name || '—'}

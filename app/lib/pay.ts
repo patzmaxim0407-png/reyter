@@ -486,6 +486,13 @@ export interface GiftMapCert {
   comment?: string;
   /** Коли оплачено, мс; 0 — ще ні. */
   paid?: number;
+  /* Трьох наступних старий воркер не знає: тоді їх немає. */
+  /** Пошта власника: у чиєму кабінеті сертифікат. '' — ні в чиєму. */
+  mail?: string;
+  /** Відколи власник його бачить, мс; 0 — ще ні: подарунок у дорозі. */
+  given?: number;
+  /** У скількох кабінетах код додали руками. */
+  kept?: number;
 }
 
 export interface GiftOwner {
@@ -565,7 +572,10 @@ function giftMap(v: unknown): GiftMap | null {
       ...(typeof c.delivery === 'string' ? { delivery: c.delivery } : {}),
       ...(typeof c.email === 'string' ? { email: c.email } : {}),
       ...(typeof c.comment === 'string' ? { comment: c.comment } : {}),
-      ...(typeof c.paid === 'number' ? { paid: c.paid } : {})
+      ...(typeof c.paid === 'number' ? { paid: c.paid } : {}),
+      ...(typeof c.mail === 'string' ? { mail: c.mail } : {}),
+      ...(typeof c.given === 'number' ? { given: c.given } : {}),
+      ...(typeof c.kept === 'number' ? { kept: c.kept } : {})
     })),
     spends: rowsOf(g.spends, (s) => ({
       code: giftNormalize(s.code),
@@ -580,7 +590,10 @@ function giftMap(v: unknown): GiftMap | null {
 
 export async function payMap(
   workerUrl: string,
-  key: string
+  key: string,
+  /** Купівлі сертифікатів, які вже в отримувача: відтепер він бачить
+   *  їх у кабінеті. Немає таких — запит такий, як був. */
+  given: string[] = []
 ): Promise<{
   ok: boolean;
   map: Record<string, PaySum>;
@@ -589,7 +602,7 @@ export async function payMap(
   gifts: GiftMap | null;
   error: string;
 }> {
-  const r = await ask(workerUrl, { type: 'pay-map', key });
+  const r = await ask(workerUrl, { type: 'pay-map', key, ...(given.length ? { given } : {}) });
   return {
     ok: r.ok === true,
     map: (r.map ?? {}) as Record<string, PaySum>,
