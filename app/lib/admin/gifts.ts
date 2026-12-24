@@ -776,7 +776,8 @@ export function cancelSummary(
   if (!text.length) return null;
   return {
     sum,
-    title: sum ? 'Повернути ' + uah(sum) + ' на сертифікати?' : 'Скасувати ці замовлення?',
+    // на телефоні заголовок в один рядок: довший обрізало б
+    title: sum ? 'Повернути ' + uah(sum) + '?' : 'Скасувати ці замовлення?',
     text: text.join('\n\n'),
     okText: sum ? 'Скасувати й повернути ' + uah(sum) : 'Скасувати замовлення',
     ...(sum ? { altText: 'Скасувати, гроші лишити' } : {})

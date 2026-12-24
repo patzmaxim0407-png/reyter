@@ -834,8 +834,9 @@ export default function OrdersAdmin() {
          покупець може заплатити карткою. Але вирішує менеджер. */
       if (!r.ok && r.giftError && !m.confirmed && ['empty', 'blocked', 'missing', 'shape'].includes(r.reason || '')) {
         const full = await askDialog({
-          title: 'Виставити повну суму без сертифіката?',
+          title: 'Рахунок без сертифіката?',
           text:
+            'Виставити повну суму без сертифіката? ' +
             (r.reason === 'empty'
               ? 'На сертифікаті ' + code + ' вільних грошей немає.'
               : r.reason === 'blocked'
@@ -1331,7 +1332,7 @@ export default function OrdersAdmin() {
         );
       }
       const yes = await askDialog({
-        title: 'Прибрати сертифікат із замовлення?',
+        title: 'Прибрати сертифікат?',
         text:
           'За №' + (o.num || '') + ' із сертифіката нічого не списано. Без нього до сплати — вся сума, ' +
           fmt(Number(o.total) || 0) + ' грн.',
@@ -1396,7 +1397,7 @@ export default function OrdersAdmin() {
          лягли б невідомо на чиє замовлення. */
       if ((perNum.get(num) ?? 0) > 1) {
         await askDialog({
-          title: 'Номер мають кілька замовлень',
+          title: 'Спільний номер',
           text:
             'Під №' + num + ' у базі ще одне замовлення, а реєстр сертифікатів розрізняє їх лише за номером. ' +
             'Створіть це замовлення наново й впишіть код одразу у форму — номер буде довший і ні з ким не збіжиться.',
@@ -2155,7 +2156,7 @@ export default function OrdersAdmin() {
       fresh = await askGift(o);
       if (!fresh) {
         const yes = await askDialog({
-          title: 'Реєстр сертифікатів не відповів',
+          title: 'Реєстр не відповів',
           text:
             (isGiftBuy(o)
               ? 'Невідомо, чи оплачено купівлю №' + (o.num || '') + ' і чи діє її код.'

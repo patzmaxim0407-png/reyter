@@ -416,7 +416,7 @@ export default function ManualOrder({
               set={(patch) => setAddr((a) => ({ ...a, ...patch }))}
             />
             {forOther ? (
-              <div className="a-grid-2">
+              <div className="a-grid-2 gf-taker">
                 <div className="field">
                   <label htmlFor="noTaker">Отримувач *</label>
                   <input
