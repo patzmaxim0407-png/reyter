@@ -16,7 +16,8 @@
 
 import { addressLine } from './address';
 import { uah } from './catalog';
-import { confirmLine, type Order } from './order';
+import { dueOf, giftBuyOf, giftPayOf, giftSendLine, isGiftBuy } from './gift';
+import { confirmLine, giftShipNote, type Order } from './order';
 import type { Lang } from './types';
 
 export interface NotifySettings {
@@ -38,7 +39,35 @@ export interface NotifyResult {
   telegram: { ok: boolean; sent: number; total: number; error: string };
 }
 
-function workerBody(order: Order, lang: Lang, t: (k: string) => string) {
+/* Поля сертифіката. Для звичайного замовлення — нічого: тіло
+   запиту лишається таким, яким його знає й старий воркер. */
+function giftBody(order: Order, lang: Lang, t: (k: string) => string, left?: number) {
+  const bought = isGiftBuy(order) ? giftBuyOf(order) : null;
+  if (bought) {
+    return {
+      giftBuy: {
+        nominal: uah(bought.nominal, lang),
+        kind: bought.kind,
+        toName: bought.toName,
+        who: bought.who,
+        to: giftSendLine(bought, addressLine(order.customer), t),
+        shipNote: giftShipNote(order, bought)
+      }
+    };
+  }
+  const gift = giftPayOf(order);
+  if (!gift) return {};
+  return {
+    gift: {
+      code: gift.code,
+      off: uah(gift.off, lang),
+      due: uah(dueOf(order), lang),
+      left: left === undefined ? '' : uah(left, lang)
+    }
+  };
+}
+
+function workerBody(order: Order, lang: Lang, t: (k: string) => string, giftLeft?: number) {
   const c = order.customer;
   return {
     type: 'order',
@@ -77,7 +106,8 @@ function workerBody(order: Order, lang: Lang, t: (k: string) => string) {
     comment: c.comment || '',
     confirm: confirmLine(c, t),
     source: 'Сайт',
-    lang: lang
+    lang: lang,
+    ...giftBody(order, lang, t, giftLeft)
   };
 }
 
@@ -85,7 +115,10 @@ export async function orderPlaced(
   settings: NotifySettings | null,
   order: Order,
   lang: Lang,
-  t: (k: string) => string
+  t: (k: string) => string,
+  /** Залишок на сертифікаті (PayInvoice.gift.left). У замовленні
+   *  його немає: він застаріває з наступною ж покупкою. */
+  giftLeft?: number
 ): Promise<NotifyResult> {
   const out: NotifyResult = {
     email: { ok: false, error: order.customer.email ? '' : 'Покупець не вказав email' },
@@ -103,7 +136,7 @@ export async function orderPlaced(
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(workerBody(order, lang, t))
+      body: JSON.stringify(workerBody(order, lang, t, giftLeft))
     });
     data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok && !data.error) data.error = 'воркер відповів кодом ' + res.status;

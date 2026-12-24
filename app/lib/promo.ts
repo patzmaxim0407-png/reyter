@@ -502,3 +502,33 @@ export function promoDate(iso: string, lang: Lang = 'uk'): string {
     day: 'numeric', month: 'long', year: 'numeric'
   });
 }
+
+/* ---------- Код сертифіката на пристрої ----------
+   Поруч із промокодом, бо поле в оформленні одне на двох. Тут теж
+   лише код: залишок щоразу каже реєстр. */
+
+import { giftNormalize } from './gift';
+
+const GIFT_KEY = 'reyter:gift';
+
+export function giftSavedCode(store: PromoStorage | null = browserStorage()): string {
+  if (!store) return '';
+  try {
+    return giftNormalize(store.getItem(GIFT_KEY));
+  } catch {
+    return '';
+  }
+}
+
+/** Порожній або недописаний код стирає збережений. */
+export function giftSaveCode(
+  code: string | null | undefined,
+  store: PromoStorage | null = browserStorage()
+): void {
+  if (!store) return;
+  try {
+    const clean = giftNormalize(code);
+    if (clean) store.setItem(GIFT_KEY, clean);
+    else store.removeItem(GIFT_KEY);
+  } catch { /* приватний режим */ }
+}

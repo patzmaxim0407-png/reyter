@@ -15,6 +15,7 @@
    покупець і так бачить на сторінці подяки.
    ============================================================ */
 
+import { giftMoney, giftNormalize, type GiftKind } from './gift';
 import { normalizeUrl } from './notify';
 import type { MetaBrowserContext } from './meta';
 import type { Lang } from './types';
@@ -50,6 +51,33 @@ export interface PayInvoice {
   /** Банк каже: за це замовлення вже платили. Рахунку не буде —
    *  і це не помилка, а захист від подвійного списання. */
   paidAlready?: boolean;
+  /** Платити карткою нічого: сертифікат закрив усю суму. Рахунку
+   *  й адреси банку тоді немає, а ok — true. */
+  paid: boolean;
+  /** Що списано з сертифіката — словами воркера. У замовлення йде
+   *  саме цей off, а не число з екрана.
+   *
+   *  Просили сертифікат, а поля немає й paidAlready не стоїть —
+   *  рахунок виставлено на ПОВНУ суму: старий воркер про
+   *  сертифікати не знає. Вести на таку оплату не можна. */
+  gift?: GiftCharge;
+  /** Відмова саме через сертифікат: рахунку немає. Причина — у
+   *  reason, людський текст — в error. */
+  giftError?: boolean;
+  reason?: string;
+}
+
+export interface GiftCharge {
+  code: string;
+  off: number;
+  /** Скільки лишилось на балансі, грн. */
+  left: number;
+}
+
+function giftCharge(v: unknown): { gift?: GiftCharge } {
+  if (!v || typeof v !== 'object') return {};
+  const g = v as Record<string, unknown>;
+  return { gift: { code: giftNormalize(g.code), off: giftMoney(g.off), left: giftMoney(g.left) } };
 }
 
 /** Позиція для рахунку. Ціни тут немає навмисно: її бере воркер
@@ -60,7 +88,9 @@ export interface PayLine {
   qty: number;
 }
 
-async function ask(url: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+/** Один запит до воркера. Не кидає ніколи: немає звʼязку — це
+ *  така сама відповідь з ok: false. */
+export async function ask(url: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
   const where = normalizeUrl(url);
   if (!where) return { ok: false, error: 'Не налаштовано адресу воркера' };
   try {
@@ -69,7 +99,10 @@ async function ask(url: string, body: Record<string, unknown>): Promise<Record<s
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     });
-    return (await res.json()) as Record<string, unknown>;
+    const data: unknown = await res.json();
+    // null чи рядок замість обʼєкта — це не відповідь воркера
+    if (!data || typeof data !== 'object') throw new Error('не обʼєкт');
+    return data as Record<string, unknown>;
   } catch {
     return { ok: false, error: 'Немає звʼязку з платіжним сервісом' };
   }
@@ -101,6 +134,8 @@ export async function payCreate(
     idToken?: string;
     /** Чи застосовувати знижку за рівнем. Покупець вирішує сам. */
     loyalty?: boolean;
+    /** Код сертифіката, яким закривають частину суми. */
+    gift?: string;
   }
 ): Promise<PayInvoice> {
   const r = await ask(workerUrl, {
@@ -115,7 +150,8 @@ export async function payCreate(
     to: input.email || '',
     phone: input.phone || '',
     meta: input.meta || {},
-    lang: input.lang || 'uk'
+    lang: input.lang || 'uk',
+    ...(input.gift ? { gift: input.gift } : {})
   });
   return {
     ok: r.ok === true,
@@ -123,7 +159,11 @@ export async function payCreate(
     pageUrl: String(r.pageUrl || ''),
     amount: Number(r.amount) || 0,
     error: String(r.error || ''),
-    paidAlready: r.paidAlready === true
+    paidAlready: r.paidAlready === true,
+    paid: r.paid === true,
+    ...giftCharge(r.gift),
+    giftError: r.giftError === true,
+    reason: String(r.reason || '')
   };
 }
 
@@ -146,13 +186,27 @@ export async function payStatus(workerUrl: string, invoiceId: string): Promise<P
 export async function orderPaid(
   workerUrl: string,
   orderNum: string
-): Promise<{ ok: boolean; paid: boolean; refunded: boolean; amount: number }> {
+): Promise<{
+  ok: boolean;
+  paid: boolean;
+  refunded: boolean;
+  /** Скільки сплачено карткою. Нуль разом із paid — усе закрив
+   *  сертифікат. */
+  amount: number;
+  /** Без коду навмисно: номер замовлення вгадується. */
+  gift?: { off: number; left: number };
+  /** Це купівля сертифіката. */
+  buy: boolean;
+}> {
   const r = await ask(workerUrl, { type: 'pay-paid', orderNum });
+  const { gift } = giftCharge(r.gift);
   return {
     ok: r.ok === true,
     paid: r.paid === true,
     refunded: r.refunded === true,
-    amount: Number(r.amount) || 0
+    amount: Number(r.amount) || 0,
+    ...(gift ? { gift: { off: gift.off, left: gift.left } } : {}),
+    buy: r.buy === true
   };
 }
 
@@ -187,6 +241,8 @@ export async function payLink(
     /** Рахунок, який був до цього: воркер його погасить, щоб за
      *  замовлення не можна було заплатити двічі. */
     previousInvoiceId?: string;
+    /** Код сертифіката, яким закривають частину суми. */
+    gift?: string;
   }
 ): Promise<PayInvoice & { mailed: boolean; mailError: string; paidAlready: boolean }> {
   const r = await ask(workerUrl, {
@@ -200,7 +256,8 @@ export async function payLink(
     to: input.email,
     phone: input.phone || '',
     name: input.name || '',
-    lang: input.lang || 'uk'
+    lang: input.lang || 'uk',
+    ...(input.gift ? { gift: input.gift } : {})
   });
   const mail = (r.email ?? {}) as { ok?: boolean; error?: string };
   return {
@@ -211,7 +268,11 @@ export async function payLink(
     error: String(r.error || ''),
     mailed: mail.ok === true,
     mailError: String(mail.error || ''),
-    paidAlready: r.paidAlready === true
+    paidAlready: r.paidAlready === true,
+    paid: r.paid === true,
+    ...giftCharge(r.gift),
+    giftError: r.giftError === true,
+    reason: String(r.reason || '')
   };
 }
 
@@ -300,14 +361,96 @@ export interface PaySum {
   invoices: string[];
 }
 
+/* ---------- Сертифікати за замовленнями ----------
+   Реєстр віддає їх разом із грошима: картці замовлення потрібне
+   і те, і те, а два запити розʼїжджались би в часі. */
+
+export type GiftCertState = 'waiting' | 'active' | 'blocked';
+export type GiftSpendState = 'held' | 'spent' | 'back';
+
+/** Незнайомий стан читаємо як «ще не оплачено»: помилитись у цей
+ *  бік безпечно, а навпаки — віддати товар без грошей. */
+export function certState(v: unknown): GiftCertState {
+  return v === 'active' || v === 'blocked' ? v : 'waiting';
+}
+
+export function spendState(v: unknown): GiftSpendState {
+  return v === 'spent' || v === 'back' ? v : 'held';
+}
+
+/** Куплений сертифікат за номером купівлі. */
+export interface GiftMapCert {
+  code: string;
+  nominal: number;
+  left: number;
+  state: GiftCertState;
+  kind: GiftKind;
+  toName: string;
+  note: string;
+}
+
+/** Списання за номером замовлення, яке ним оплатили. */
+export interface GiftMapSpend {
+  code: string;
+  off: number;
+  returned: number;
+  due: number;
+  state: GiftSpendState;
+}
+
+export interface GiftMap {
+  certs: Record<string, GiftMapCert>;
+  spends: Record<string, GiftMapSpend>;
+}
+
+function rowsOf<T>(v: unknown, read: (row: Record<string, unknown>) => T): Record<string, T> {
+  const out: Record<string, T> = {};
+  if (!v || typeof v !== 'object') return out;
+  for (const [num, row] of Object.entries(v)) {
+    if (row && typeof row === 'object') out[num] = read(row as Record<string, unknown>);
+  }
+  return out;
+}
+
+function giftMap(v: unknown): GiftMap | null {
+  if (!v || typeof v !== 'object') return null;
+  const g = v as Record<string, unknown>;
+  return {
+    certs: rowsOf(g.certs, (c) => ({
+      code: giftNormalize(c.code),
+      nominal: giftMoney(c.nominal),
+      left: giftMoney(c.left),
+      state: certState(c.state),
+      kind: c.kind === 'online' ? 'online' : 'print',
+      toName: String(c.toName || ''),
+      note: String(c.note || '')
+    })),
+    spends: rowsOf(g.spends, (s) => ({
+      code: giftNormalize(s.code),
+      off: giftMoney(s.off),
+      returned: giftMoney(s.returned),
+      due: giftMoney(s.due),
+      state: spendState(s.state)
+    }))
+  };
+}
+
 export async function payMap(
   workerUrl: string,
   key: string
-): Promise<{ ok: boolean; map: Record<string, PaySum>; error: string }> {
+): Promise<{
+  ok: boolean;
+  map: Record<string, PaySum>;
+  /** null — реєстр не відповів або воркер ще старий. Це «не
+   *  знаємо», а не «сертифікатів немає». */
+  gifts: GiftMap | null;
+  error: string;
+}> {
   const r = await ask(workerUrl, { type: 'pay-map', key });
   return {
     ok: r.ok === true,
     map: (r.map ?? {}) as Record<string, PaySum>,
+    gifts: giftMap(r.gifts),
     error: String(r.error || '')
   };
 }

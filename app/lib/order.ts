@@ -14,7 +14,18 @@
 
 import { catTitle, getProduct, fmt, type Catalogue } from './catalog';
 import { addressLine, type Address } from './address';
-import type { CartLine, OrderItem, OrderPart } from './types';
+import {
+  dueOf,
+  giftBuyOf,
+  giftItems,
+  giftPayOf,
+  giftSendLine,
+  isGiftBuy,
+  GIFT_FEE_ID,
+  type GiftBuy,
+  type GiftKind
+} from './gift';
+import type { CartLine, Lang, OrderItem, OrderPart } from './types';
 
 export interface Confirm {
   method: 'call' | 'messenger' | 'none';
@@ -76,16 +87,24 @@ export const MESSENGERS = [
    Дата плюс три випадкові цифри. Наскрізного лічильника немає
    навмисно: він потребував би запису в базу до створення
    замовлення, а колізія в межах одного дня практично неможлива
-   й нічому не заважає — ключ документа все одно інший. */
-export function orderNumber(now: Date, rand: number = Math.random()): string {
+   й нічому не заважає — ключ документа все одно інший.
+
+   Із сертифікатом цифр пʼять: реєстр воркера тримає ключ саме за
+   номером, і там збіг уже заважає. Купівля — G-, оплата ним — R-. */
+export function orderNumber(
+  now: Date,
+  rand: number = Math.random(),
+  opts: { prefix?: 'R-' | 'G-'; digits?: number } = {}
+): string {
   const two = (n: number) => String(n).padStart(2, '0');
+  const first = 10 ** ((opts.digits ?? 3) - 1);
   return (
-    'R-' +
+    (opts.prefix ?? 'R-') +
     String(now.getFullYear()).slice(2) +
     two(now.getMonth() + 1) +
     two(now.getDate()) +
     '-' +
-    String(Math.floor(100 + rand * 900))
+    String(Math.floor(first + rand * 9 * first))
   );
 }
 
@@ -144,6 +163,9 @@ export function confirmLine(customer: Customer, t: (k: string) => string): strin
    Власник читає його з телефона, тому склад комплекту йде
    з відступом окремими рядками, а не в один рядок. */
 export function buildMessage(order: Order, t: (k: string) => string): string {
+  const bought = isGiftBuy(order) ? giftBuyOf(order) : null;
+  if (bought) return giftMessage(order, bought, t);
+
   const lines: string[] = [];
   lines.push('🛍 Замовлення №' + order.num + ' — reyter.men');
   lines.push('');
@@ -171,6 +193,11 @@ export function buildMessage(order: Order, t: (k: string) => string): string {
   if (order.shipping) lines.push('Доставка: ' + fmt(order.shipping) + ' грн');
   else if (order.shippingNote) lines.push('Доставка: ' + order.shippingNote);
   lines.push('Разом: ' + fmt(order.total) + ' грн');
+  const gift = giftPayOf(order);
+  if (gift) {
+    lines.push('🎁 Сертифікат ' + gift.code + ': −' + fmt(gift.off) + ' грн');
+    lines.push('До сплати: ' + fmt(dueOf(order)) + ' грн');
+  }
   lines.push('');
   lines.push('👤 ' + order.customer.name);
   lines.push('📞 ' + order.customer.phone);
@@ -192,7 +219,86 @@ export function buildMessage(order: Order, t: (k: string) => string): string {
   return lines.join('\n');
 }
 
+/* ---------- Купівля сертифіката ---------- */
+
+/** Хто платить за доставку сертифіката. Порожньо — везти нічого. */
+export function giftShipNote(order: Order, b: GiftBuy): string {
+  if (b.kind === 'online') return '';
+  return order.shipping
+    ? 'сплачено онлайн, ' + fmt(order.shipping) + ' грн'
+    : 'платить отримувач';
+}
+
+/* Власник робить за цим текстом макет, тож номінал, імʼя й адреса
+   стоять першими, а не губляться серед позицій. */
+function giftMessage(order: Order, b: GiftBuy, t: (k: string) => string): string {
+  const lines = ['🎁 Новий сертифікат №' + order.num + ' — reyter.men', ''];
+  lines.push('Номінал: ' + fmt(b.nominal) + ' грн');
+  lines.push('На імʼя: ' + b.toName);
+
+  const kind = t(b.kind === 'online' ? 'gift.kindOnline' : 'gift.kindPrint');
+  const to = giftSendLine(b, addressLine(order.customer), t);
+  lines.push(kind + (to ? ' → ' + to : ''));
+
+  lines.push('');
+  lines.push('Послуга: ' + fmt(b.fee) + ' грн');
+  const ship = giftShipNote(order, b);
+  if (ship) lines.push('Доставка: ' + ship);
+  lines.push('Разом: ' + fmt(order.total) + ' грн');
+  lines.push('');
+  lines.push('👤 ' + order.customer.name);
+  lines.push('📞 ' + order.customer.phone);
+  if (order.customer.email) lines.push('✉️ ' + order.customer.email);
+  if (order.customer.comment) lines.push('💬 ' + order.customer.comment);
+  return lines.join('\n');
+}
+
+/** Замовлення-купівля. Знижок тут немає ніяких: сертифікат — це
+ *  гроші наперед, і промокод на нього продавав би гривню дешевше. */
+export function buildGiftOrder(input: {
+  /** orderNumber(now, undefined, { prefix: 'G-', digits: 5 }) */
+  num: string;
+  nominal: number;
+  kind: GiftKind;
+  fee: number;
+  /** Доставка, сплачена разом із сертифікатом; платить отримувач — 0. */
+  shipping: number;
+  customer: Customer & { giftBuy: GiftBuy };
+  now: Date;
+  lang: Lang;
+  t: (k: string) => string;
+}): Order {
+  const { num, nominal, kind, fee, customer, lang } = input;
+  /* Послугу рахує воркер, і його число може бути новішим за наше:
+     у позиції стоїть те саме, що в рахунку. */
+  const items = giftItems(nominal, kind, lang).map((i) =>
+    i.id === GIFT_FEE_ID ? { ...i, price: fee } : i
+  );
+  const subtotal = nominal + fee;
+  const shipping = kind === 'online' ? 0 : Math.max(0, Math.round(input.shipping));
+  const order: Order = {
+    num,
+    date: input.now.toISOString(),
+    items,
+    subtotal,
+    discount: 0,
+    promoCode: '',
+    promoOff: 0,
+    loyaltyOff: 0,
+    loyaltyLevel: 0,
+    shipping,
+    total: subtotal + shipping,
+    // три числа живуть і в покупцеві, і в позиціях — хай не сперечаються
+    customer: { ...customer, giftBuy: { ...customer.giftBuy, nominal, fee, kind } }
+  };
+  order.message = buildMessage(order, input.t);
+  return order;
+}
+
 export function buildOrder(input: {
+  /** Готовий номер. Із сертифікатом він мусить бути той самий і при
+   *  повторі після збою, інакше гроші спишуться вдруге. */
+  num?: string;
   c: Catalogue;
   lines: CartLine[];
   customer: Customer;
@@ -216,7 +322,7 @@ export function buildOrder(input: {
   t: (k: string) => string;
 }): Order {
   const order: Order = {
-    num: orderNumber(input.now),
+    num: input.num || orderNumber(input.now),
     date: input.now.toISOString(),
     items: orderItems(input.c, input.lines),
     subtotal: input.subtotal,

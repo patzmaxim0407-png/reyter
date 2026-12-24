@@ -474,6 +474,16 @@ const uk = {
   'st.doneHint': 'Замовлення доставлено',
   'st.cancelledFull': 'Замовлення скасовано',
 
+  /* Подарунковий сертифікат */
+  'gift.itemCard': 'Подарунковий сертифікат',
+  'gift.itemPrint': 'Друк сертифіката',
+  'gift.itemOnline': 'Оформлення електронного сертифіката',
+  'gift.kindPrint': 'Друкований',
+  'gift.kindOnline': 'Електронний',
+  'gift.receiver': 'Отримувач',
+  'gift.toEmail': 'на пошту',
+  'gift.toMessenger': 'у {via}',
+
   'meta.title': 'REYTER — Чоловіча білизна українського бренду',
   'meta.desc': 'Купити чоловічу білизну онлайн від українського бренду REYTER. Стильна та комфортна білизна. Доставка по Україні та за кордон.'
 };
@@ -921,6 +931,16 @@ const en: Record<UIKey, string> = {
   'st.shippedHint': 'Your parcel is on its way',
   'st.doneHint': 'Order delivered',
   'st.cancelledFull': 'Order cancelled',
+
+  /* Подарунковий сертифікат */
+  'gift.itemCard': 'Gift card',
+  'gift.itemPrint': 'Printing',
+  'gift.itemOnline': 'Digital card processing',
+  'gift.kindPrint': 'Printed',
+  'gift.kindOnline': 'Digital',
+  'gift.receiver': 'Recipient',
+  'gift.toEmail': 'by email to',
+  'gift.toMessenger': 'via {via}',
 
   'meta.title': 'REYTER — Men\'s underwear from a Ukrainian brand',
   'meta.desc': 'Buy men\'s underwear online from the Ukrainian brand REYTER. Stylish and comfortable. Delivery across Ukraine and worldwide.'
