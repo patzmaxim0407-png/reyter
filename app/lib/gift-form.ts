@@ -9,10 +9,13 @@
 import { EMPTY_FORM, addressLine, checkAddress, fromForm, type AddressForm } from './address';
 import { fmt } from './catalog';
 import { GIFT_FEE, giftNominal, type GiftBuy, type GiftKind, type GiftVia, type GiftWho } from './gift';
-import type { GiftCreateInput } from './gift-api';
-import { EMAIL_RE, PHONE_RE, buildGiftOrder, checkCustomer, type Customer, type Order } from './order';
+import type { GiftCreateInput, GiftCreateReason } from './gift-api';
+import { EMAIL_RE, buildGiftOrder, checkCustomer, type Customer, type Order } from './order';
 import type { Lang } from './types';
 
+/** Правила бази беруть пошту, коротшу за 120 знаків, і довша
+ *  губила все замовлення. */
+export const GIFT_EMAIL_MAX = 119;
 /** Довше імʼя на сертифікат просто не ляже. */
 export const GIFT_NAME_MAX = 60;
 
@@ -74,7 +77,39 @@ export interface GiftProblem {
 
 const line = (s: string) => s.trim().replace(/\s+/g, ' ');
 
+/* ---------- Телефон ---------- */
+
+/** Номер у вигляді +380671112233; неповний або не номер — ''.
+ *
+ *  Свій телефон друкують, а чужий копіюють: із Контактів Mac він
+ *  приходить із невидимими знаками по краях, з листа — з крапками
+ *  й дужками. Тому рахуємо цифри, а не знаки. */
+export function giftPhone(raw: string): string {
+  const s = raw.replace(/\p{Cf}/gu, '').trim();
+  if (!/^[+\d(][\d\s().\p{Pd}]*$/u.test(s)) return '';
+  let d = s.replace(/\D/g, '').replace(/^00/, '');
+  if (/^80\d{9}$/.test(d)) d = '3' + d;
+  else if (/^0\d{9}$/.test(d)) d = '38' + d;
+  // український без однієї цифри має їх одинадцять — і теж неповний
+  const full = /^380/.test(d) ? d.length === 12 : /^[1-9]\d{9,14}$/.test(d) && !/^80/.test(d);
+  return full ? '+' + d : '';
+}
+
+/* Неповний лишаємо як є: його покаже помилка, а не ми вгадаємо. */
+const phone = (raw: string) => giftPhone(raw) || raw.replace(/\p{Cf}/gu, '').trim();
+
 /* ---------- Сума ---------- */
+
+/** Скільки значущих знаків ліворуч від курсора: пробіли тисяч
+ *  зʼявляються й зникають самі, а кома з крапкою — ні. */
+export const giftCaretMark = (raw: string, at: number): number => raw.slice(0, at).replace(/[^\d.,]/g, '').length;
+
+/** Куди вернути курсор у переписаній сумі. */
+export function giftCaretAt(value: string, mark: number): number {
+  let at = 0;
+  for (let seen = 0; at < value.length && seen < mark; at++) if (/[\d.,]/.test(value[at])) seen++;
+  return at;
+}
 
 /** Що лишити в полі суми після набору. Цифри розбиваємо на тисячі
  *  одразу; крапку з комою не чіпаємо, доки не дописали, — інакше
@@ -157,14 +192,15 @@ export function giftProblems(f: GiftForm): GiftProblem[] {
   need(!line(f.toName), 'toName', 'gift.needToName');
 
   need(!f.name.trim(), 'name', 'gift.needName');
-  need(!PHONE_RE.test(f.phone.trim()), 'phone', 'gift.needPhone');
+  need(!giftPhone(f.phone), 'phone', 'gift.needPhone');
   need(checkCustomer({ name: 'x', phone: '+380000000000', email: f.email }) !== null, 'email', 'gift.needEmail');
+  need(f.email.trim().length > GIFT_EMAIL_MAX, 'email', 'gift.longEmail');
 
   if (f.kind === 'print') {
     if (f.who === 'other') {
       // без прізвища Нова Пошта посилки не видасть
       need(line(f.receiverName).split(' ').length < 2, 'receiverName', 'gift.needReceiver');
-      need(!PHONE_RE.test(f.receiverPhone.trim()), 'receiverPhone', 'gift.needReceiverPhone');
+      need(!giftPhone(f.receiverPhone), 'receiverPhone', 'gift.needReceiverPhone');
     }
     const a = giftAddress(f);
     const bad = checkAddress(a);
@@ -178,13 +214,23 @@ export function giftProblems(f: GiftForm): GiftProblem[] {
   } else if (f.who === 'other') {
     if (f.via === 'email') {
       need(!EMAIL_RE.test(f.atEmail.trim()), 'atEmail', 'gift.needAtEmail');
+      need(f.atEmail.trim().length > GIFT_EMAIL_MAX, 'atEmail', 'gift.longEmail');
     } else {
-      const at = f.atPhone.trim();
-      const login = f.via === 'telegram' && TG_RE.test(at);
-      need(!login && !PHONE_RE.test(at), 'atPhone', f.via === 'telegram' ? 'gift.needAtTelegram' : 'gift.needPhone');
+      const login = f.via === 'telegram' && TG_RE.test(phone(f.atPhone));
+      need(!login && !giftPhone(f.atPhone), 'atPhone', f.via === 'telegram' ? 'gift.needAtTelegram' : 'gift.needPhone');
     }
   }
   return out;
+}
+
+/** Під яким полем показати відмову воркера; '' — біля кнопки.
+ *  Чий саме контакт йому не сподобався, він не каже, тож беремо
+ *  той, що справді не проходить, а не вгадуємо отримувача. */
+export function giftRefusedAt(f: GiftForm, reason: GiftCreateReason): GiftField | '' {
+  if (reason === 'nominal') return 'amount';
+  if (reason === 'name') return 'toName';
+  if (reason !== 'contact') return '';
+  return giftProblems(f).find((p) => p.field !== 'amount' && p.field !== 'toName')?.field ?? '';
 }
 
 export type GiftGate = 'fill' | 'wait' | 'tariff' | 'pay';
@@ -202,8 +248,8 @@ export function giftGate(f: GiftForm, tariff: GiftTariff): GiftGate {
 
 /** Куди надіслати електронний. Собі — те, що вже вписано в кроці 2. */
 export function giftAt(f: GiftForm): string {
-  if (f.who === 'self') return (f.via === 'email' ? f.email : f.phone).trim();
-  return (f.via === 'email' ? f.atEmail : f.atPhone).trim();
+  const self = f.who === 'self';
+  return f.via === 'email' ? (self ? f.email : f.atEmail).trim() : phone(self ? f.phone : f.atPhone);
 }
 
 export function giftBuyDoc(f: GiftForm): GiftBuy {
@@ -218,7 +264,7 @@ export function giftBuyDoc(f: GiftForm): GiftBuy {
     out.via = f.via;
     out.at = giftAt(f);
   } else if (f.who === 'other') {
-    out.receiver = { name: line(f.receiverName), phone: f.receiverPhone.trim() };
+    out.receiver = { name: line(f.receiverName), phone: phone(f.receiverPhone) };
   }
   return out;
 }
@@ -228,7 +274,7 @@ export function giftBuyDoc(f: GiftForm): GiftBuy {
 export function giftCustomer(f: GiftForm): Customer & { giftBuy: GiftBuy } {
   return {
     name: line(f.name),
-    phone: f.phone.trim(),
+    phone: phone(f.phone),
     email: f.email.trim(),
     comment: f.comment.trim(),
     ...(f.kind === 'print' ? fromForm(giftAddress(f)) : {}),
@@ -321,4 +367,24 @@ export function giftDraft(raw: string | null, base: GiftForm = EMPTY_GIFT): Gift
     mine: np(v.mine),
     theirs: np(v.theirs)
   };
+}
+
+const PRESENT = ['amount', 'toName', 'comment', 'receiverName', 'receiverPhone', 'atEmail', 'atPhone'] as const;
+
+/** Подарунок оплачено — лишаються самі контакти покупця.
+ *
+ *  was — якою форма була, коли про це спитали. Поки йшла
+ *  відповідь, людина могла вже писати наступний подарунок: нове не
+ *  чіпаємо, а старе прибираємо все. */
+export function giftForget(f: GiftForm, was: GiftForm = f): GiftForm {
+  const out = { ...f };
+  for (const k of PRESENT) if (f[k] === was[k]) out[k] = '';
+  const moved = JSON.stringify(f.theirs) !== JSON.stringify(was.theirs);
+  if (!moved) out.theirs = EMPTY_FORM;
+  const next = moved || f.who !== was.who || !!(out.receiverName || out.receiverPhone || out.atEmail || out.atPhone);
+  if (!next && f.who === 'other') {
+    out.who = 'self';
+    out.via = EMPTY_GIFT.via;
+  }
+  return out;
 }

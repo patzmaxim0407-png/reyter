@@ -73,7 +73,7 @@ function ukrainian(): Term[] {
       title: 'Подарунковий сертифікат',
       body: [
         'За покупку, оплачену сертифікатом, бали нараховуються повністю — так само, як за оплачену карткою.',
-        'За купівлю самого сертифіката балів немає: їх отримає той, хто ним розрахується.'
+        'За купівлю самого сертифіката балів немає: їх отримає той, хто ним розрахується. Промокоди й знижка рівня на цю купівлю теж не діють — вони працюють, коли сертифікатом розплачуються.'
       ]
     },
     {
@@ -162,7 +162,7 @@ function english(): Term[] {
       title: 'Gift cards',
       body: [
         'A purchase paid with a gift card earns points in full — just like one paid by card.',
-        'Buying the gift card itself earns none: the points go to whoever pays with it.'
+        'Buying the gift card itself earns none: the points go to whoever pays with it. Promo codes and your level discount do not apply to it either — they work when you pay with a gift card.'
       ]
     },
     {

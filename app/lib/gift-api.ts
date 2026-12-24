@@ -63,6 +63,9 @@ export interface GiftCreateInput {
   comment?: string;
   lang?: Lang;
   meta?: MetaBrowserContext;
+  /** Попередня неоплачена купівля цієї ж людини: форму змінили
+   *  після рахунку, і той рахунок треба погасити. */
+  replaces?: { orderNum: string; invoiceId: string };
 }
 
 const CREATE_REASONS = ['num', 'nominal', 'name', 'contact', 'shipping', 'often', 'bank', 'off'] as const;
@@ -81,8 +84,9 @@ export interface GiftCreated {
   /** '' — вдалося або воркера не досягти. */
   reason: GiftCreateReason;
   error: string;
-  /** За цим номером уже платять. Новий номер брати не можна —
-   *  вийшла б друга оплата; далі чекає сторінка подяки. */
+  /** Уже платять — за цим номером або за тим, який він заміняв:
+   *  за котрим саме, каже orderNum. Нового рахунку немає, далі
+   *  чекає сторінка подяки. */
   paidAlready?: boolean;
 }
 
@@ -103,7 +107,8 @@ export async function giftCreate(workerUrl: string, input: GiftCreateInput): Pro
     delivery: input.delivery,
     comment: input.comment || '',
     lang: input.lang || 'uk',
-    meta: input.meta || {}
+    meta: input.meta || {},
+    ...(input.replaces ? { replaces: input.replaces } : {})
   });
   /* Без адреси банку платити нема де: таке «ok» — теж відмова,
      інакше покупець лишився б на формі без жодного слова. */
@@ -121,6 +126,41 @@ export async function giftCreate(workerUrl: string, input: GiftCreateInput): Pro
     reason: ok ? '' : oneOf<GiftCreateReason>(r.reason, CREATE_REASONS, ''),
     error: ok ? '' : str(r.error) || SILENT,
     ...(!ok && r.paidAlready === true ? { paidAlready: true } : {})
+  };
+}
+
+/* ---------- Повернулись до оплати купівлі ---------- */
+
+export interface GiftAgain {
+  ok: boolean;
+  paidAlready: boolean;
+  invoiceId: string;
+  pageUrl: string;
+  reason: GiftCreateReason;
+  error: string;
+  /** Воркер не відповів зовсім. Лише тоді старий рахунок, можливо,
+   *  ще живий; є відповідь — вірити треба їй. */
+  lost: boolean;
+}
+
+/** Рахунок за вже заведеним номером. */
+export async function giftAgain(workerUrl: string, input: { orderNum: string; invoiceId: string; lang: Lang }): Promise<GiftAgain> {
+  const r = await ask(workerUrl, {
+    type: 'pay-create',
+    orderNum: input.orderNum,
+    items: [],
+    previousInvoiceIds: [input.invoiceId].filter(Boolean),
+    lang: input.lang
+  });
+  const pageUrl = str(r.pageUrl);
+  return {
+    ok: r.ok === true && !!pageUrl,
+    paidAlready: r.paidAlready === true || r.paid === true,
+    invoiceId: str(r.invoiceId),
+    pageUrl,
+    reason: oneOf<GiftCreateReason>(r.reason, CREATE_REASONS, ''),
+    error: str(r.error),
+    lost: r.lost === true
   };
 }
 
