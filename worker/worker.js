@@ -1435,7 +1435,13 @@ async function tellOnce(env, key, text) {
   const seen = env.CAPI_PENDING ? await env.CAPI_PENDING.get(key).catch(() => null) : null;
   if (seen) return;
 
-  const sent = await tgSend(env, text);
+  /* Банк уже дістав 200 і вдруге не напише: якби здались одразу,
+     новина про гроші зникла б через секундний збій Telegram. */
+  let sent = await tgSend(env, text);
+  if (!sent.ok) {
+    await sleep(2000);
+    sent = await tgSend(env, text);
+  }
   if (!sent.ok) {
     TOLD.delete(key);
     console.error('mono_webhook_telegram_failed', { message: clip(sent.error, 180) });
@@ -1467,14 +1473,18 @@ async function moneyNews(env, w) {
      наш, і лист підписаний. */
   const inv = bank && bank.status === w.status ? { ...w, ...bank } : w;
   const uah = (kop) => clip(String(Math.round((Number(kop) || 0) / 100)), 12);
+  /* Незвірене мусить бути видно з ПЕРШОГО рядка: на телефоні
+     читають лише його. А «банк мовчить» можна й підлаштувати —
+     загнати нас зайвими запитами в 429 і підсунути чужий лист. */
+  const title = (good, plain) => (bank ? good : '⚠️ НЕ ЗВІРЕНО З БАНКОМ: ' + plain) + ' ';
   const tail =
     '\nЗамовлення №' + clip(String(inv.reference || ''), 40) +
     '\nРахунок ' + id +
-    (bank ? '' : '\n⚠️ Рахунок не звірено з банком — перевірте в адмінці');
+    (bank ? '' : '\nПеревірте в адмінці, перш ніж відправляти');
 
   if (w.status === 'success') {
     const done = await Promise.allSettled([
-      tellOnce(env, 'told:' + id + ':success', '💳 ОПЛАЧЕНО ' + uah(inv.amount) + ' грн' + tail),
+      tellOnce(env, 'told:' + id + ':success', title('💳 ОПЛАЧЕНО', 'оплата') + uah(inv.amount) + ' грн' + tail),
       sendMetaPurchase(env, inv)
     ]);
     const bad = done.find((x) => x.status === 'rejected');
@@ -1488,7 +1498,7 @@ async function moneyNews(env, w) {
     env,
     // часткових повернень буває кілька, і про кожне треба знати
     'told:' + id + ':reversed:' + back,
-    '↩️ ПОВЕРНЕНО ' + uah(back) + ' грн' +
+    title('↩️ ПОВЕРНЕНО', 'повернення') + uah(back) + ' грн' +
       (back < amount ? ' із ' + uah(amount) + ', лишилось ' + uah(amount - back) + ' грн' : '') +
       tail
   );

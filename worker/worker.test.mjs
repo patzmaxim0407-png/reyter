@@ -264,8 +264,10 @@ try {
       return json({ invoiceId: 'new', pageUrl: 'https://pay.test/new' });
     }
     if (u.includes('api.telegram.org')) {
-      if (net.tgOk) net.tg.push(JSON.parse(init.body).text);
-      return json({ ok: net.tgOk });
+      const took = net.tgOk;
+      if (took) net.tg.push(JSON.parse(init.body).text);
+      if (net.tgHeal) net.tgOk = true;
+      return json({ ok: took });
     }
     if (u.includes('graph.facebook.com')) {
       net.meta.push(JSON.parse(init.body).data[0]);
@@ -369,7 +371,10 @@ try {
       await w.letter({ status: 'success' });
       assert.equal(net.tries, 3);
       assert.equal(net.tg.length, 1);
-      assert.match(net.tg[0], /ОПЛАЧЕНО 1000 грн[^]*⚠️ Рахунок не звірено з банком — перевірте в адмінці$/);
+      const rest = '\nЗамовлення №R-1\nРахунок inv-1\nПеревірте в адмінці, перш ніж відправляти';
+      assert.equal(net.tg[0], '⚠️ НЕ ЗВІРЕНО З БАНКОМ: оплата 1000 грн' + rest);
+      await w.letter({ status: 'reversed', finalAmount: 80000 });
+      assert.equal(net.tg[1], '⚠️ НЕ ЗВІРЕНО З БАНКОМ: повернення 200 грн із 1000, лишилось 800 грн' + rest);
     }
     let n = 0;
     net.invoice = async () => (++n < 3 ? json({}, 502) : json({ status: 'success', amount: 100000, reference: 'R-1' }));
@@ -428,6 +433,15 @@ try {
       await w.letter({ status: 'success' });
       assert.equal(net.tg.length, 1, 'без KV теж пишемо');
     }
+    // секундний збій Telegram: друга спроба за 2 с
+    w = await setup();
+    net.tgOk = false;
+    net.tgHeal = true;
+    await w.letter({ status: 'success' });
+    net.tgHeal = false;
+    assert.equal(net.tg.length, 1, 'друга спроба в Telegram');
+    assert.ok(pauses.includes(2000));
+
     // Telegram не прийняв — позначки немає, повтор банку дійде
     w = await setup();
     net.tgOk = false;
