@@ -245,7 +245,15 @@ export default function PayAgain({
   // скасоване: гроші показали вище, кнопки тут бути не може
   if (closed) return null;
 
-  const box = (line: ReactNode) => (small ? <div className="payagain-row">{line}</div> : <div className="payagain">{line}</div>);
+  const box = (line: ReactNode) => 
+    small ? (
+      <div className="payagain-row">{line}</div>
+    ) : (
+      <div className="payagain">
+        <b>{t('pay.num', lang).replace('{n}', num)}</b>
+        {line}
+      </div>
+    );
   if (state === 'gone') return box(<p className="payagain__note">{t('giftpay.gone', lang)}</p>);
   if (covered && (state === 'check' || state === 'take')) {
     const line = <span className="paytag">{t(state === 'take' ? 'giftpay.taking' : 'giftpay.checkPay', lang)}</span>;

@@ -13,7 +13,7 @@ export default {
     const promo = (code, email) => db.set('promos/' + code, { active: true, type: 'percent', value: 10, scope: 'all', usageLimit: 0, usedCount: 0, startsAt: '', endsAt: '', email });
     const cards = () => page.eval("[...document.querySelectorAll('.wallet-cert')].map((e) => e.dataset.code).join()");
     const card = async (code) => flat(await page.eval(`document.querySelector('[data-code="${code}"]')?.innerText || ''`));
-    const stat = () => page.eval("document.querySelector('.account__stat--accent dd')?.innerText || ''");
+    const stat = async () => flat(await page.eval("[...document.querySelectorAll('.account__stat--accent dd'), document.querySelector('#acctab-promos .account__tab-count')].map((e) => e?.innerText).join('|')"));
     const wallet = async () => {
       await page.open('/account?tab=promos');
       await page.waitText('Додати сертифікат');
@@ -23,7 +23,7 @@ export default {
     await promo('OLENA10', olena.email);
     await page.login(olena);
     await page.open('/gift');
-    await fillGift(s, { kind: 'online', via: 'Telegram', amount: 1000, toName: 'Олена', buyer: { ...BUYER, email: olena.email } });
+    await fillGift(s, { kind: 'online', via: 'Telegram', amount: 1000, toName: 'Олена', buyer: { ...BUYER, name: 'Олена', email: olena.email } });
     const { code } = await giftPurchase(s, t, { name: 'собі', nominal: 1000, fee: 50, tell: [] });
     await page.waitText('Сертифікат уже у вашому кабінеті');
     await page.shotBoth('подяка, увійшла');
@@ -32,7 +32,7 @@ export default {
     await page.waitText(code);
     t.ok('кабінет: повний залишок', (await card(code)).includes(grn(1000)), await card(code));
     await page.waitText('OLENA10');
-    await t.until('шапка лічить обох', async () => (await stat()) === '2');
+    await t.until('шапка: знижка окремо, гроші окремо, на вкладці разом', async () => (await stat()) === `1|${grn(1000)}|2`);
     await page.shotBoth('кабінет, куплений собі');
 
     /* --- витратила частину --- */

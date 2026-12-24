@@ -2138,6 +2138,22 @@
   text-align: center;
 }
 
+/* На телефоні пʼять підписів злипались в одне слово: видно лише
+   поточний, решту чує читач екрана. */
+@media (max-width: 599px) {
+  .tracker__step { min-width: 0; }
+
+  .tracker__label { white-space: nowrap; }
+
+  .tracker__step:not(.is-current) .tracker__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
 .tracker__step.is-current .tracker__label {
   color: var(--c-blue);
   font-weight: 800;

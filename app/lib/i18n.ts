@@ -557,6 +557,7 @@ const uk = {
   'acc.statOrders': 'Замовлень',
   'acc.statSpent': 'На суму',
   'acc.statPromos': 'Знижок напоготові',
+  'acc.statCards': 'На сертифікатах',
   'acc.navHint': 'Розділи кабінету',
 
   'st.new': 'Нове',
@@ -1218,6 +1219,7 @@ const en: Record<UIKey, string> = {
   'acc.statOrders': 'Orders',
   'acc.statSpent': 'Total',
   'acc.statPromos': 'Discounts ready',
+  'acc.statCards': 'On gift cards',
   'acc.navHint': 'Account sections',
 
   'st.new': 'New',

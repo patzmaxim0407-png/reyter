@@ -13,6 +13,7 @@
    замість того, щоб кидати помилку.
    ============================================================ */
 
+import { mailSent, type MailSent } from './wallet';
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import type { Category, Product } from './types';
 import { fromNow } from './attribution';
@@ -254,6 +255,27 @@ export async function registerEmail(email: string, pass: string) {
     /* лист не пішов — акаунт усе одно створено */
   }
   return user;
+}
+
+/** Лист підтвердження ще раз: перший могли не знайти. */
+export const resendVerification = (): Promise<MailSent> =>
+  mailSent(async () => {
+    const user = auth()?.currentUser;
+    if (!user) throw new Error('offline');
+    await sendEmailVerification(user);
+  });
+
+/** Чи підтвердили пошту, поки ця вкладка чекала. Токен одразу свіжий:
+ *  правила бази й воркер дивляться в нього, а не на обʼєкт. */
+export async function mailConfirmed(user: User): Promise<boolean> {
+  try {
+    await user.reload();
+  } catch {
+    return false; // мережа мовчить — спитаємо наступного разу
+  }
+  if (!user.emailVerified) return false;
+  await freshToken(user);
+  return true;
 }
 
 export async function resetPassword(email: string) {
