@@ -11,10 +11,18 @@ import Toasts from '@/components/Toasts';
 const inter = Inter({ subsets: ['latin', 'cyrillic'], variable: '--font-inter', display: 'swap' });
 const unbounded = Unbounded({
   subsets: ['latin', 'cyrillic'],
-  // 300 — сума на подарунковому сертифікаті
-  weight: ['300', '500', '600', '700'],
+  weight: ['500', '600', '700'],
   variable: '--font-unbounded',
   display: 'swap'
+});
+/* Тонкі цифри суми на подарунковому сертифікаті. Без preload: вони
+   є лише на головній і на /gift, решті сторінок їх не вантажимо. */
+const unboundedThin = Unbounded({
+  subsets: ['latin'],
+  weight: '300',
+  variable: '--font-unbounded-thin',
+  display: 'swap',
+  preload: false
 });
 
 /* Спільна оболонка на все: <html>, стилі й черга повідомлень.
@@ -69,7 +77,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
        --font-body оголошено в :root, і підстановка var(--font-inter)
        рахується саме там. З <body> вона порожня, шрифт злітає
        на Times, і весь макет виглядає чужим. */
-    <html lang="uk" className={`${inter.variable} ${unbounded.variable}`} suppressHydrationWarning>
+    <html lang="uk" className={`${inter.variable} ${unbounded.variable} ${unboundedThin.variable}`} suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: "document.documentElement.lang=location.pathname.startsWith('/en')?'en':'uk'" }} />
         {/* Запасний шар на випадок, коли єдиний файл стилів не

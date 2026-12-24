@@ -42,7 +42,7 @@
 }
 
 .gift-art__sum b {
-  font-family: var(--font-display);
+  font-family: var(--font-unbounded-thin), var(--font-display);
   font-weight: 300;
   font-size: 1.08em;
   letter-spacing: -0.03em;
@@ -72,6 +72,18 @@
 
 .gift-banner-section {
   padding-block: 0 clamp(1rem, 3vw, 2rem);
+}
+
+/* На телефоні каталог починається одразу під банером, як у макеті
+   власника */
+@media (max-width: 640px) {
+  .gift-banner-section {
+    padding-bottom: 0;
+  }
+
+  .gift-banner-section + .catalog {
+    padding-top: 1.6rem;
+  }
 }
 
 .gift-banner {

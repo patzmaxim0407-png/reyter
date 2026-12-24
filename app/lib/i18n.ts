@@ -515,7 +515,7 @@ const uk = {
   'gift.self': 'Мені',
   'gift.selfNote': 'Подарую особисто',
   'gift.other': 'Одразу тому, кому дарую',
-  'gift.otherNote': 'Сертифікат прийде без вас',
+  'gift.otherNote': 'Надішлемо цій людині напряму',
   'gift.receiverName': 'Імʼя та прізвище отримувача *',
   'gift.receiverPhone': 'Телефон отримувача *',
   'gift.shipNow': 'Сплачу зараз',
