@@ -169,8 +169,8 @@ export default function CheckoutForm() {
     bill?: BillSums;
   } | null>(null);
   const [sending, setSending] = useState(false);
-  /* Замовлення прийняте, /thanks відкривається: кошик уже порожній,
-     але «у кошику порожньо» — не те, що людина має зараз побачити. */
+  /* Замовлення прийняте, відкривається банк чи /thanks: кошик уже порожній, але
+     «у кошику порожньо» — не те, що людина має зараз побачити. */
   const [leaving, setLeaving] = useState(false);
 
   // «назад» із банку може повернути саме цей кадр
@@ -916,18 +916,16 @@ export default function CheckoutForm() {
          уже інше, і номер йому потрібен свій. */
       if (gift || previous.length) giftTryDone();
 
-      const forget = () => {
-        clear();
-        promoSaveCode('');
-        giftSaveCode('');
-      };
-      /* Спершу забути кошик, потім списувати: закриють вкладку між
-         цими кроками — на оформленні чекатиме «завершити», а не повний
-         кошик, з якого вийде друге замовлення. */
+      /* Кошик забуваємо одразу, а не після списання чи очікування
+         нижче: закриють вкладку тим часом — на оформленні чекатиме
+         «оплатити», а не повний кошик, з якого вийде друге замовлення. */
+      if (gift || (bill.ok && bill.pageUrl)) setLeaving(true);
+      clear();
+      promoSaveCode('');
+      giftSaveCode('');
+
       let left = bill.gift?.left;
       if (gift) {
-        setLeaving(true);
-        forget();
         /* Лист і Telegram — після списання: вони кажуть, чи гроші вже
            взято. Не вийшло — розбереться сторінка подяки. */
         if (bill.covered) {
@@ -948,8 +946,6 @@ export default function CheckoutForm() {
       if (bill.ok && bill.pageUrl) {
         await Promise.race([settled, new Promise((done) => setTimeout(done, 1500))]);
       }
-
-      if (!gift) forget();
 
       /* Рахунок виставлено — ведемо покупця платити. Замовлення
          вже в базі: якщо він передумає просто на сторінці банку,
