@@ -15,7 +15,7 @@ import {
 } from '@/lib/admin/orders';
 import type { Catalogue } from '@/lib/catalog';
 import { shortLabel, alarm, parcelState, type Parcel } from '@/lib/admin/np';
-import { giftAlarms, giftBadge, noParcel, orderMoney, trustedOrder } from '@/lib/admin/gifts';
+import { giftAlarms, giftBadge, goneOf, noParcel, orderMoney, trustedOrder } from '@/lib/admin/gifts';
 import { isGiftBuy } from '@/lib/gift';
 import { payLabel, payTone, type GiftMap, type PaySum, type PayStatus } from '@/lib/pay';
 
@@ -200,7 +200,10 @@ export default function OrdersQueue({
                 open={open === order._id}
                 onToggle={() => setOpen(open === order._id ? '' : order._id)}
                 action={
-                  band.action
+                  // замінене не підтверджують і не відправляють — лише розкривають
+                  goneOf(order, gifts)
+                    ? { label: 'Відкрити', onClick: () => setOpen(open === order._id ? '' : order._id) }
+                    : band.action
                     ? {
                         label: sending === order._id ? 'Хвилинку…' : actionOf(order, band),
                         busy: sending === order._id,

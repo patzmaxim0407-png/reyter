@@ -1025,5 +1025,53 @@ part('Кабінет отримувача: кому видно сертифік�
   ok('картка й вкладка мають рядок, обхід називає вручені', adminSrc('GiftBlock').includes('<GiftCabinet') && adminSrc('GiftsAdmin').includes('<GiftCabinet') && src.includes('payMap(url, workerKey, givenNow.current)'));
 }
 
+part('Покинута спроба: замінено на інший номер');
+{
+  const L = (await import('../lib/admin/gifts.ts')) as unknown as Record<string, (...a: unknown[]) => unknown>;
+  const Api = (await import('../lib/gift-api.ts')) as unknown as Record<string, (...a: unknown[]) => Promise<Record<string, unknown>>>;
+  const A = 'R-261224-50101', B = 'R-261224-50102';
+  const row = (x: object = {}) => ({ code: CODE, off: 700, returned: 0, due: 0, state: 'back', tail: '', gone: B, ...x });
+  const book = (x: object = {}) => ({ certs: {}, spends: { [A]: row(x) } }) as never;
+  const a = (o: object = {}) => order({ num: A, status: 'new', total: 700, customer: { name: 'Олег', phone: '+380501112233', gift: { code: CODE, off: 700 } }, ...o });
+  const bare = a({ customer: { name: 'Олег', phone: '+380501112233' } });
+  const TEXT = 'Замінено на №' + B + ' — не відправляйте';
+
+  await check('у рядку й картці — одна мітка з новим номером, замість тривоги про сертифікат', () => {
+    const al = giftAlarms(a(), book());
+    const m = orderMoney(a(), book());
+    return (al.length === 1 && al[0].mark === TEXT && al[0].text.includes(B) && al[0].gone === B && giftBadge(m) === null && giftNote(m) === null) || [al, giftBadge(m), giftNote(m)];
+  });
+  await check('сертифікат із замовлення випав, телефон інший — однаково замінено', () =>
+    giftAlarms(bare, book()).map((x) => x.mark).join() === TEXT && giftAlarms(a(), book({ tail: '9999' })).map((x) => x.mark).join() === TEXT || giftAlarms(a(), book({ tail: '9999' })));
+  await check('поле порожнє або його немає — усе як досі', () => {
+    const { gone: _, ...old } = row();
+    const was = { certs: {}, spends: { [A]: old } } as never;
+    const is = [book({ gone: '' }), was].map((g) => JSON.stringify([giftAlarms(a(), g), giftBadge(orderMoney(a(), g)), L.goneOf(a(), g), cashOf(a(), g)]));
+    return is.every((x) => x === JSON.stringify([[], { text: 'Сертифікат не списано', tone: 1 }, '', a().total])) || is;
+  });
+  await check('списали руками після заміни — замовлення знову чинне', () =>
+    L.goneOf(a(), book({ state: 'spent' })) === '' && giftAlarms(a(), book({ state: 'spent' })).length === 0 && L.goneOf(a(), book({ state: 'held' })) === '');
+  await check('сусід із іншим номером і мовчазний реєстр — не замінені', () =>
+    L.goneOf(a({ num: B }), book()) === '' && L.goneOf(a(), null) === '' && giftAlarms(order({ num: '777' }), book()).length === 0);
+  await check('далі не ведемо, назад і в «Скасовано» — можна', () => {
+    const is = ['confirmed', 'packing', 'shipped', 'done', 'cancelled', 'new'].map((x) => !!L.goneLock(a(), book(), x));
+    return is.join() === 'true,true,true,true,false,false' && String(L.goneLock(a(), book(), 'confirmed')).includes(B) && L.goneLock(a(), book({ gone: '' }), 'confirmed') === '' || is;
+  });
+  await check('саме не підтвердиться, навіть коли рахунок пройшов', () =>
+    readyToConfirm(a({ payInvoiceId: 'i1' }), book(), 'success', undefined, { paid: 5000, refunded: 0, count: 1, invoices: [] } as never) === false);
+  await check('у касу за ним не чекаємо: гроші рахує нове замовлення', () => cashOf(a(), book()) === 0 && cashOf(a({ num: B }), book()) > 0);
+  await check('друк і CSV теж кажуть, що замінено', () =>
+    String(printOrders([a()], cat as never, book())[0].gift).includes('Замінено на №' + B) && exportCSV([a()], cat as never, book()).includes('Замінено на №' + B));
+  await check('поле доходить із pay-map і gift-list', async () => {
+    const got = (await talkTo({ ok: true, map: {}, gifts: { certs: {}, spends: { [A]: row(), [B]: row({ gone: '' }) } } }, () => payMap('https://w.test', 'k'))).got.gifts?.spends as unknown as Record<string, { gone?: string }>;
+    const spend = (x: object) => ({ orderNum: A, amount: 700, returned: 0, due: 0, state: 'back', made: 1, changed: 1, ...x });
+    const l = (await talkTo({ ok: true, certs: [{ orderNum: 'G-1', code: CODE, spends: [spend({ gone: B }), spend({})] }], totals: {} }, () => Api.giftList('https://w.test', 'k'))).got.certs as { spends: { gone?: string }[] }[];
+    const m = L.mergeRow(book({ gone: '' }), A, { cert: null, spend: l[0].spends[0] }) as { spends: Record<string, { gone?: string }> };
+    return (got[A].gone === B && !('gone' in got[B]) && l[0].spends[0].gone === B && !('gone' in l[0].spends[1]) && m.spends[A].gone === B) || [got, l, m];
+  });
+  const src = adminSrc('OrdersAdmin'), card = adminSrc('OrderCard');
+  ok('кожна дорога вперед питає goneLock', (src.match(/goneLock\(/g) ?? []).length >= 2 && src.includes('goneOf(o, giftsRef.current)') && card.includes('goneLock(') && adminSrc('OrdersQueue').includes('goneOf('));
+}
+
 console.log(failed ? '\nРозбіжностей: ' + failed : '\nусе зійшлося');
 process.exit(failed ? 1 : 0);

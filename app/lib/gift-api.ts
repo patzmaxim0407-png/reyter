@@ -238,6 +238,8 @@ export interface GiftSpend {
   code?: string;
   /** Останні цифри телефону, з якого платили. */
   tail?: string;
+  /** Номер, на який покупець замінив це замовлення. */
+  gone?: string;
 }
 
 export interface GiftCert {
@@ -305,7 +307,8 @@ function toSpend(v: unknown): GiftSpend {
     changed: when(s.changed),
     note: str(s.note),
     ...(str(s.code) ? { code: giftNormalize(s.code) } : {}),
-    ...(str(s.tail) ? { tail: str(s.tail).replace(/\D/g, '') } : {})
+    ...(str(s.tail) ? { tail: str(s.tail).replace(/\D/g, '') } : {}),
+    ...(str(s.gone) ? { gone: str(s.gone) } : {})
   };
 }
 
