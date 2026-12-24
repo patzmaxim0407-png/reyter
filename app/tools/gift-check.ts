@@ -284,7 +284,7 @@ const URL_ = 'https://worker.test';
 const reply = <T,>(a: unknown, run: () => Promise<T>) => { answer = a; return run(); };
 
 const PLAIN_BODY = 
-  '{"type":"order","silent":false,"to":"taras@example.com","name":"Тарас Шевченко","phone":"+380971112233","orderNum":"R-261224-550","items":[{"name":"Футболка","category":"Футболки","size":"M","qty":1,"sum":"1 000 грн","parts":[]}],"total":"1 080 грн","subtotal":"1 000 грн","discount":"","shipping":"80 грн","promoCode":"","delivery":"Нова Пошта, Київ, Відділення №5","comment":"","confirm":"","source":"Сайт","lang":"uk"}';
+  '{"type":"order","silent":false,"to":"taras@example.com","name":"Тарас Шевченко","phone":"+380971112233","orderNum":"R-261224-550","items":[{"name":"Футболка","category":"Футболки","size":"M","qty":1,"sum":"1 000 грн","parts":[]}],"total":"1 080 грн","subtotal":"1 000 грн","discount":"","shipping":"80 грн","promoCode":"","delivery":"Нова Пошта, Київ, Відділення №5","comment":"","note":"","confirm":"","source":"Сайт","lang":"uk"}';
 const fixed = { ...plain, num: 'R-261224-550' };
 await reply({}, () => orderPlaced({ workerUrl: URL_ }, fixed, 'uk', t));
 same('тіло звичайного замовлення — байт у байт як до сертифікатів', sent.replace(/\u00a0/g, ' '), PLAIN_BODY);
