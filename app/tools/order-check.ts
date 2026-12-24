@@ -34,7 +34,8 @@ import {
   EMPTY_FORM,
   type AddressForm
 } from '../lib/address.ts';
-import { freeShipOf, nextTask, payerOf, statusLock } from '../lib/admin/orders.ts';
+import { freeShipOf, nextTask, payerOf, printOrders, statusLock } from '../lib/admin/orders.ts';
+import { printSheet } from '../components/admin/printSheet.ts';
 import { carrierHasIt, parcelState } from '../lib/admin/np.ts';
 import { workerBody } from '../lib/notify.ts';
 import { t } from '../lib/i18n.ts';
@@ -766,6 +767,32 @@ ok('порожніх полів у документі немає',
   );
   ok('замовлення в підготовці стоїть у смузі «зібрати й відправити»',
      packTask?.band === 'pack', String(packTask?.band) + ' · ' + String(packTask?.why));
+}
+
+/* ---------- Друк ----------
+   Замовлення в базу може записати будь-хто, і вмісту позицій
+   правила бази не перевіряють. А вікно друку відкривається з
+   правами адмінки: чужий тег у ньому виконався б від імені
+   менеджера й дістався б ключа, яким повертають гроші. */
+{
+  const evil = '<img src=x onerror=alert(1)>';
+  const sheet = (o: object) => printSheet(printOrders([o] as never, c));
+
+  const html = sheet({
+    num: evil, date: evil, status: evil, ttn: evil, total: evil,
+    customer: { name: evil, phone: evil, email: evil, carrier: evil, city: evil, branch: evil, comment: evil },
+    items: [{
+      id: evil, name: evil, category: evil, size: evil, qty: evil, price: evil,
+      parts: [{ id: evil, name: evil, category: evil, size: evil }]
+    }]
+  });
+  const at = html.indexOf('<img');
+  ok('друк: чужий тег у жодному полі не стає розміткою', at < 0,
+     at < 0 ? '' : html.slice(Math.max(0, at - 30), at + 40));
+
+  const fair = sheet({ num: 'R-1', status: 'new', total: 300, customer: {}, items: [{ id: 'X', name: 'Труси', size: 'M', qty: 3, price: 100 }] });
+  ok('друк: кількість і сума на місці',
+     fair.includes('<td class="n">3</td><td class="n">300 грн</td>'));
 }
 
 console.log('\n' + (failed ? `розбіжностей: ${failed}` : 'усе зійшлося'));
