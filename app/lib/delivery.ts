@@ -218,6 +218,23 @@ async function priceIntl(
 
 /* ---------- Головне ---------- */
 
+/** Скільки чекаємо на перевізника. Довше — і людина з кошиком
+ *  дивиться на кнопку, яка нічого не робить. */
+const PATIENCE = 5000;
+
+/** Не встиг — те саме, що відмовив: далі рахує таблиця. */
+async function inTime(price: Promise<number | null>): Promise<number | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((done) => {
+    timer = setTimeout(() => done(null), PATIENCE);
+  });
+  try {
+    return await Promise.race([price, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /* Ті самі питання повторюються на кожну зміну форми, а перевізник
    не любить, коли його смикають на кожну літеру. Памʼять живе до
    перезавантаження сторінки — тарифи за цей час не міняються. */
@@ -256,7 +273,7 @@ export async function quote(input: QuoteInput): Promise<Quote> {
     const prev = cache.get(workerKey);
     if (prev) return prev;
 
-    const live = await priceNp(input.cityRef, declared, !!input.postomat);
+    const live = await inTime(priceNp(input.cityRef, declared, !!input.postomat));
     const q: Quote = live
       ? { cost: live, free: false, estimate: false, unknown: false }
       : { cost: tableNp(declared, !!input.postomat), free: false, estimate: true, unknown: false };
@@ -285,8 +302,11 @@ async function intlQuote(
 ): Promise<Quote> {
   /* Місто з довідника точніше за пошук назвою: покупець міг
      написати його як завгодно, а ціна залежить саме від пункту. */
-  const id = Number(cityId) || (city ? await intlCityId(country, city) : null);
-  const live = id ? await priceIntl(country, id, declared, deliveryType, weightText) : null;
+  const ask = async () => {
+    const id = Number(cityId) || (city ? await intlCityId(country, city) : null);
+    return id ? priceIntl(country, id, declared, deliveryType, weightText) : null;
+  };
+  const live = await inTime(ask());
   const q: Quote = live
     ? { cost: live, free: false, estimate: false, unknown: false }
     : { cost: tableIntl(country), free: false, estimate: true, unknown: false };

@@ -25,7 +25,7 @@ import {
   type SavedAddress
 } from '@/lib/address';
 import { buildOrder, checkCustomer, orderNumber, withoutShipping, MESSENGERS, type Confirm, type Customer } from '@/lib/order';
-import { freeReached, quote, underwearSum, type Quote } from '@/lib/delivery';
+import { freeReached, quote, underwearSum, type Quote, type QuoteInput } from '@/lib/delivery';
 import { customsBlock, parcelWeight } from '@/lib/customs';
 import { orderPlaced } from '@/lib/notify';
 import type { PayInvoice } from '@/lib/pay';
@@ -421,7 +421,10 @@ export default function CheckoutForm() {
   const offTotal = money.total;
   const goods = Math.max(0, subtotal - offTotal);
   const freeShip = freeReached(underwearSum(c, lines), freeFromOf(c));
-  const [ship, setShip] = useState<Quote | null>(null);
+  /* Ціна разом із питанням, на яке вона відповідає. Питання вже
+     інше — стару не ховаємо (сума стрибала б униз і назад), а
+     позначаємо, що вона оновлюється. */
+  const [shipped, setShipped] = useState<{ key: string; q: Quote } | null>(null);
   const [payShip, setPayShip] = useState<'branch' | 'order'>('branch');
 
   const carrier = addr.carrier;
@@ -441,28 +444,32 @@ export default function CheckoutForm() {
           ? 'pudo'
           : 'branch';
 
+  const shipKey = JSON.stringify({
+    carrier,
+    cityRef,
+    // ознаки поштомата у формі немає — впізнаємо за назвою
+    postomat: /поштомат|postomat/i.test(branch || ''),
+    country,
+    city: intlCity,
+    cityId: intlCityId,
+    intlType,
+    declared: goods,
+    weight: parcelWeight(c, lines),
+    free: freeShip
+  } satisfies QuoteInput);
+
   useEffect(() => {
     let alive = true;
-    setShip(null);
-    void quote({
-      carrier,
-      cityRef,
-      // ознаки поштомата у формі немає — впізнаємо за назвою
-      postomat: /поштомат|postomat/i.test(branch || ''),
-      country,
-      city: intlCity,
-      cityId: intlCityId,
-      intlType,
-      declared: goods,
-      weight: parcelWeight(c, lines),
-      free: freeShip
-    }).then((q) => {
-      if (alive) setShip(q);
+    void quote(JSON.parse(shipKey) as QuoteInput).then((q) => {
+      if (alive) setShipped({ key: shipKey, q });
     });
     return () => {
       alive = false;
     };
-  }, [carrier, cityRef, branch, country, intlCity, intlCityId, intlType, goods, freeShip]);
+  }, [shipKey]);
+
+  const ship = shipped?.q ?? null;
+  const counting = shipped?.key !== shipKey;
 
   /* За кордон «оплачу у відділенні» не буває: для відправлень з
      України платить відправник. */
@@ -471,6 +478,8 @@ export default function CheckoutForm() {
   }, [carrier]);
 
   const shipCost = ship && !ship.unknown && !ship.free ? ship.cost : 0;
+  /** Для записки менеджерові: ціна на попередню адресу там зайва. */
+  const shipNow = counting ? 0 : shipCost;
   const shipInTotal = payShip === 'order' ? shipCost : 0;
   const total = goods + shipInTotal;
 
@@ -482,6 +491,24 @@ export default function CheckoutForm() {
      заплатила б повну суму, маючи код у руках. */
   const canSubmit = lines.length > 0 && !sending && !giftBusy;
 
+  /* Доставка входить у суму, а її ціна ще рахується: без неї
+     людина певна, що заплатила за все, а платив би магазин. */
+  const shipWait = counting && payShip === 'order';
+  /** До сплати карткою — число, на яке погоджується людина. */
+  const toPay = split ? split.due : total;
+  /* Натиснули, поки ціна рахувалась. Памʼятаємо, що було на
+     екрані: згода стосується саме цих чисел. */
+  const [agreed, setAgreed] = useState<{ total: number; toPay: number } | null>(null);
+
+  useEffect(() => {
+    if (!agreed || shipWait || giftBusy) return;
+    setAgreed(null);
+    if (agreed.total === total && agreed.toPay === toPay) void submit();
+    else setBad({ field: 'ship', text: t('dlv.changed').replace('{sum}', uah(toPay, lang)) });
+    // решта чисел — із того самого кадру
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agreed, shipWait, giftBusy]);
+
   async function submit() {
     if (!canSubmit) return;
     setBad(null);
@@ -491,6 +518,12 @@ export default function CheckoutForm() {
       setBad({ field: who.field, text: t(who.key) });
       const map = { name: nameRef, phone: phoneRef, email: emailRef };
       map[who.field].current?.focus();
+      return;
+    }
+
+    // адресу з помилкою чекати не варто: про неї скаже перевірка нижче
+    if (shipWait && !checkAddress(addr)) {
+      setAgreed({ total, toPay });
       return;
     }
 
@@ -593,7 +626,7 @@ export default function CheckoutForm() {
            але менеджер має її бачити, інакше рахунок і каса
            розійдуться. */
         shippingNote:
-          shipCost && payShip === 'branch' ? `≈${shipCost} грн, оплата у відділенні` : '',
+          shipNow && payShip === 'branch' ? `≈${shipNow} грн, оплата у відділенні` : '',
         /* За кордон посилка не поїде без декларації, а збирати її
            щоразу вручну — найкоротший шлях до помилки в коді
            товару. Тому замовлення несе готовий перелік. */
@@ -686,7 +719,7 @@ export default function CheckoutForm() {
         /* Рахунок банку вже міг узяти доставку — менеджер має це
            прочитати, інакше оплата «не зійдеться» із сумою. */
         const inBill = bill.ok && shipInTotal > 0 ? ', уже в рахунку банку' : '';
-        order = withoutShipping(order, shipCost ? `≈${shipCost} грн${inBill}` : '', t);
+        order = withoutShipping(order, shipNow ? `≈${shipNow} грн${inBill}` : '', t);
         id = await fb.createOrder(order, { trackKey: key, lang: 'uk' });
       }
 
@@ -931,7 +964,7 @@ export default function CheckoutForm() {
         noValidate
         onSubmit={(e) => {
           e.preventDefault();
-          void submit();
+          if (!agreed) void submit();
         }}
       >
         {authReady && !user && fb.auth() ? (
@@ -1169,13 +1202,17 @@ export default function CheckoutForm() {
               <div className="checkout-ship">
                 <span>
                   {t('cart.delivery')}
-                  {ship?.estimate ? <em className="checkout-parts">{t('dlv.about')}</em> : null}
+                  {counting && shipCost ? (
+                    <em className="checkout-parts">{t('dlv.updating')}</em>
+                  ) : ship?.estimate ? (
+                    <em className="checkout-parts">{t('dlv.about')}</em>
+                  ) : null}
                   {shipCost && payShip === 'branch' ? (
                     <em className="checkout-parts">{t('dlv.atBranch')}</em>
                   ) : null}
                 </span>
                 <span>
-                  {!ship ? '…' : ship.free ? t('dlv.free') : ship.unknown
+                  {!ship || (counting && !shipCost) ? t('dlv.counting') : ship.free ? t('dlv.free') : ship.unknown
                     ? <em className="checkout-ship__hint">{carrier === 'intl' ? t('dlv.pickIntl') : t('dlv.pick')}</em>
                     : uah(ship.cost, lang)}
                 </span>
@@ -1356,8 +1393,8 @@ export default function CheckoutForm() {
         ) : null}
 
         <div className="checkout-go">
-          <button className="btn btn--primary btn--order" type="submit" disabled={!canSubmit}>
-            {sending ? t('cart.sending') : t(covered ? 'giftpay.confirm' : 'cart.submit')}
+          <button className="btn btn--primary btn--order" type="submit" disabled={!canSubmit || !!agreed}>
+            {agreed ? t('dlv.wait') : sending ? t('cart.sending') : t(covered ? 'giftpay.confirm' : 'cart.submit')}
           </button>
           <p className="pinfo__order-note">
             {covered
