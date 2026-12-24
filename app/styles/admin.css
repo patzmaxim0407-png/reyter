@@ -6534,6 +6534,9 @@ label.a-promo-product i {
 .ins__kpis { display: grid; gap: 12px; grid-template-columns: repeat(7, 1fr); }
 @media (max-width: 1400px) { .ins__kpis { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 760px) { .ins__kpis { grid-template-columns: repeat(2, 1fr); } }
+/* Продали сертифікат — чисел вісім: двома рівними рядами, без сироти. */
+.ins__kpis:has(> :nth-child(8)) { grid-template-columns: repeat(4, 1fr); }
+@media (max-width: 760px) { .ins__kpis:has(> :nth-child(8)) { grid-template-columns: repeat(2, 1fr); } }
 
 .ins-kpi {
   background: var(--c-paper); border: 1px solid var(--c-line);
