@@ -49,6 +49,7 @@ import {
   persistentMultipleTabManager,
   terminate,
   clearIndexedDbPersistence,
+  connectFirestoreEmulator,
   type Firestore
 } from 'firebase/firestore';
 
@@ -101,6 +102,14 @@ export function db(): Firestore | null {
     });
   } catch {
     store = getFirestore(app as FirebaseApp);
+  }
+  /* Випробувальний стенд (tools/stand): база на цьому ж компʼютері.
+     NODE_ENV тут не зайвий: незадану NEXT_PUBLIC_* збірка лишає
+     читанням змінної, а його підставляє завжди — і в проді від
+     цього блоку не лишається нічого. */
+  if (process.env.NODE_ENV !== 'production' && process.env.NEXT_PUBLIC_FIRESTORE_EMULATOR) {
+    const [host, port] = process.env.NEXT_PUBLIC_FIRESTORE_EMULATOR.split(':');
+    connectFirestoreEmulator(store, host, Number(port));
   }
   return store;
 }

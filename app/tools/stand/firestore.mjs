@@ -1,0 +1,114 @@
+/* Локальна база: емулятор Firestore зі СПРАВЖНІМИ правилами
+   репозиторію. Номер проєкту — той самий, що в app/lib/firebase.ts:
+   шляхи збігаються, а назовні емулятор не ходить.
+
+   Засів і читання для перевірок ідуть «власником» (Bearer owner) —
+   повз правила; сайт і воркер ходять як звичайні відвідувачі. */
+import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { start, until } from './procs.mjs';
+
+const DAY = 24 * 3600 * 1000;
+
+export const wrap = (v) =>
+  v === null || v === undefined ? { nullValue: null }
+  : typeof v === 'boolean' ? { booleanValue: v }
+  : typeof v === 'number' ? (Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v })
+  : Array.isArray(v) ? { arrayValue: { values: v.map(wrap) } }
+  : typeof v === 'object' ? { mapValue: { fields: fieldsOf(v) } }
+  : { stringValue: String(v) };
+const fieldsOf = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined).map(([k, v]) => [k, wrap(v)]));
+
+export const unwrap = (v) =>
+  'integerValue' in v ? Number(v.integerValue)
+  : 'doubleValue' in v ? Number(v.doubleValue)
+  : 'arrayValue' in v ? (v.arrayValue.values || []).map(unwrap)
+  : 'mapValue' in v ? unwrapFields(v.mapValue.fields)
+  : 'nullValue' in v ? null
+  : Object.values(v)[0];
+const unwrapFields = (f) => Object.fromEntries(Object.entries(f || {}).map(([k, v]) => [k, unwrap(v)]));
+
+export async function openFirestore({ java, jar, port, dir, root }) {
+  const project = /projectId:\s*'([^']+)'/.exec(readFileSync(join(root, 'app/lib/firebase.ts'), 'utf8'))[1];
+  const host = `127.0.0.1:${port}`;
+  const path = `v1/projects/${project}/databases/(default)/documents`;
+  const base = `http://${host}/${path}`;
+  const child = start('firestore', java, ['-jar', jar, '--host=127.0.0.1', '--port=' + port, '--project_id=' + project], { dir, cwd: dir });
+
+  await until('емулятор Firestore', async () => {
+    if (child.gone) throw Object.assign(new Error('емулятор упав: ' + child.log()), { fatal: true });
+    return (await fetch(`http://${host}/`)).ok;
+  }, { timeout: 30_000 });
+
+  const rules = readFileSync(join(root, 'firebase/firestore.rules'), 'utf8');
+  const put = await fetch(`http://${host}/emulator/v1/projects/${project}:securityRules`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ rules: { files: [{ name: 'firestore.rules', content: rules }] } })
+  });
+  if (!put.ok) throw new Error('правила не завантажились: ' + (await put.text()).slice(0, 600));
+
+  async function call(method, url, body) {
+    const r = await fetch(url, {
+      method,
+      headers: { authorization: 'Bearer owner', 'content-type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined
+    });
+    if (r.status === 404) return null;
+    const json = await r.json();
+    if (!r.ok) throw new Error(`база: ${method} ${r.status} ${JSON.stringify(json).slice(0, 300)}`);
+    return json;
+  }
+
+  const db = {
+    host,
+    project,
+    base,
+    /** Записати документ цілком. */
+    set: (doc, data) => call('PATCH', `${base}/${doc}`, { fields: fieldsOf(data) }),
+    setRaw: (doc, fields) => call('PATCH', `${base}/${doc}`, { fields }),
+    /** Прочитати документ; немає — null. */
+    get: async (doc) => {
+      const r = await call('GET', `${base}/${doc}`);
+      return r?.fields ? unwrapFields(r.fields) : null;
+    },
+    /** Уся колекція: [{ id, … }]. */
+    list: async (col) => {
+      const r = await call('GET', `${base}/${col}?pageSize=300`);
+      return (r?.documents || []).map((d) => ({ id: d.name.split('/').pop(), ...unwrapFields(d.fields) }));
+    },
+    find: async (col, field, value) => (await db.list(col)).filter((x) => x[field] === value),
+    clear: () => call('DELETE', `http://${host}/emulator/v1/projects/${project}/databases/(default)/documents`)
+  };
+  return db;
+}
+
+/** Живий каталог: одне публічне читання на добу, далі — з диска. */
+export async function liveCatalog({ dir, project, fresh }) {
+  const file = join(dir, 'catalog.json');
+  const read = () => JSON.parse(readFileSync(file, 'utf8')).fields;
+  try {
+    if (!fresh && Date.now() - statSync(file).mtimeMs < DAY) return read();
+  } catch {
+    /* ще не читали */
+  }
+  try {
+    const r = await fetch(
+      `https://firestore.googleapis.com/v1/projects/${project}/databases/(default)/documents/published/catalog`,
+      { signal: AbortSignal.timeout(10_000) }
+    );
+    if (!r.ok) throw new Error('відповідь ' + r.status);
+    const text = await r.text();
+    if (!JSON.parse(text).fields?.products) throw new Error('у відповіді немає товарів');
+    writeFileSync(file, text);
+  } catch (e) {
+    try {
+      const old = read();
+      console.log(`  ! живий каталог не прочитався (${e.message}) — беремо збережений раніше`);
+      return old;
+    } catch {
+      throw new Error('живий каталог не прочитався, а збереженого немає: ' + e.message);
+    }
+  }
+  return read();
+}
