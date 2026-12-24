@@ -60,6 +60,10 @@ const SHOW_ROWS = 500;
 /* Незавершене повернення допитуємо стільки: далі це вже не «банк
    обробляє», а щось, із чим розбирається людина. */
 const ASK_DAYS = 14;
+/* Один чат новину прийняв, другий відмовляє: стільки разів спробуємо,
+   це години чотири. Номер чату буває й хибний, а новину вже
+   прочитали. Не прийняв НІХТО — повторюємо без межі. */
+const PART_TRIES = 10;
 
 const BUY_RE = /^G-\d{6}-\d{5}$/;
 
@@ -212,7 +216,8 @@ const MIGRATIONS = [
    CREATE INDEX pays_wait ON pays (wait) WHERE wait > 0;
    CREATE TABLE news (
      id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, order_num TEXT NOT NULL, event TEXT NOT NULL,
-     body TEXT NOT NULL, tries INTEGER NOT NULL, again INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0
+     body TEXT NOT NULL, tries INTEGER NOT NULL, again INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0,
+     told TEXT NOT NULL DEFAULT '[]'
    );
    CREATE INDEX news_open ON news (again) WHERE sent = 0;
    CREATE TABLE moves (
@@ -393,11 +398,22 @@ export class GiftLedger {
     // сертифікат — яким він є зараз: за годину його могли й закрити
     return out.map((n) => {
       const cert = n.body.code ? this.certByCode(n.body.code) : this.cert(n.order_num);
-      return { id: n.id, event: n.event, orderNum: n.order_num, ...n.body, ...(cert ? { cert: this.certView(cert) } : {}) };
+      const spend = n.event === 'refunded' && this.spend(n.order_num);
+      return {
+        id: n.id, event: n.event, orderNum: n.order_num, ...n.body, told: JSON.parse(n.told || '[]'),
+        ...(cert ? { cert: this.certView(cert) } : {}), ...(spend ? { spend: this.spendView(spend) } : {})
+      };
     });
   }
 
+  /** ids — сказано всім; part — [{ id, told }]: кому вже дійшло. */
   sent(d) {
+    for (const p of (Array.isArray(d.part) ? d.part : []).slice(0, 20)) {
+      this.sql.exec(
+        'UPDATE news SET told = ?, sent = CASE WHEN tries >= ? THEN ? ELSE 0 END WHERE id = ? AND sent = 0',
+        JSON.stringify(p.told), PART_TRIES, this.now(), whole(p.id)
+      );
+    }
     for (const id of (Array.isArray(d.ids) ? d.ids : []).slice(0, 20)) {
       this.sql.exec('UPDATE news SET sent = ? WHERE id = ? AND sent = 0', this.now(), whole(id));
     }
@@ -507,6 +523,7 @@ export class GiftLedger {
     let moved = false;
     let from = '';
     let came = 0;
+    const returned = [];
     for (const x of Array.isArray(list) ? list : []) {
       const id = line(x && x.invoice, 60);
       const old = pays.get(id) || { paid: 0, back: 0, gone: 0, refused: 0, wait: 0 };
@@ -535,16 +552,20 @@ export class GiftLedger {
         id, num, paid, back, gone, refused, wait, this.now()
       );
       pays.set(id, { invoice: id, paid, back, gone, refused, wait });
+      if (back > old.back) returned.push({ invoice: id, back, paid });
       moved = moved || !same;
     }
     if (!moved) return false;
     const now = { ...sum(), came: Math.floor(came / 100), invoice: from };
-    if (cert) this.moneyCert(cert, was, now, who);
+    if (cert) this.moneyCert(cert, was, now, who, returned.length > 0);
     else this.moneySpend(row, was, now, who, quiet);
+    /* Повернення кажемо раз на суму: далі той самий рахунок з листа
+       банку, виписки чи адмінки нічого тут уже не змінить. */
+    for (const b of quiet ? [] : returned) this.tell(num, 'refunded', { ...b, ...(cert ? {} : { code: row.code }) });
     return true;
   }
 
-  moneyCert(row, was, now, who) {
+  moneyCert(row, was, now, who, told) {
     const num = row.order_num;
     const price = row.nominal + row.fee + row.shipping;
     let { state, code, note, auto, refunds, paid } = row;
@@ -574,7 +595,8 @@ export class GiftLedger {
       state = 'blocked';
       auto = 1;
       if (!less) refunds++;
-      say.push('blocked');
+      // новина про повернення вже каже й це
+      if (!told) say.push('blocked');
     }
     if (state === 'blocked' && auto) {
       const used = this.sums(code).used;

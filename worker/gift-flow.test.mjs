@@ -48,7 +48,7 @@ const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256
 const PEM = Buffer.from(publicKey.export({ type: 'spki', format: 'pem' })).toString('base64');
 
 const bank = { inv: new Map(), n: 0, down: {}, onRemove: null, onCancel: null, onCreate: null, calls: [], asked: [] };
-const tg = { sent: [], down: false };
+const tg = { sent: [], down: false, deaf: [] };
 const mails = [];
 const meta = [];
 /* Суми пишемо з нерозривними пробілами (на те окремий тест), а
@@ -147,7 +147,7 @@ async function world(req) {
   const body = req.method === 'POST' ? await req.json().catch(() => null) : null;
   if (u.host === 'api.monobank.ua') return bankCall(u.pathname.replace('/api/merchant', ''), u.searchParams, body, req.url);
   if (u.host === 'api.telegram.org') {
-    if (tg.down) return json({ ok: false, description: 'телеграм ліг' }, 500);
+    if (tg.down || tg.deaf.includes(String(body.chat_id))) return json({ ok: false, description: 'телеграм ліг' }, 500);
     tg.sent.push(body);
     return json({ ok: true });
   }
@@ -456,9 +456,10 @@ test('повернення купівлі: доставка — живий, ус
   let { cert } = await ledger('order', { orderNum: c.orderNum });
   assert.equal(cert.state, 'blocked');
   assert.match(cert.note, /700\sгрн/);
-  await news();
+  assert.match((await news()).at(-1), /ПОВЕРНЕНО[\s\S]*заблоковано[\s\S]*700 грн/);
+  // банк повторить те саме своїм листом — двічі не кажемо
   await hook(c.invoiceId, { status: 'reversed' });
-  assert.match((await news())[0], /ПОВЕРНЕНО[\s\S]*заблоковано[\s\S]*700 грн/);
+  assert.deepEqual(await news(), []);
   await admin('pay-map');
   // запізнілий «success» по тому самому рахунку код не оживляє
   await hook(c.invoiceId, { status: 'success', cancelList: undefined });
@@ -2004,8 +2005,8 @@ test('старий рахунок скасованого замовлення: �
   await covered(o, [T(500)], c.code);
   await admin('gift-set', { op: 'back', orderNum: o });
   await news();
-  bank.inv.set('late', { invoiceId: 'late', status: 'success', amount: 50000, reference: o, cancelList: [] });
-  await hook('late');
+  bank.inv.set('late-back', { invoiceId: 'late-back', status: 'success', amount: 50000, reference: o, cancelList: [] });
+  await hook('late-back');
   const [m] = await news();
   assert.match(m, /^🚨 💳 ОПЛАЧЕНО 500 грн[\s\S]*Замовлення скасовано, гроші повернуто на сертифікат RG-\S+\. Поверніть 500 грн на картку або звʼяжіться з покупцем$/);
   assert.ok(!/ 0 грн/.test(m));
@@ -2122,6 +2123,66 @@ test('суми: тисячі відділено, і рядок посеред ч
   assert.ok(texts.some((t) => t.includes('900\u00a0000\u00a0грн')) && texts.some((t) => t.includes('950\u00a0000\u00a0грн, а до сплати було 900\u00a0150\u00a0грн')));
   assert.ok(texts.some((t) => t.includes('To pay') || t.includes('Amount: 900\u00a0150\u00a0UAH')));
   await news();
+});
+
+test('два чати: хто прийняв, удруге не чує, а другий дістає повтором', async () => {
+  const two = start({ TG_CHAT: '1, 2' });
+  const heard = [];
+  const collect = async () => {
+    for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 50));
+    heard.push(...tg.sent.splice(0).map((m) => [String(m.chat_id), /СЕРТИФІКАТ №/.test(m.text)]));
+  };
+  await news();
+  try {
+    tg.deaf = ['2'];
+    const orderNum = num('G');
+    const r = await ask('gift-create', { ...BUY, orderNum }, two);
+    pay(r.invoiceId);
+    await hook(r.invoiceId, {}, two);
+    await collect();
+    assert.deepEqual(heard, [['1', true]]);
+    // другий ожив; новина озветься з будь-яким запитом
+    tg.deaf = [];
+    for (let i = 0; i < 40 && heard.length < 2; i++) { await admin('pay-map', {}, two); await collect(); }
+    assert.deepEqual(heard, [['1', true], ['2', true]]);
+    for (let i = 0; i < 3; i++) { await admin('pay-map', {}, two); await collect(); }
+    assert.equal(heard.length, 2, 'і більше нікому');
+  } finally { tg.deaf = []; await two.dispose(); }
+});
+
+test('Telegram лежав, коли повертали гроші, — новина не губиться', async () => {
+  const c = await born();
+  const o = num('R');
+  const r = await order(o, [T(1000), T(500)], c.code);
+  pay(r.invoiceId);
+  await hook(r.invoiceId);
+  await news();
+  tg.down = true;
+  refund(r.invoiceId, 500);
+  await hook(r.invoiceId, { status: 'reversed' });
+  await new Promise((s) => setTimeout(s, 700));
+  tg.down = false;
+  const got = [];
+  for (let i = 0; i < 40 && !got.length; i++) { await admin('pay-map'); got.push(...await news()); }
+  assert.deepEqual(got, ['↩️ ПОВЕРНЕНО 500 грн\nЗамовлення №' + o + '\nРахунок ' + r.invoiceId +
+    '\n🎁 Із сертифіката ' + c.code + ' списано 1 000 грн — якщо замовлення скасовано, поверніть їх в адмінці']);
+  await hook(r.invoiceId, { status: 'reversed' });
+  await admin('pay-map');
+  assert.deepEqual(await news(), [], 'рівно раз');
+});
+
+test('друге повернення, а банк показує лише перше: сертифікат не лишаємо живим мовчки', async () => {
+  const c = await born();
+  refund(c.invoiceId, 80);
+  await hook(c.invoiceId, { status: 'reversed' });
+  assert.match((await news())[0], /ПОВЕРНЕНО 80 грн/);
+  const more = { status: 'reversed', cancelList: [{ status: 'success', amount: 8000 }, { status: 'success', amount: 110000 }] };
+  assert.equal(await hook(c.invoiceId, more), 500, 'хай банк повторить');
+  await news();
+  refund(c.invoiceId, 1100);
+  assert.equal(await hook(c.invoiceId, more), 200);
+  assert.match((await news())[0], /ПОВЕРНЕНО 1 180 грн\n[\s\S]*заблоковано/);
+  assert.equal((await ledger('order', { orderNum: c.orderNum })).cert.state, 'blocked');
 });
 
 test('логін Telegram без «@» стає посиланням', async () => {

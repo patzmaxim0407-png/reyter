@@ -1605,6 +1605,10 @@ function refundedKop(inv) {
   return Math.max(0, Math.min(amount, gone));
 }
 
+/** Скільки повернуто за словами листа. Без cancelList і finalAmount
+ *  він про суму не каже нічого, і брати з нього нема чого. */
+const saidKop = (w) => (w.cancelList || w.finalAmount != null ? refundedKop(w) : 0);
+
 /** Рахунок очима банку → рядок для реєстру, копійки. */
 function payOf(inv) {
   const paid = inv.status === 'success' || inv.status === 'reversed' ? Number(inv.amount) || 0 : 0;
@@ -1661,6 +1665,10 @@ async function tellOnce(env, key, text) {
   return true;
 }
 
+/** «200 грн із 1 000, лишилось 800 грн», копійки. */
+const backText = (back, amount) => uah(back / 100) +
+  (back < amount ? ' із ' + grouped(amount / 100) + ', лишилось ' + uah((amount - back) / 100) : '');
+
 /** Новина про гроші: звірити з банком, записати в реєстр, якщо там
  *  є такий номер, і сказати магазинові; оплату — ще й у Meta.
  *
@@ -1694,9 +1702,9 @@ async function moneyNews(env, ctx, w, credit) {
 
   const jobs = [];
   /* Про гроші, які реєстр записав, каже він сам (giftSay): новина
-     лежить там, доки не дійде. Тут — лише повернення й те, чого
-     реєстр не знає. */
-  const settled = !!gift.kind && !gift.down && !gift.unsure;
+     лежить там, доки не дійде. Тут — лише те, чого він не знає. */
+  const settled = !!gift.kind && !gift.down && !gift.unsure &&
+    (w.status !== 'reversed' || (!!bank && refundedKop(bank) >= saidKop(w)));
 
   /* Лист про оплату міг запізнитись, і гроші вже повернули. Про
      повернення банк пише окремо — «ОПЛАЧЕНО» тут збрехало б. */
@@ -1721,7 +1729,6 @@ async function moneyNews(env, ctx, w, credit) {
     '\nЗамовлення №' + clip(String(inv.reference || ''), 40) +
     '\nРахунок ' + id +
     (sure ? '' : '\nПеревірте в адмінці, перш ніж відправляти') +
-    (settled && w.status === 'reversed' ? giftAfterRefund(gift) : '') +
     giftWarning(String(inv.reference || ''), gift, w.status);
   /* Банк повторить лист, і тоді новина буде вже справжня: під тим
      самим ключем вона б не пройшла. */
@@ -1734,25 +1741,16 @@ async function moneyNews(env, ctx, w, credit) {
       }
       if (sure || !buy) jobs.push(sendMetaPurchase(env, inv));
     }
-  } else {
+  } else if (!settled) {
     const amount = Number(inv.amount) || 0;
-    /* Стан той самий, а банк ще не знає про друге повернення — тоді
-       більша сума в листі. Без cancelList і finalAmount лист про суму
-       не каже нічого, і брати з нього нема чого. */
-    const said = w.cancelList || w.finalAmount != null ? refundedKop(w) : 0;
-    const back = Math.max(refundedKop(inv), said);
-    const told = tellOnce(
+    // банк ще не знає про друге повернення — тоді більша сума в листі
+    const back = Math.max(refundedKop(inv), saidKop(w));
+    jobs.push(tellOnce(
       env,
       // часткових повернень буває кілька, і про кожне треба знати
       key('reversed:' + back),
-      title('↩️ ПОВЕРНЕНО', 'повернення') + hrn(back) +
-        (back < amount ? ' із ' + grouped(amount / 100) + ', лишилось ' + hrn(amount - back) : '') +
-        tail
-    );
-    // цей лист сказав і про блокування — окремої новини вже не треба
-    jobs.push(told.then((ok) => (ok && gift.kept
-      ? giftLedger(env, ctx, 'sent', { ids: gift.kept.map((n) => n.id) }, { tries: 3 })
-      : null)));
+      title('↩️ ПОВЕРНЕНО', 'повернення') + backText(back, amount) + tail
+    ));
   }
   const bad = (await Promise.allSettled(jobs)).find((x) => x.status === 'rejected');
   if (bad) throw bad.reason;
@@ -2249,9 +2247,8 @@ function uah(n, lang) {
  *  повернення (back і refund), їх кличемо рівно раз.
  *
  *  Разом із відповіддю реєстр віддає новини, які час сказати
- *  магазинові, — кажемо їх тут-таки, хоч би хто питав. keep — які
- *  лишити тому, хто кличе: він скаже їх своїми словами. */
-async function giftLedger(env, ctx, op, data, { tries = 1, ms = 2500, keep } = {}) {
+ *  магазинові, — кажемо їх тут-таки, хоч би хто питав. */
+async function giftLedger(env, ctx, op, data, { tries = 1, ms = 2500 } = {}) {
   if (!env.GIFTS) return { down: true, absent: true };
   let why = '';
   for (let i = 0; i < tries; i++) {
@@ -2264,10 +2261,8 @@ async function giftLedger(env, ctx, op, data, { tries = 1, ms = 2500, keep } = {
       });
       if (res.ok) {
         const { news = [], ...r } = await res.json();
-        const kept = keep ? news.filter(keep) : [];
-        const rest = news.filter((n) => !kept.includes(n));
-        if (rest.length) ctx.waitUntil(giftSay(env, ctx, rest));
-        return kept.length ? { ...r, kept } : r;
+        if (news.length) ctx.waitUntil(giftSay(env, ctx, news));
+        return r;
       }
       why = 'код ' + res.status;
     } catch (e) {
@@ -2330,7 +2325,14 @@ function paysByNum(list) {
 /** Чи підтверджує банк те, про що написав. Після повернення стан
  *  буває різним — головне, що воно там уже видно. */
 function bankAgrees(inv, w) {
-  if (w.status === 'reversed') return inv.status === 'reversed' || (inv.status === 'success' && refundedKop(inv) > 0);
+  if (w.status === 'reversed') {
+    const back = refundedKop(inv);
+    /* Друге повернення, а банк показує лише перше: реєстр записав би
+       менше, ніж пішло, і сертифікат лишився б живим. Чекати на це
+       варто тільки там, де сертифікат може бути. */
+    if (mayGift(String(w.reference || '')) && back < saidKop(w)) return false;
+    return inv.status === 'reversed' || (inv.status === 'success' && back > 0);
+  }
   return inv.status === 'success' || inv.status === 'reversed';
 }
 
@@ -2347,7 +2349,7 @@ async function giftCredit(env, ctx, w, { ledger, ...look } = {}) {
   if (!ref || String(bank.reference || '') !== ref) return { bank, gift: { kind: '' } };
   const gift = await giftLedger(env, ctx, 'bank', {
     orderNum: ref, list: [{ ...payOf({ ...bank, invoiceId }), sure: true }], who: 'bank'
-  }, { ...ledger, keep: (n) => w.status === 'reversed' && n.event === 'blocked' && n.orderNum === ref });
+  }, ledger);
   return { bank, gift };
 }
 
@@ -2620,7 +2622,7 @@ function giftWarning(ref, gift, status) {
 }
 
 function giftAfterRefund(gift) {
-  if (gift.cert && gift.cert.code) {
+  if (isGiftNum(gift.orderNum) && gift.cert.code) {
     return '\n🎁 Сертифікат ' + gift.cert.code + (gift.cert.state === 'blocked'
       ? ': заблоковано' + (gift.cert.note ? '. ' + gift.cert.note : '')
       : ': діє далі, на балансі ' + uah(gift.cert.left + gift.cert.held));
@@ -2667,6 +2669,9 @@ function giftNewsText(n) {
     ? '\n⚠️ Карткою прийшло на ' + uah(n.over) + ' більше, ніж треба, — перевірте, чи не заплатили двічі' : '';
   const shut = c && c.state === 'blocked';
 
+  if (n.event === 'refunded') {
+    return '↩️ ПОВЕРНЕНО ' + backText(n.back, n.paid) + '\nЗамовлення №' + num + '\nРахунок ' + clip(n.invoice, 60) + giftAfterRefund(n);
+  }
   if (n.event === 'covered') {
     return '🎁 СПЛАЧЕНО СЕРТИФІКАТОМ ' + uah(n.off) + '\nЗамовлення №' + num +
       '\nСертифікат ' + n.code + ' · на балансі лишилось ' + uah(n.left);
@@ -2715,24 +2720,45 @@ function giftNewsText(n) {
     (shut ? ', сертифікат заблоковано' : '') + '. Звʼяжіться з покупцем або поверніть доплату';
 }
 
-/* Що цей ізолят уже сказав або саме каже. Telegram прийняв, а
+/* Що цей ізолят уже сказав або саме каже, і кому. Telegram прийняв, а
    позначка «сказано» загубилась чи ще в дорозі — повтор мусить лише
    дописати її, а не сказати вдруге. */
 const SAID = new Map();
 
+/** Одному чатові, з другою спробою. Чати незалежні: один мовчить —
+ *  другому це не має коштувати повтору. */
+async function tellChat(env, id, { text, entities }) {
+  const send = () => Promise.race([
+    tgSendOne(env.TG_TOKEN, id, text, entities).then((r) => r.ok),
+    sleep(5000).then(() => false)
+  ]);
+  if (await send()) return true;
+  await sleep(2000);
+  return send();
+}
+
 async function giftSay(env, ctx, news) {
-  const done = await Promise.all(news.map(async (n) => {
-    if (!SAID.has(n.id)) {
-      if (SAID.size > 500) SAID.clear();
+  const chats = env.TG_TOKEN ? tgChats(env) : [];
+  if (!chats.length) return;
+  const ids = [];
+  const part = [];
+  await Promise.all(news.map(async (n) => {
+    if (SAID.size > 500) SAID.clear();
+    const at = SAID.get(n.id) || { told: new Set(), job: null };
+    SAID.set(n.id, at);
+    for (const id of n.told || []) at.told.add(id);
+    if (!at.job) {
       const t = giftNewsText(n);
-      SAID.set(n.id, tgSure(env, t.text || t, t.entities).then((sent) => sent.ok, () => false));
+      const say = t.text ? t : { text: t };
+      at.job = Promise.all(chats.filter((id) => !at.told.has(id)).map(async (id) => {
+        if (await tellChat(env, id, say)) at.told.add(id);
+      })).finally(() => { at.job = null; });
     }
-    if (await SAID.get(n.id)) return n.id;
-    SAID.delete(n.id);
-    return 0;
+    await at.job;
+    if (chats.every((id) => at.told.has(id))) ids.push(n.id);
+    else if (at.told.size) part.push({ id: n.id, told: [...at.told] });
   }));
-  const ids = done.filter(Boolean);
-  if (ids.length) await giftLedger(env, ctx, 'sent', { ids }, { tries: 3 });
+  if (ids.length || part.length) await giftLedger(env, ctx, 'sent', { ids, part }, { tries: 3 });
 }
 
 /* ---------- Замовлення очима реєстру ---------- */
@@ -4374,37 +4400,46 @@ export default {
       return reply({ ok: false, error: 'Порожнє замовлення' }, 400, cors);
     }
 
-    /* Про сертифікат у цьому запиті розповідає браузер, а числа,
-       контакт і суми беремо з реєстру. */
-    const truth = await giftTruth(env, ctx, d);
-    const letter = truth.letter || truth.d;
-    const to = String(truth.d.to || '').trim();
-    const wantsMail = !!to && truth.mail;
-
-    const [mail, tg] = await Promise.all([
-      wantsMail
-        ? (EMAIL_RE.test(to)
-            ? sendMail(
-                env, to,
-                (d.lang === 'en' ? 'Order No. ' : 'Замовлення №') + clip(d.orderNum, 40) + ' — REYTER',
-                letterHTML(letter, truth.say),
-                env.MAIL_BCC
-              )
-            : Promise.resolve({ ok: false, error: 'Некоректний email отримувача' }))
-        : Promise.resolve({ ok: false, skipped: true, error: truth.mail ? 'Покупець не вказав email' : truth.why || 'Такої купівлі немає в реєстрі' }),
-      // silent — перевірка листа з адмінки: у Telegram не шумимо
-      d.silent === true
-        ? Promise.resolve({ ok: false, sent: 0, total: 0, skipped: true, error: '' })
-        : tgSend(env, orderText(shopWords(truth.shop), truth))
-    ]);
-
-    // ok = хоч один канал спрацював; сайт розбирає деталі й за
-    // потреби вмикає резервні способи
-    return reply({
-      ok: mail.ok || tg.ok,
-      email: mail,
-      telegram: tg,
-      id: mail.id
-    }, 200, cors);
+    /* Сайт чекає на лист півтори секунди й веде людину в банк, а
+       роботу за закритим зʼєднанням Cloudflare може кинути. */
+    const sent = sayOrder(env, ctx, d);
+    ctx.waitUntil(sent.catch(() => {}));
+    return reply(await sent, 200, cors);
   }
 };
+
+/** Замовлення: лист покупцю й повідомлення магазину. */
+async function sayOrder(env, ctx, d) {
+  /* Про сертифікат у цьому запиті розповідає браузер, а числа,
+     контакт і суми беремо з реєстру. */
+  const truth = await giftTruth(env, ctx, d);
+  const letter = truth.letter || truth.d;
+  const to = String(truth.d.to || '').trim();
+  const wantsMail = !!to && truth.mail;
+
+  const [mail, tg] = await Promise.all([
+    wantsMail
+      ? (EMAIL_RE.test(to)
+          ? sendMail(
+              env, to,
+              (d.lang === 'en' ? 'Order No. ' : 'Замовлення №') + clip(d.orderNum, 40) + ' — REYTER',
+              letterHTML(letter, truth.say),
+              env.MAIL_BCC
+            )
+          : Promise.resolve({ ok: false, error: 'Некоректний email отримувача' }))
+      : Promise.resolve({ ok: false, skipped: true, error: truth.mail ? 'Покупець не вказав email' : truth.why || 'Такої купівлі немає в реєстрі' }),
+    // silent — перевірка листа з адмінки: у Telegram не шумимо
+    d.silent === true
+      ? Promise.resolve({ ok: false, sent: 0, total: 0, skipped: true, error: '' })
+      : tgSend(env, orderText(shopWords(truth.shop), truth))
+  ]);
+
+  // ok = хоч один канал спрацював; сайт розбирає деталі й за
+  // потреби вмикає резервні способи
+  return {
+    ok: mail.ok || tg.ok,
+    email: mail,
+    telegram: tg,
+    id: mail.id
+  };
+}
