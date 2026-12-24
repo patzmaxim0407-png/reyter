@@ -66,6 +66,8 @@ export interface GiftCreateInput {
   /** Попередня неоплачена купівля цієї ж людини: форму змінили
    *  після рахунку, і той рахунок треба погасити. */
   replaces?: { orderNum: string; invoiceId: string };
+  /** Людина увійшла: куплене собі одразу ляже в її кабінет. */
+  idToken?: string;
 }
 
 const CREATE_REASONS = ['num', 'nominal', 'name', 'contact', 'shipping', 'often', 'bank', 'off'] as const;
@@ -108,7 +110,8 @@ export async function giftCreate(workerUrl: string, input: GiftCreateInput): Pro
     comment: input.comment || '',
     lang: input.lang || 'uk',
     meta: input.meta || {},
-    ...(input.replaces ? { replaces: input.replaces } : {})
+    ...(input.replaces ? { replaces: input.replaces } : {}),
+    ...(input.idToken ? { idToken: input.idToken } : {})
   });
   /* Без адреси банку платити нема де: таке «ok» — теж відмова,
      інакше покупець лишився б на формі без жодного слова. */
@@ -221,6 +224,110 @@ export async function giftTake(workerUrl: string, input: { orderNum: string; cod
     }
     await new Promise((go) => setTimeout(go, 400 * attempt));
   }
+}
+
+/* ---------- Сертифікати покупця ---------- */
+
+/** Рядок відповіді gift-mine (spec-5, розділ 2). */
+export interface WalletCert {
+  code: string;
+  nominal: number;
+  /** Скільки лишилось. */
+  left: number;
+  state: 'active' | 'blocked';
+  /** Імʼя, надруковане на сертифікаті. */
+  toName: string;
+  kind: GiftKind;
+  /** Коли оплачено, мс. */
+  paid: number;
+  /** false — купив сам, щоб подарувати: в оформленні не пропонуємо. */
+  mine: boolean;
+}
+
+export interface GiftMine {
+  ok: boolean;
+  /** Чи підтверджена пошта в самому токені. */
+  verified: boolean;
+  certs: WalletCert[];
+  hint: '' | 'phone' | 'mail';
+  /** 'old' — воркер про сертифікати в кабінеті ще не чув. */
+  reason: '' | 'auth' | 'often' | 'off' | 'old';
+}
+
+/** Код показуємо як гроші, тож сумнівний рядок не показуємо зовсім:
+ *  краще без картки, ніж із чужим числом. */
+function walletCert(v: unknown): WalletCert | null {
+  const c = obj(v);
+  const code = typeof c.code === 'string' ? giftNormalize(c.code) : '';
+  const sum = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0;
+  if (!code || !sum(c.nominal) || !c.nominal || !sum(c.left) || c.left > c.nominal) return null;
+  if (c.state !== 'active' && c.state !== 'blocked') return null;
+  if (c.kind !== 'print' && c.kind !== 'online') return null;
+  return {
+    code,
+    nominal: c.nominal,
+    left: c.left,
+    state: c.state,
+    toName: typeof c.toName === 'string' ? c.toName.trim().slice(0, 80) : '',
+    kind: c.kind,
+    paid: sum(c.paid) ? c.paid : 0,
+    mine: c.mine === true
+  };
+}
+
+/** Мої сертифікати й підказка за телефоном чи поштою. */
+export async function giftMine(
+  workerUrl: string,
+  input: { idToken?: string; phone?: string; email?: string },
+  ms = 12_000
+): Promise<GiftMine> {
+  const r = await ask(
+    workerUrl,
+    {
+      type: 'gift-mine',
+      ...(input.idToken ? { idToken: input.idToken } : {}),
+      ...(input.phone ? { phone: input.phone } : {}),
+      ...(input.email ? { email: input.email } : {})
+    },
+    ms
+  );
+  const no = { ok: false, verified: false, certs: [] as WalletCert[], hint: '' as const };
+  if (r.ok !== true) {
+    // новий воркер причину каже завжди, а тиша — це не старий воркер
+    const old = !r.reason && r.lost !== true && !!workerUrl;
+    return { ...no, reason: old ? 'old' : oneOf(r.reason, ['auth', 'often'] as const, 'off') };
+  }
+  if (!Array.isArray(r.certs)) return { ...no, reason: 'off' };
+  const seen = new Map<string, WalletCert>();
+  for (const c of r.certs.slice(0, 30).map(walletCert)) if (c && !seen.has(c.code)) seen.set(c.code, c);
+  return {
+    ok: true,
+    verified: r.verified === true,
+    // без входу кодів не буває: такій відповіді не віримо
+    certs: input.idToken ? [...seen.values()] : [],
+    hint: oneOf(r.hint, ['phone', 'mail'] as const, ''),
+    reason: ''
+  };
+}
+
+export interface GiftKept {
+  ok: boolean;
+  cert: WalletCert | null;
+  reason: '' | 'shape' | 'missing' | 'blocked' | 'empty' | 'auth' | 'often' | 'off';
+}
+
+/** Додати сертифікат у кабінет: хто знає код, той і так може ним
+ *  заплатити. Повторювати можна. */
+export async function giftKeep(workerUrl: string, input: { idToken: string; code: string }, ms = 12_000): Promise<GiftKept> {
+  const r = await ask(workerUrl, { type: 'gift-keep', idToken: input.idToken, code: input.code }, ms);
+  const cert = r.ok === true ? walletCert(r.cert) : null;
+  // відповіли не про той код — не наша відповідь
+  if (cert && cert.code === giftNormalize(input.code)) return { ok: true, cert, reason: '' };
+  return {
+    ok: false,
+    cert: null,
+    reason: r.ok === true ? 'off' : oneOf(r.reason, ['shape', 'missing', 'blocked', 'empty', 'auth', 'often'] as const, 'off')
+  };
 }
 
 /* ---------- Адмінка ---------- */
