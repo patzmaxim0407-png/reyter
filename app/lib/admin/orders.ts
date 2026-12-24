@@ -490,6 +490,10 @@ export interface AdminOrder {
   items?: OrderItem[];
   subtotal?: number;
   discount?: number;
+  /** З чого складається знижка: промокод, рівень і сам рівень. */
+  promoOff?: number;
+  loyaltyOff?: number;
+  loyaltyLevel?: number;
   shipping?: number;
   promoCode?: string;
   total?: number;
@@ -2447,10 +2451,14 @@ export function editedOrder(prev: AdminOrder, d: ManualDraft, source: string): A
   const rest = Object.fromEntries(
     Object.entries(prev.customer || {}).filter(([k]) => !FORM_FIELDS.includes(k))
   );
+  /* Знижку змінили руками — старий поділ на промокод і рівень уже
+     не складається в неї. Не міняли — не чіпаємо. */
+  const recut = (Number(prev.discount) || 0) !== d.discount;
   return {
     ...prev,
     items: d.items,
     discount: d.discount,
+    ...(recut ? { promoOff: d.discount, loyaltyOff: 0, loyaltyLevel: 0 } : {}),
     promoCode: d.promoCode,
     shipping: d.shipping,
     /* Сума товарів — завжди з нового складу: від неї рахуються
@@ -2575,6 +2583,13 @@ export async function createManualOrder(
       batch.update(doc(deps.db, ORDER_COL, prev._id), {
         items: updated.items,
         discount: updated.discount,
+        ...(updated.discount !== (Number(prev.discount) || 0)
+          ? {
+              promoOff: updated.promoOff,
+              loyaltyOff: updated.loyaltyOff,
+              loyaltyLevel: updated.loyaltyLevel
+            }
+          : {}),
         promoCode: updated.promoCode,
         shipping: updated.shipping,
         subtotal: updated.subtotal,

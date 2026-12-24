@@ -34,7 +34,7 @@ import {
   EMPTY_FORM,
   type AddressForm
 } from '../lib/address.ts';
-import { freeShipOf, nextTask, payerOf, statusLock } from '../lib/admin/orders.ts';
+import { editedOrder, freeShipOf, nextTask, payerOf, statusLock } from '../lib/admin/orders.ts';
 import { carrierHasIt, parcelState } from '../lib/admin/np.ts';
 import { workerBody } from '../lib/notify.ts';
 import { t } from '../lib/i18n.ts';
@@ -771,6 +771,24 @@ ok('порожніх полів у документі немає',
   );
   ok('замовлення в підготовці стоїть у смузі «зібрати й відправити»',
      packTask?.band === 'pack', String(packTask?.band) + ' · ' + String(packTask?.why));
+}
+
+/* ---------- Знижку змінили руками ---------- */
+{
+  const prev = { _id: 'x', num: 'R-1', discount: 150, promoOff: 100, loyaltyOff: 50, loyaltyLevel: 2, customer: {} } as never;
+  const draft = (discount: number) =>
+    ({ items: [], discount, shipping: 0, promoCode: '', customer: { name: 'О', phone: '1' }, subtotal: 1000, total: 1000 - discount }) as never;
+  const parts = (discount: number) => {
+    const o = editedOrder(prev, draft(discount), 'Сайт');
+    return [o.promoOff, o.loyaltyOff, o.loyaltyLevel].join();
+  };
+  ok('знижку змінили — її поділ сходиться з новою', parts(200) === '200,0,0', parts(200));
+  ok('знижку прибрали — рівня теж немає', parts(0) === '0,0,0', parts(0));
+  ok('знижки не чіпали — поділ той самий', parts(150) === '100,50,2', parts(150));
+  const old = editedOrder({ _id: 'x', discount: 150, customer: {} } as never, draft(150), 'Сайт');
+  ok('давнє замовлення без поділу його не отримує', !('promoOff' in old));
+  const src = readFileSync(new URL('../lib/admin/orders.ts', import.meta.url), 'utf8');
+  ok('і в базу поділ теж іде', src.includes('loyaltyLevel: updated.loyaltyLevel'));
 }
 
 console.log('\n' + (failed ? `розбіжностей: ${failed}` : 'усе зійшлося'));
