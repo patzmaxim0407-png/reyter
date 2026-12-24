@@ -21,8 +21,10 @@ import {
   confirmLine,
   orderNumber,
   checkCustomer,
+  withoutShipping,
   type Customer
 } from '../lib/order.ts';
+import { orderDoc, writeOrderDoc, type NewOrder } from '../lib/order-doc.ts';
 import {
   checkAddress,
   fromForm,
@@ -289,22 +291,63 @@ ok('відсоткова знижка ніколи не більша за доз
    Правило orderKeysOk() пускає лише перелічені ключі. Зайвий —
    і ВЕСЬ запис відхиляється: замовлення просто не створиться. */
 
+/* Обидва переліки — справжні: дозволене читаємо з самих правил, а
+   поля дає та сама функція, якою пише createOrder. Переписані
+   руками копії тут уже розійшлися з кодом і мовчали. */
+const rulesText = readFileSync(new URL('../../firebase/firestore.rules', import.meta.url), 'utf8');
 const ALLOWED_ORDER_KEYS = [
-  'num', 'date', 'items', 'subtotal', 'discount', 'promoCode',
-  'shipping', 'total', 'customer', 'message', 'status', 'uid',
-  'email', 'source', 'lang', 'trackKey', 'created',
-  'createdBy', 'statusLog', 'stockApplied', 'note', 'ttn'
-];
+  ...(rulesText.match(/function orderKeysOk\(\)[\s\S]*?hasOnly\(\[([\s\S]*?)\]\)/)?.[1] ?? '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/.*$/gm, '')
+    .matchAll(/'([^']+)'/g)
+].map((m) => m[1]);
+ok('перелік дозволених полів прочитано з правил', ALLOWED_ORDER_KEYS.includes('payInvoiceId'),
+   String(ALLOWED_ORDER_KEYS.length));
 
-/* Те саме, що складає lib/firebase.ts → createOrder */
-const SITE_ORDER_KEYS = [
-  'num', 'date', 'items', 'subtotal', 'discount', 'promoCode',
-  'total', 'customer', 'message', 'status', 'uid', 'email',
-  'source', 'lang', 'trackKey', 'created'
-];
+const siteDoc = orderDoc({ ...order, payInvoiceId: 'inv' } as NewOrder, { uid: 'u', trackKey: 'k' });
+const SITE_ORDER_KEYS = [...Object.keys(siteDoc), 'created'];
 
 const extraKeys = SITE_ORDER_KEYS.filter((k) => !ALLOWED_ORDER_KEYS.includes(k));
 ok('сайт не пише полів поза правилами', !extraKeys.length, extraKeys.join(', ') || 'зайвих немає');
+ok('знижка в документі розкладена: без цього база відхиляє знижку рівня',
+   siteDoc.promoOff === order.promoOff && siteDoc.loyaltyOff === order.loyaltyOff &&
+   siteDoc.loyaltyLevel === order.loyaltyLevel && siteDoc.promoOff !== undefined);
+ok('порожніх полів у документі немає',
+   !('payInvoiceId' in orderDoc(order as NewOrder)) && orderDoc(order as NewOrder).uid === null);
+
+/* Які правила опубліковані, код не знає. Відхилили нову форму —
+   мусить піти стара, та сама, що писалась раніше. */
+{
+  const tries: Record<string, unknown>[] = [];
+  const strict = async (x: Record<string, unknown>) => {
+    tries.push(x);
+    if ('loyaltyOff' in x) throw Object.assign(new Error('ні'), { code: 'permission-denied' });
+    return 'id';
+  };
+  const id = await writeOrderDoc(strict, siteDoc);
+  const split = ['promoOff', 'loyaltyOff', 'loyaltyLevel'];
+  ok('старі правила: повтор без нових полів проходить', id === 'id' && tries.length === 2);
+  ok('у повторі зникли рівно три поля',
+     Object.keys(siteDoc).filter((k) => !(k in tries[1])).sort().join() === split.slice().sort().join());
+
+  let calls = 0;
+  const offline = () => {
+    calls++;
+    return Promise.reject(Object.assign(new Error('обрив'), { code: 'unavailable' }));
+  };
+  const lost = await writeOrderDoc(offline, siteDoc).then(() => false, () => true);
+  ok('обрив звʼязку не повторюємо — вийшло б два замовлення', lost && calls === 1);
+}
+
+/* Повтор без доставки: сума мусить перерахуватись разом із полем */
+{
+  const paid = { ...order, shipping: 90, total: order.subtotal - order.discount + 90 };
+  const bare = withoutShipping(paid, '≈90 грн', t);
+  ok('без доставки сума = товари − знижка',
+     bare.shipping === 0 && bare.total === bare.subtotal - bare.discount, String(bare.total));
+  ok('і текст називає ту саму суму',
+     !!bare.message?.includes('Разом: ' + fmt(bare.total) + ' грн') && bare.message.includes('Доставка: ≈90 грн'));
+}
 
 /* Розміри, яких у товару немає, показувати не можна: перекреслені
    XS і XL читаються як «закінчились», і покупець чекає на них

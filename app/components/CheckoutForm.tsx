@@ -24,7 +24,7 @@ import {
   type AddressForm,
   type SavedAddress
 } from '@/lib/address';
-import { buildMessage, buildOrder, checkCustomer, MESSENGERS, type Confirm, type Customer } from '@/lib/order';
+import { buildOrder, checkCustomer, withoutShipping, MESSENGERS, type Confirm, type Customer } from '@/lib/order';
 import { freeReached, quote, underwearSum, type Quote } from '@/lib/delivery';
 import { customsBlock, parcelWeight } from '@/lib/customs';
 import { orderPlaced } from '@/lib/notify';
@@ -464,7 +464,7 @@ export default function CheckoutForm() {
         book.save(fromForm(addr), { makeDefault: !book.list().length });
       }
 
-      const order = buildOrder({
+      let order = buildOrder({
         c,
         lines,
         customer,
@@ -539,9 +539,10 @@ export default function CheckoutForm() {
          листом, тобто магазин про нього знає, а в адмінці його
          немає — і саме так одне міжнародне замовлення й зникло. */
       if (!id) {
-        order.shipping = 0;
-        order.shippingNote = shipCost ? `≈${shipCost} грн` : '';
-        order.message = buildMessage(order, t);
+        /* Рахунок банку вже міг узяти доставку — менеджер має це
+           прочитати, інакше оплата «не зійдеться» із сумою. */
+        const inBill = bill.ok && shipInTotal > 0 ? ', уже в рахунку банку' : '';
+        order = withoutShipping(order, shipCost ? `≈${shipCost} грн${inBill}` : '', t);
         id = await fb.createOrder(order, { trackKey: key, lang: 'uk' });
       }
 

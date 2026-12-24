@@ -16,6 +16,7 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import type { Product } from './types';
 import { fromNow } from './attribution';
+import { orderDoc, writeOrderDoc, type NewOrder } from './order-doc';
 import {
   getAuth,
   onAuthStateChanged,
@@ -366,44 +367,6 @@ export async function promoMineUsed(code: string, email = ''): Promise<number> {
 
 /* ---------- Замовлення ---------- */
 
-export interface NewOrder {
-  num: string;
-  date: string;
-  items: unknown[];
-  subtotal: number;
-  discount: number;
-  promoCode: string;
-  shipping?: number;
-  total: number;
-  customer: { email?: string; phone?: string; [k: string]: unknown };
-  message?: string;
-  /** Номер рахунку Monobank, якщо оплату вже почали. */
-  payInvoiceId?: string;
-}
-
-/** Замовлення потрапляє в адмінку і від гостя без акаунта: тоді
- *  uid порожній, а правила бази дозволяють такий запис.
- *
- *  Поля перелічені поіменно, а не розсипані спредом: документ
- *  читає адмінка, і кожне з них їй потрібне. status без значення
- *  зламав би фільтри, uid — відрізав би замовлення від кабінету,
- *  trackKey — від відстеження. */
-/* База не приймає документ, у якому хоч одне значення undefined,
-   і відмовляє всім документом одразу. Одне таке поле в глибині
-   адреси — і замовлення зникає мовчки: покупець бачить «прийнято»,
-   лист іде, а в адмінці порожньо. Тому перед записом чистимо. */
-function noHoles<T>(value: T): T {
-  if (Array.isArray(value)) return value.map((x) => noHoles(x)) as unknown as T;
-  if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (v !== undefined) out[k] = noHoles(v);
-    }
-    return out as T;
-  }
-  return value;
-}
-
 /** Дописати до покупця те, що браузер знає про його прихід.
  *  Не знає нічого — лишаємо як було: порожні поля в базі гірші
  *  за відсутні. */
@@ -424,40 +387,23 @@ export async function createOrder(
   if (!d) return null;
   const user = auth()?.currentUser ?? null;
   try {
-    const ref = await addDoc(collection(d, 'orders'), noHoles({
-      num: order.num,
-      date: order.date,
-      items: order.items,
-      subtotal: Number(order.subtotal) || Number(order.total) || 0,
-      discount: Number(order.discount) || 0,
-      promoCode: order.promoCode || '',
-      shipping: Number(order.shipping) || 0,
-      total: order.total,
-      /* Звідки прийшов покупець — усередині customer, а не
-         окремим полем.
+    /* Звідки прийшов покупець — усередині customer, а не
+       окремим полем.
 
-         Причина не в стрункості, а в порядку подій: правила бази
-         перелічують дозволені поля замовлення й публікуються
-         руками. Нове поле верхнього рівня означало б, що живий
-         сайт перестане приймати замовлення до тієї хвилини, коли
-         правила опублікують, — і перестане МОВЧКИ. Усередині
-         customer місця скільки завгодно вже сьогодні. */
-      customer: withFrom(order.customer),
-      message: order.message ?? '',
-      status: 'new',
-      uid: user ? user.uid : null,
-      email: order.customer.email || user?.email || '',
-      source: 'Сайт',
-      lang: opts.lang || 'uk',
-      trackKey: opts.trackKey || '',
-      /* Номер рахунку кладемо ОДРАЗУ при створенні: дописати поле
-         потім покупець не має права, і це правильно — інакше
-         будь-хто міг би привʼязати до чужого замовлення свій
-         рахунок. Порожнього поля тут не буває: noHoles прибирає
-         те, чого немає. */
-      payInvoiceId: order.payInvoiceId || undefined,
-      created: serverTimestamp()
-    }));
+       Причина не в стрункості, а в порядку подій: правила бази
+       перелічують дозволені поля замовлення й публікуються
+       руками. Нове поле верхнього рівня означало б, що живий
+       сайт перестане приймати замовлення до тієї хвилини, коли
+       правила опублікують, — і перестане МОВЧКИ. Усередині
+       customer місця скільки завгодно вже сьогодні. */
+    const body = orderDoc(
+      { ...order, customer: withFrom(order.customer) },
+      { uid: user?.uid, userEmail: user?.email, trackKey: opts.trackKey, lang: opts.lang }
+    );
+    const ref = await writeOrderDoc(
+      (x) => addDoc(collection(d, 'orders'), { ...x, created: serverTimestamp() }),
+      body
+    );
     return ref.id;
   } catch (e) {
     /* Тиша тут коштувала замовлення. Хоч у консоль, але сказати
