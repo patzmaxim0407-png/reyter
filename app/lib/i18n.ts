@@ -537,6 +537,7 @@ const uk = {
   'acc.cloudDown': 'Хмарна база поки недоступна — показуємо замовлення з цього браузера.',
   'acc.repeat': 'Повторити',
   'acc.copy': 'Скопіювати',
+  'acc.moved': 'Оформлено під іншим номером',
   'acc.gone': 'Цих товарів уже немає в каталозі',
   'acc.ttn': 'ТТН',
 
@@ -1189,6 +1190,7 @@ const en: Record<UIKey, string> = {
   'acc.cloudDown': 'The cloud is unavailable right now — showing orders from this browser.',
   'acc.repeat': 'Order again',
   'acc.copy': 'Copy',
+  'acc.moved': 'Placed under another number',
   'acc.gone': 'These items are no longer in the catalogue',
   'acc.ttn': 'Tracking',
 

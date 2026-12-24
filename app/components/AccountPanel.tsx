@@ -22,7 +22,7 @@ import {
   saveInstagram,
   type MemberDoc
 } from '@/lib/admin/loyalty-db';
-import { sortMyPromos } from '@/lib/account';
+import { orderMoved, orderTotals, sortMyPromos } from '@/lib/account';
 import { promoLive, type Promo } from '@/lib/promo';
 import { uah, type Catalogue } from '@/lib/catalog';
 import { walletCount } from '@/lib/wallet';
@@ -100,7 +100,13 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
   const [loaded, setRows] = useState<Row[] | null>(null);
   /* Що про оплату відповів реєстр: переживає перечитування списку. */
   const [paid, setPaid] = useState<PaidNow>({});
-  const rows = useMemo(() => loaded?.map((o) => withPaid(o, paid)) ?? null, [loaded, paid]);
+  /* Оформлені вдруге під іншим номером — так само: їх видно і в
+     картці, і в лічильнику шапки. */
+  const [gone, setGone] = useState<Record<string, true>>({});
+  const rows = useMemo(
+    () => loaded?.map((o) => ({ ...withPaid(o, paid), moved: orderMoved(o, gone) })) ?? null,
+    [loaded, paid, gone]
+  );
   const [mode, setMode] = useState<OrdersMode>('local');
   const [promos, setPromos] = useState<Promo[] | null>(null);
   /* Телефон — лише для підказки «на ваш номер є сертифікат». Хмарний
@@ -272,10 +278,7 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
   /* ---------- Підсумки для шапки ---------- */
 
   const stats = useMemo(() => {
-    const orders = rows?.length ?? 0;
-    /* Без сплаченого сертифікатом: ті гроші вже враховані, коли
-       його купували. */
-    const spent = (rows ?? []).reduce((sum, o) => sum + o.due, 0);
+    const { orders, spent } = orderTotals(rows ?? []);
     const live = (promos ?? []).filter((p) => promoLive(p, t).ok).length + walletCount(wallet.certs);
     return { orders, spent, live };
   }, [rows, promos, wallet.certs, t]);
@@ -493,6 +496,7 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
                 // щойно списали з сертифіката — залишок уже інший
                 void wallet.retry();
               }}
+              onGone={(num) => setGone((v) => (v[num] ? v : { ...v, [num]: true }))}
             />
           )}
         </section>

@@ -285,3 +285,20 @@ export function orderSums(o: Record<string, unknown>): { goods: number; promo: n
   const loyalty = Math.min(num(o.loyaltyOff), discount);
   return { goods, promo: discount - loyalty, loyalty, shipping };
 }
+
+/* ---------- Оформлене під іншим номером ---------- */
+
+/** Чи показувати замість крокоміра «оформлено під іншим номером».
+ *  gone — номери, про які так сказав воркер. Відправлене, виконане й
+ *  скасоване веде вже магазин: там статус важливіший. */
+export function orderMoved(o: { num: string; status?: string }, gone: Readonly<Record<string, true>>): boolean {
+  return gone[o.num] === true && !['shipped', 'done', 'cancelled'].includes(o.status || 'new');
+}
+
+/** Підсумки шапки. Оформлене під іншим номером — не ще одне
+ *  замовлення. Гроші — без сплаченого сертифікатом: їх уже
+ *  враховано, коли його купували. */
+export function orderTotals(rows: readonly { due: number; moved?: boolean }[]): { orders: number; spent: number } {
+  const real = rows.filter((o) => !o.moved);
+  return { orders: real.length, spent: real.reduce((sum, o) => sum + o.due, 0) };
+}

@@ -34,7 +34,8 @@ export default function PayAgain({
   lang,
   small,
   closed,
-  onPaid
+  onPaid,
+  onGone
 }: {
   /** Що саме оплачується. Цін тут немає — їх бере воркер. */
   order: PayAgainOrder;
@@ -51,6 +52,8 @@ export default function PayAgain({
   /** Замовлення із сертифікатом оплачено. Числа — з реєстру: у
    *  документі лишились ті, що були при оформленні. */
   onPaid?: (sum: { off: number; due: number }) => void;
+  /** Те саме вже оформлено під іншим номером. */
+  onGone?: () => void;
 }) {
   const { num, gift, buy } = order;
   /** Карткою платити нічого: лишилось списати з сертифіката. */
@@ -106,10 +109,16 @@ export default function PayAgain({
     if (sum) onPaid?.(sum);
   };
 
+  /** Людина вже оформила це під іншим номером. */
+  const moved = () => {
+    setState('gone');
+    onGone?.();
+  };
+
   /** Замовлення прийнято, а сертифікат відмовив: сказати чому й дати
    *  заплатити карткою. */
   const refused = (r: GiftTaken) => {
-    if (r.gone) return setState('gone');
+    if (r.gone) return moved();
     /* Сервіс мовчить: чи списалось, ніхто не знає. Спитаємо ще раз. */
     if (r.reason === 'off') {
       took.current = false;
@@ -145,7 +154,7 @@ export default function PayAgain({
       const byOrder = await orderPaid(url, num);
       if (!alive) return;
       if (byOrder.gone) {
-        setState('gone');
+        moved();
         return;
       }
       if (byOrder.ok && byOrder.paid) {
@@ -277,7 +286,7 @@ export default function PayAgain({
 
     const verdict = payAgainVerdict(bill, seen, !!gift && !full);
     if (verdict === 'gone') {
-      setState('gone');
+      moved();
       return;
     }
     if (verdict === 'go') {

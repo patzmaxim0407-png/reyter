@@ -49,6 +49,14 @@ export default {
       const text = await card(num);
       if (await knows(num)) {
         t.ok(`${name}: у кабінеті — «під іншим номером», без оплати`, text.includes('під іншим номером') && !/Сплатити|Оплатити/.test(text), text);
+        t.ok(`${name}: без крокоміра й обіцянок, «Повторити» є`, text.includes('Оформлено під іншим номером') && !/скоро підтвердимо|Пакуємо|Нове/i.test(text) && text.includes('Повторити'), text);
+        const seen = JSON.parse(await page.eval(`JSON.stringify({
+          cards: document.querySelectorAll('.order-card').length,
+          moved: document.querySelectorAll('.tracker--moved').length,
+          steps: [...document.querySelectorAll('.order-card')].filter((e) => e.querySelector('.tracker__step')).length,
+          stat: Number(document.querySelector('.account__stat dd')?.innerText || 0)
+        })`));
+        t.ok(`${name}: решта карток і лічильник — без старого`, seen.moved > 0 && seen.steps === seen.cards - seen.moved && seen.stat === seen.steps, JSON.stringify(seen));
       } else {
         t.ok(`${name}: у кабінеті — кнопка із сумою, а не саме`, /Сплатити сертифікатом · \d/.test(text) && text.includes('не завершено'), text);
       }
