@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { auth, loadNotifySettings } from '@/lib/firebase';
 import { invoiceOf, isPaid, orderPaid, payCreate, payStatus, rememberInvoice } from '@/lib/pay';
-import { giftReasonKey, payAgainInput, payAgainVerdict, type PayAgainOrder } from '@/lib/gift-checkout';
+import { giftRefusal, payAgainInput, payAgainVerdict, type PayAgainOrder } from '@/lib/gift-checkout';
 import { uah } from '@/lib/catalog';
 import { t } from '@/lib/i18n';
 import type { Lang } from '@/lib/types';
@@ -52,11 +52,13 @@ export default function PayAgain({
   /* Сплачене самим сертифікатом «оплатою отримано» не назвеш:
      грошей на картку ніхто не слав. */
   const [byGift, setByGift] = useState(false);
-  /* Сертифікат відмовив — платити пропонуємо повну суму, але
-     тільки окремою кнопкою, на якій ця сума написана. */
-  const [noGift, setNoGift] = useState(false);
-  /* Рахунок на іншу суму, ніж у картці: чекає на згоду. */
-  const [asked, setAsked] = useState<{ invoiceId: string; amount: number } | null>(null);
+  /* Сертифікат відмовив — повну суму пропонуємо окремою кнопкою, на
+     якій вона написана. 'also' — відмова тимчасова: спробувати із
+     сертифікатом ще раз теж можна. */
+  const [noGift, setNoGift] = useState<'' | 'also' | 'only'>('');
+  /* Рахунок на іншу суму, ніж у картці: чекає на згоду. full —
+     виставлений без сертифіката. */
+  const [asked, setAsked] = useState<{ invoiceId: string; amount: number; full: boolean } | null>(null);
   /* Виставлені, але не показані рахунки: наступний їх погасить. */
   const unused = useRef<string[]>([]);
 
@@ -141,16 +143,16 @@ export default function PayAgain({
     return <span className="paytag paytag--back">{t('pay.back', lang)}</span>;
   }
 
-  /* Сума на кнопці: після відмови сертифіката — повна, після
-     розбіжності — та, яку назвав банк. */
-  const sum = asked ? asked.amount : noGift ? order.total : order.due;
-
   const open = (id: string, url = 'https://pay.monobank.ua/' + id) => {
     rememberInvoice(num, id);
     window.location.assign(url);
   };
 
-  const go = async () => {
+  const go = async (full = false) => {
+    const mine = asked?.full === full ? asked : null;
+    /* Сума, яку людина бачила перед натисканням. */
+    const seen = mine ? mine.amount : full ? order.total : order.due;
+
     setState('busy');
     setError('');
     const settings = (await loadNotifySettings()) as { workerUrl?: string } | null;
@@ -159,8 +161,10 @@ export default function PayAgain({
     /* Спершу пробуємо чинний рахунок: якщо він ще чекає на
        оплату, нового не треба — і другого живого посилання теж.
        Порядок важливий: спершу той, що магазин надіслав листом. */
-    const list = [...new Set([asked?.invoiceId || '', invoiceId || '', invoiceOf(num)].filter(Boolean))];
-    for (const one of list) {
+    const list = [...new Set([invoiceId || '', invoiceOf(num)].filter(Boolean))];
+    /* Без сертифіката старі рахунки не годяться: вони на доплату, а
+       на кнопці повна сума. */
+    for (const one of [mine?.invoiceId || '', ...(full ? [] : list)].filter(Boolean)) {
       const was = await payStatus(where, one);
       if (was.ok && (was.state === 'created' || was.state === 'processing')) {
         open(one);
@@ -176,9 +180,9 @@ export default function PayAgain({
        ціну: у кабінеті одна сума, у банку — більша. */
     const idToken = (await auth()?.currentUser?.getIdToken().catch(() => '')) || '';
     const previous = [...new Set([...list, ...unused.current])];
-    const bill = await payCreate(where, payAgainInput(order, { lang, idToken, previous, skipGift: noGift }));
+    const bill = await payCreate(where, payAgainInput(order, { lang, idToken, previous, skipGift: full }));
 
-    const verdict = payAgainVerdict(bill, sum, !!gift && !noGift);
+    const verdict = payAgainVerdict(bill, seen, !!gift && !full);
     if (verdict === 'go') {
       open(bill.invoiceId, bill.pageUrl);
       return;
@@ -196,36 +200,50 @@ export default function PayAgain({
     if (bill.ok && bill.invoiceId) unused.current = [bill.invoiceId];
     setAsked(null);
     if (verdict === 'ask') {
-      setAsked({ invoiceId: bill.invoiceId, amount: bill.amount });
-      setError(t('giftpay.newSum', lang).replace('{sum}', uah(bill.amount, lang)));
+      setAsked({ invoiceId: bill.invoiceId, amount: bill.amount, full });
+      /* Списання, яке зробив менеджер, у замовленні не записане —
+         пояснюємо, звідки взялась менша сума. */
+      const card = bill.gift?.off && !gift ? `${t('giftpay.row', lang)} −${uah(bill.gift.off, lang)}. ` : '';
+      setError(card + t('giftpay.newSum', lang).replace('{sum}', uah(bill.amount, lang)));
     } else if (verdict === 'nogift') {
-      const why = giftReasonKey(bill.reason);
-      setNoGift(true);
-      // технічний збій — не вада сертифіката
-      setError(t(why === 'giftpay.offline' ? 'giftpay.notNow' : why, lang));
+      setNoGift(bill.reason === 'empty' ? 'also' : 'only');
+      setError(giftRefusal(bill, lang));
+    } else if (verdict === 'old') {
+      setNoGift('also');
+      setError(t('giftpay.notNow', lang));
     } else {
       /* Кнопка, яка мовчки повернулась на місце, виглядає як зламана */
-      setError(t(verdict === 'old' ? 'giftpay.notNow' : 'pay.notOpened', lang));
-      if (verdict === 'old') setNoGift(true);
+      setError(bill.giftError ? giftRefusal(bill, lang) : t('pay.notOpened', lang));
     }
     setState('pay');
   };
 
-  const label = noGift
-    ? t('giftpay.without', lang).replace('{sum}', uah(sum, lang))
-    : asked
-      ? t('giftpay.pay', lang).replace('{sum}', uah(sum, lang))
-      : t('pay.again', lang);
-
+  const wait = state === 'busy' || state === 'check';
+  const size = small ? ' btn--sm' : '';
   const button = (
-    <button
-      className={'btn btn--primary' + (small ? ' btn--sm' : '')}
-      type="button"
-      disabled={state === 'busy' || state === 'check'}
-      onClick={() => void go()}
-    >
-      {state === 'busy' ? t('pay.opening', lang) : label}
-    </button>
+    <>
+      {noGift === 'only' ? null : (
+        <button className={'btn btn--primary' + size} type="button" disabled={wait} onClick={() => void go()}>
+          {state === 'busy'
+            ? t('pay.opening', lang)
+            : asked && !asked.full
+              ? t('giftpay.pay', lang).replace('{sum}', uah(asked.amount, lang))
+              : t('pay.again', lang)}
+        </button>
+      )}
+      {noGift ? (
+        <button
+          className={'btn ' + (noGift === 'only' ? 'btn--primary' : 'btn--ghost') + size}
+          type="button"
+          disabled={wait}
+          onClick={() => void go(true)}
+        >
+          {state === 'busy' && noGift === 'only'
+            ? t('pay.opening', lang)
+            : t('giftpay.without', lang).replace('{sum}', uah(asked?.full ? asked.amount : order.total, lang))}
+        </button>
+      ) : null}
+    </>
   );
 
   // скасоване: гроші показали вище, кнопки тут бути не може

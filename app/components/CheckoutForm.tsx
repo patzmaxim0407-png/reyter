@@ -44,6 +44,7 @@ import { giftCheck } from '@/lib/gift-api';
 import {
   giftBill,
   giftReasonKey,
+  giftRefusal,
   giftSplit,
   giftTryDone,
   giftTryRead,
@@ -635,7 +636,8 @@ export default function CheckoutForm() {
           email: customer.email,
           phone: customer.phone,
           meta: metaBrowserContext(),
-          lang: 'uk',
+          // мова вирішує, на яку сторінку подяки поверне банк
+          lang: card ? lang : 'uk',
           previous,
           gift: card
         });
@@ -656,7 +658,7 @@ export default function CheckoutForm() {
            екрані. Інакше замовлення не пишемо: без рахунку воно
            лишилось би неоплаченим, а сертифікат — списаним. */
         if (done.verdict.do !== 'write') {
-          giftStop(done.verdict, done.num);
+          giftStop(done.verdict, done.num, done.bill);
           return;
         }
         bill = done.bill;
@@ -771,13 +773,10 @@ export default function CheckoutForm() {
 
   /** Воркер не підтвердив сертифікат так, як він на екрані. Лишаємо
    *  людину на формі й кажемо, що сталось і що робити далі. */
-  function giftStop(v: GiftVerdict, num: string) {
+  function giftStop(v: GiftVerdict, num: string, bill: PayInvoice) {
     if (v.do === 'drop') {
-      setGift(null);
-      const why = giftReasonKey(v.reason);
-      // збій реєстру — не вада коду: після оновлення сторінки він повернеться
-      if (why !== 'giftpay.offline') giftSaveCode('');
-      setPromoMsg({ ok: false, text: t(why) });
+      dropGift();
+      setPromoMsg({ ok: false, text: giftRefusal(bill, lang) });
       setBad({ field: 'gift', text: t('giftpay.dropped') });
       return;
     }
@@ -793,7 +792,9 @@ export default function CheckoutForm() {
     const text =
       v.do === 'spent'
         ? t('giftpay.spent').replace('{off}', uah(v.off, lang)).replace('{n}', num)
-        : t(v.do === 'old' ? 'giftpay.old' : 'giftpay.retry');
+        : v.do === 'off'
+          ? giftRefusal(bill, lang)
+          : t(v.do === 'old' ? 'giftpay.old' : 'giftpay.retry');
     setBad({ field: 'gift', text });
   }
 
@@ -875,7 +876,7 @@ export default function CheckoutForm() {
       <div className="empty-state checkout-empty">
         {pending ? (
           <div className="checkout-empty__pending">
-            <PayAgain order={pending} lang="uk" />
+            <PayAgain order={pending} lang={lang} />
           </div>
         ) : null}
 

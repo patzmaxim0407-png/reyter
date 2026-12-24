@@ -1329,6 +1329,11 @@
 }
 
 @media (max-width: 480px) {
+  .checkout .promo__badge b {
+    font-size: 0.88rem;
+    letter-spacing: 0.02em;
+  }
+
   .checkout .promo:not(.promo--on) {
     flex-wrap: wrap;
   }
@@ -1345,10 +1350,6 @@
 
 .checkout .promo__badge {
   min-width: 0;
-}
-
-.checkout .promo__badge b {
-  white-space: nowrap;
 }
 
 .checkout .promo__sum {

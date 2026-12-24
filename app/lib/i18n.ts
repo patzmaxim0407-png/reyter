@@ -781,7 +781,7 @@ const en: Record<UIKey, string> = {
   'giftpay.shape': 'The gift card code is incomplete or has a typo. It looks like RG-XXXXX-XXXXX.',
   'giftpay.missing': 'There is no such gift card — please check the code against the card.',
   'giftpay.blocked': 'This gift card is blocked. Message us and we will sort it out.',
-  'giftpay.empty': 'There is nothing left on this gift card.',
+  'giftpay.empty': 'There is nothing left on this gift card, or it is being used in another order right now. Try again in a few minutes.',
   'giftpay.offline': 'We couldn’t check the gift card. Please try again in a minute.',
   'giftpay.dropped': 'The gift card was removed — please check the total.',
   'giftpay.changed': 'The amount has changed: the gift card covers {off}, to pay {due}. Please check and press again.',

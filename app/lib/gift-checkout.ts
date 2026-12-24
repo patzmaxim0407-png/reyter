@@ -12,6 +12,7 @@
    ============================================================ */
 
 import { dueOf, giftLooksLike, giftMoney, giftNormalize, giftPayOf, isGiftBuy, type GiftPay } from './gift';
+import { t as ui } from './i18n';
 import { buildMessage, type Order } from './order';
 import type { payCreate, PayInvoice, PayLine } from './pay';
 import { promoNormalize } from './promo';
@@ -35,6 +36,15 @@ const REASONS = ['shape', 'missing', 'blocked', 'empty'];
  *  неї «такого немає» означало б збрехати про справжній код. */
 export function giftReasonKey(reason: string | undefined): string {
   return 'giftpay.' + (REASONS.includes(reason || '') ? reason : 'offline');
+}
+
+/** Чому воркер відмовив — його словами: «нічого не лишилось» і
+ *  «саме оплачують іншим замовленням» для сайту одна причина, а
+ *  для людини різні речі. Слова ці українські, тож англійською
+ *  кажемо своє. */
+export function giftRefusal(bill: { reason?: string; error: string }, lang: Lang): string {
+  if (lang === 'uk' && bill.error) return bill.error;
+  return ui(REASONS.includes(bill.reason || '') ? giftReasonKey(bill.reason) : 'giftpay.retry', lang);
 }
 
 /* ---------- Скільки спишеться ---------- */
@@ -139,7 +149,9 @@ export type GiftVerdict =
   /** Суми розійшлись: показати нові й чекати згоди. */
   | { do: 'ask'; gift: GiftApplied }
   /** Сертифікат не приймають: зняти й пояснити. */
-  | { do: 'drop'; reason: string }
+  | { do: 'drop' }
+  /** Сертифікат справний, підвела техніка: лишити й повторити. */
+  | { do: 'off' }
   /** Номер чужий: узяти новий. */
   | { do: 'num' }
   /** Під цим номером уже списано за інший кошик. */
@@ -156,7 +168,10 @@ export function giftVerdict(
 ): GiftVerdict {
   const { goods, shipping, gift } = seen;
 
-  if (bill.giftError) return bill.reason === 'num' ? { do: 'num' } : { do: 'drop', reason: bill.reason || '' };
+  if (bill.giftError) {
+    if (bill.reason === 'num') return { do: 'num' };
+    return { do: REASONS.includes(bill.reason || '') ? 'drop' : 'off' };
+  }
   /* Замовлення ще не записане, а за номером уже платили — отже,
      номер належить комусь іншому. Записати під ним своє означало
      б показати магазинові чужі гроші як свої. */
@@ -209,7 +224,7 @@ export async function giftBill(input: {
 
     delete memo.nums[gift.code];
     input.save(memo);
-    if (attempt === 3) return { num, bill, verdict: { do: 'fail' } };
+    if (attempt === 2) return { num, bill, verdict: { do: 'fail' } };
   }
 }
 
@@ -296,7 +311,7 @@ export type PayAgainVerdict = 'paid' | 'go' | 'ask' | 'nogift' | 'old' | 'fail';
  *  просили сертифікат. */
 export function payAgainVerdict(bill: PayInvoice, seen: number, gift: boolean): PayAgainVerdict {
   if (bill.paidAlready || (bill.ok && bill.paid)) return 'paid';
-  if (bill.giftError) return 'nogift';
+  if (bill.giftError) return [...REASONS, 'num'].includes(bill.reason || '') ? 'nogift' : 'fail';
   if (!bill.ok || !bill.pageUrl) return 'fail';
   if (gift && !bill.gift) return 'old';
   return bill.amount === seen ? 'go' : 'ask';

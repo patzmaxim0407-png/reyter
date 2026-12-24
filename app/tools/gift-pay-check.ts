@@ -77,7 +77,11 @@ same('старий воркер: рахунок на повну суму', verdi
 same('відповідь про чужий код', verdict({ amount: 300, gift: { code: B, off: 700, left: 0 } }), { do: 'old' });
 same('немає звʼязку', verdict({ ok: false }), { do: 'fail' });
 same('ok без сторінки банку', verdict({ pageUrl: '', amount: 300, gift: { code: A, off: 700, left: 0 } }), { do: 'fail' });
-same('сертифікат відмовив', verdict({ ok: false, giftError: true, reason: 'empty' }), { do: 'drop', reason: 'empty' });
+same('сертифікат відмовив', verdict({ ok: false, giftError: true, reason: 'empty' }), { do: 'drop' });
+same('збій реєстру чи банку сертифіката не знімає', verdict({ ok: false, giftError: true, reason: 'off' }), { do: 'off' });
+same('промокод закрив усе — off нуль, але це успіх', verdict(paid(0, 700), { ...seen, goods: 0 }), { do: 'write', off: 0, left: 700 });
+same('причина — словами воркера', C.giftRefusal({ reason: 'empty', error: 'Саме оплачують' }, 'uk'), 'Саме оплачують');
+same('англійською — своя', C.giftRefusal({ reason: 'empty', error: 'Саме оплачують' }, 'en'), ui('giftpay.empty', 'en'));
 same('номер зайнятий', verdict({ ok: false, giftError: true, reason: 'num' }), { do: 'num' });
 same('номер уже оплачено — він чужий', verdict({ ok: false, paidAlready: true }), { do: 'num' });
 const full = { goods: 1000, shipping: 0, gift: { code: A, left: 5000 } };
@@ -171,7 +175,7 @@ same('реєстр мовчить', C.giftUsable(0, { ok: false, paid: false, am
     goods: 1000, shipping: 0, gift, memo: { nums: {}, previous: [] }, save() {}, newNum,
     create: async () => (calls++, bill({ ok: false, giftError: true, reason: 'num' }))
   });
-  same('і не без кінця', [calls, r.verdict.do], [3, 'fail']);
+  same('і не без кінця', [calls, r.verdict.do], [2, 'fail']);
 }
 {
   const memo: C.GiftTry = { nums: {}, previous: [] };
@@ -260,8 +264,10 @@ same('повтор: та сама сума — у банк', again({ amount: 300
 same('повтор: інша сума — спершу спитати', again({ amount: 500, gift: { code: A, off: 500, left: 0 } }), 'ask');
 same('повтор: старий воркер', again({ amount: 1000 }), 'old');
 same('повтор: сертифікат відмовив', again({ ok: false, giftError: true, reason: 'empty' }), 'nogift');
+same('повтор: технічний збій — ще раз, а не повна сума', again({ ok: false, giftError: true, reason: 'off' }), 'fail');
 same('повтор: уже оплачено', again({ ok: false, paidAlready: true }), 'paid');
 same('повтор: усе закрив сертифікат', again({ paid: true, pageUrl: '', gift: { code: A, off: 1000, left: 0 } }, 0), 'paid');
+same('повтор: списав менеджер — суму спершу показуємо', again({ amount: 300, gift: { code: '', off: 700, left: 0 } }, 1000, false), 'ask');
 same('повтор: немає звʼязку', again({ ok: false, pageUrl: '' }), 'fail');
 same('повтор без сертифіката на повну суму', again({ amount: 1000 }, 1000, false), 'go');
 
