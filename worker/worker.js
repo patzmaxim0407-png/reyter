@@ -540,12 +540,12 @@ function shopWords(d) {
 }
 
 /* wait — що сказати під сумами: із сертифіката ще не списано. */
-function orderText(d, { warn = '', wait = '', unpaid = true, instead = '' } = {}) {
+function orderText(d, { warn = '', wait = '', unpaid = true, instead = [] } = {}) {
   if (d.giftBuy && typeof d.giftBuy === 'object') return giftOrderText(d, warn, unpaid);
   const L = warn ? [warn] : [];
 
   L.push('🛍 НОВЕ ЗАМОВЛЕННЯ №' + flat(d.orderNum, 40));
-  if (instead) L.push('↪️ Замість №' + flat(instead, 40) + ': якщо те зʼявиться в адмінці, не відправляйте');
+  if (instead.length) L.push('↪️ Замість ' + instead.map((n) => '№' + flat(n, 40)).join(', ') + ': якщо зʼявиться в адмінці, не відправляйте');
   if (d.source) L.push('Звідки: ' + flat(d.source, 40));
   L.push('');
 
@@ -2624,7 +2624,7 @@ async function giftKeep(env, ctx, request, d) {
 /** Відмова реєстру → те, що почує сайт. */
 function giftWhy(r) {
   const known = ['shape', 'missing', 'blocked', 'empty', 'num'].includes(r.reason);
-  if (known) return { reason: r.reason, left: r.left || 0, error: r.error };
+  if (known) return { reason: r.reason, left: r.left || 0, error: r.error, ...(r.gone ? { gone: true } : {}) };
   const error = r.reason === 'bank' ? BANK_SILENT : r.reason === 'often' ? r.error : r.reason ? TRY_AGAIN : GIFT_OFF;
   return { reason: 'off', left: 0, error };
 }
@@ -2691,34 +2691,39 @@ function giftFreer(env, ctx, pays) {
   };
 }
 
-/** Та сама покупка під новим номером: старий гасимо ДО броні й рахунку,
+/** Попередні спроби тієї самої покупки, як їх назвав сайт. Без жодного
+ *  коду реєстру питати нема про що. */
+function giftOlds(d, num) {
+  const olds = [].concat(d.replaces || []).slice(-10)
+    .map((x) => ({ orderNum: clip(x && x.orderNum, 40).trim(), code: clip(x && x.code, 60).trim() }))
+    .filter((x) => NUM_RE.test(x.orderNum) && !isGiftNum(x.orderNum) && x.orderNum !== num);
+  return olds.some((x) => x.code) ? olds : [];
+}
+
+/** Та сама покупка під новим номером: старі гасимо ДО броні й рахунку,
  *  інакше за неї заплатять двічі. null — шлях вільний; інакше —
  *  відмова. Рахунок, за яким саме платять, не чіпаємо. */
-async function giftReplace(env, ctx, num, old, pays, sure) {
-  const ref = clip(old && old.orderNum, 40).trim();
-  const code = clip(old && old.code, 60).trim();
-  if (!code || ref === num || isGiftNum(ref) || !NUM_RE.test(ref)) return null;
-  const before = (paid) => ({
-    reason: 'before', before: { orderNum: ref, paid },
-    error: paid ? 'Попереднє замовлення №' + ref + ' уже оформлено й сплачено'
-      : 'За попереднім замовленням №' + ref + ' саме йде оплата. Зачекайте хвилину'
+async function giftReplace(env, ctx, num, olds, pays, sure) {
+  const before = (orderNum, paid) => ({
+    reason: 'before', before: { orderNum, paid },
+    error: paid ? 'Попереднє замовлення №' + orderNum + ' уже оформлено й сплачено'
+      : 'За попереднім замовленням №' + orderNum + ' саме йде оплата. Зачекайте хвилину'
   });
   const off = (error) => ({ giftError: true, reason: 'off', error });
-  const seen = new Map([[ref, pays.get(ref) || []]]);
-  let dead = '';
-  for (let i = 0; i < 6; i++) {
-    const r = await giftLedger(env, ctx, 'replace', { orderNum: ref, code, by: num, seen: [...seen], dead }, { tries: 2 });
+  const seen = olds.map((x) => [x.orderNum, pays.get(x.orderNum) || []]);
+  const dead = [];
+  for (let i = 0; i < 12; i++) {
+    const r = await giftLedger(env, ctx, 'replace', { by: num, olds, seen, sure, dead }, { tries: 2 });
     if (r.ok) return null;
-    if (r.reason === 'before') return before(r.paid);
-    // про останню спробу карткою знає лише банк, а він промовчав
-    if (r.reason === 'look' && !sure) return off(BANK_SILENT);
-    if (r.reason === 'look') seen.set(r.target, pays.get(r.target) || []);
-    else if (r.reason === 'busy') {
-      const state = await killInvoice(env, r.invoice);
-      if (PAYING.includes(state)) return before(state === 'success');
-      if (state) return off(BANK_SILENT);
-      dead = r.invoice;
-    } else return off(LATER);
+    if (r.gone) return { reason: 'num', gone: true, error: r.error };
+    if (r.reason === 'before') return before(r.orderNum, r.paid);
+    // про спробу карткою знає лише банк, а він промовчав
+    if (r.reason === 'look') return off(BANK_SILENT);
+    if (r.reason !== 'busy') return off(LATER);
+    const state = await killInvoice(env, r.invoice);
+    if (PAYING.includes(state)) return before(r.orderNum, state === 'success');
+    if (state) return off(BANK_SILENT);
+    dead.push(r.invoice);
   }
   return off(TRY_AGAIN);
 }
@@ -2937,14 +2942,15 @@ async function giftTruth(env, ctx, d) {
   return { ...giftShow(book, buy, d), shop: giftShow(book, buy, { ...d, lang: 'uk' }).d };
 }
 
-/** Яке замовлення це замінило. Браузер лише підказує, про що спитати:
+/** Які замовлення це замінило. Браузер лише підказує, про що спитати:
  *  не звірилось — не кажемо нічого. */
 async function giftInstead(env, ctx, d) {
-  const old = typeof d.replaces === 'string' ? clip(d.replaces, 40).trim() : '';
-  const num = clip(d.orderNum, 40).trim();
-  if (!num || !NUM_RE.test(old) || isGiftNum(old)) return '';
-  const r = await giftLedger(env, ctx, 'order', { orderNum: old });
-  return r.spend && r.spend.gone === num ? old : '';
+  const by = clip(d.orderNum, 40).trim();
+  const nums = (Array.isArray(d.replaces) ? d.replaces : []).slice(-10)
+    .map((x) => typeof x === 'string' ? x.trim() : '').filter((x) => NUM_RE.test(x) && !isGiftNum(x));
+  if (!by || !nums.length) return [];
+  const r = await giftLedger(env, ctx, 'gone', { by, nums });
+  return r.ok && Array.isArray(r.nums) ? r.nums : [];
 }
 
 function giftShow(book, buy, d) {
@@ -4484,10 +4490,10 @@ const routes = {
       }
 
       /* Спроб могло бути кілька, і якась до нас не дійшла: тоді за нею не
-         видно попередньої. Тож сайт може назвати всі. */
-      const olds = fromShop || isBuy || !num ? [] : [].concat(d.replaces || []).slice(-10);
-      for (const old of olds) {
-        const stop = await giftReplace(env, ctx, num, old, pays, seen.ok);
+         видно попередньої. Тож сайт називає всі. */
+      const olds = fromShop || isBuy || !num ? [] : giftOlds(d, num);
+      if (olds.length) {
+        const stop = await giftReplace(env, ctx, num, olds, pays, seen.ok);
         if (stop) return refuse(stop);
       }
 
@@ -4528,7 +4534,7 @@ const routes = {
       let rev;
       if (wantsGift) {
         hold = await giftHold(env, ctx, {
-          orderNum: num, code, want: bill.goods - bill.discount, shipping: bill.shipping, phone: clip(d.phone, 40)
+          orderNum: num, code, want: bill.goods - bill.discount, shipping: bill.shipping, phone: clip(d.phone, 40), olds
         }, dead, pays);
         if (!hold.ok) return refuse(hold.paying ? alreadyPaying(hold.invoice, hold.paying) : giftWhy(hold));
       } else if (book && book.state === 'spent') {

@@ -293,7 +293,7 @@ const MIGRATIONS = [
 
 const OPS = new Set([
   'create', 'drop', 'invoice', 'order', 'bank', 'refund', 'look', 'hold', 'release', 'take', 'price',
-  'back', 'apply', 'block', 'unblock', 'sync', 'sent', 'list', 'row', 'own', 'wallet', 'keep', 'mail', 'replace'
+  'back', 'apply', 'block', 'unblock', 'sync', 'sent', 'list', 'row', 'own', 'wallet', 'keep', 'mail', 'replace', 'gone'
 ]);
 
 export class GiftLedger {
@@ -980,7 +980,9 @@ export class GiftLedger {
         got: was.got, left: this.mine(cert, num), rev: was.changed, others: []
       };
     }
-    if (was && was.gone) return { ...taken, gone: true };
+    /* Поки питали банк, покупку могли оформити ще раз: наша заміна вже не
+       остання, і другої броні за неї не беремо. */
+    if ((was && was.gone) || this.named(d.olds, num).late) return no('num', REPLACED, { gone: true });
     // за цим номером уже ходили гроші — нова спроба хай має новий
     if (was && (was.returned > 0 || was.got > 0)) return taken;
     if (cert.state !== 'active') return no('blocked', BLOCKED);
@@ -1058,40 +1060,74 @@ export class GiftLedger {
     return { ...this.both(num, true), left };
   }
 
-  /** Покупку оформлюють наново під номером by: старий гасне назавжди, і
-   *  жодна вкладка грошей за ним уже не візьме. Код доводить, що це та
-   *  сама людина; не збігся — поле просто не діє й нічого не каже.
+  /** Попередні спроби тієї самої покупки, які назвав сайт. mine — ті, чий
+   *  код він знає: решта нічого не доводить. late — котрусь уже замінив
+   *  номер, про який цей запит не чув: він застряг у дорозі, а чинне
+   *  давно інше. */
+  named(list, by) {
+    const olds = (Array.isArray(list) ? list : []).slice(0, 10).map((x) => [line(x && x.orderNum, 40), giftNormalize(x && x.code)]);
+    const names = new Set(olds.map(([num]) => num));
+    const mine = olds.filter(([num, code]) => num && num !== by && code).map(([num, code]) => {
+      const row = this.spend(num);
+      return row && row.code === code ? row : null;
+    }).filter(Boolean);
+    return { mine, late: mine.some((r) => r.gone && r.gone !== by && !names.has(r.gone)) };
+  }
+
+  /** Покупку оформлюють наново під номером by: усі названі спроби гаснуть
+   *  назавжди, і жодна вкладка грошей за ними вже не візьме. Код доводить,
+   *  що це та сама людина; не збігся — поле просто не діє й мовчить.
    *
-   *  seen — [[номер, рахунки]] з виписки: оплату вебхук міг ще не
-   *  донести. Старий номер могли вже раз замінити (відповідь на ту
-   *  спробу загубилась), тож ідемо до того, що чинний зараз. */
+   *  Усе або нічого, і лише те, що запит сам назвав: інакше запізніла
+   *  спроба вбила б уже прийняте замовлення. seen — [[номер, рахунки]] з
+   *  виписки (оплату вебхук міг ще не донести), sure — чи банк її дав. */
   replace(d) {
     const by = line(d.by, 40);
-    const old = line(d.orderNum, 40);
-    const code = giftNormalize(d.code);
-    const skip = { ok: true, changed: false };
-    let row = this.spend(old);
-    if (!by || by === old || !code || !row || row.code !== code) return skip;
-    let num = old;
-    for (const been = new Set([old]); row && row.gone && row.gone !== by && !been.has(row.gone); been.add(num)) {
-      num = row.gone;
-      row = this.spend(num);
+    const { mine, late } = this.named(d.olds, by);
+    if (!by || !mine.length) return { ok: true, changed: false };
+    const self = this.spend(by);
+    if (late || (self && self.gone)) return no('num', REPLACED, { gone: true });
+    // спроба карткою рядка тут не має — про неї каже лише той, кого вона замінила
+    const nums = new Set(mine.flatMap((r) => [r.order_num, r.gone]).filter((n) => n && n !== by));
+    const seen = new Map(Array.isArray(d.seen) ? d.seen : []);
+    const before = (orderNum) => no('before', '', { orderNum, paid: true });
+    for (const num of nums) {
+      const list = seen.get(num) || [];
+      if (!this.spend(num)) {
+        if (!d.sure) return no('look', 'Спершу виписка');
+        if (list.some((x) => x.paid > x.back)) return before(num);
+        continue;
+      }
+      this.money(num, list, 'pay');
+      const row = this.spend(num);
+      if (row.state === 'spent' || row.got > 0) return before(num);
     }
-    const list = new Map(Array.isArray(d.seen) ? d.seen : []).get(num);
-    if (!list) return no('look', 'Спершу виписка', { target: num });
-    const before = (paid) => no('before', '', { paid });
-    // остання спроба була карткою — про неї знає лише банк
-    if (!row) return list.some((x) => x.paid > x.back) ? before(true) : skip;
-    this.money(num, list, 'pay');
-    row = this.spend(num);
-    if (row.state === 'spent' || row.got > 0) return before(true);
-    if (row.gone === by) return skip;
-    if (row.invoice && row.invoice !== d.dead) return no('busy', 'Є живий рахунок', { invoice: row.invoice });
-    this.sql.exec(
-      `UPDATE spends SET state = 'back', gone = ?, plain = 0, invoice = '', changed = ? WHERE order_num = ?`, by, this.stamp(row), num
-    );
-    if (row.state === 'held') this.move('release', num, row.code, row.amount, 'pay');
-    return { ok: true, changed: true };
+    const rows = [...nums].map((n) => this.spend(n)).filter(Boolean);
+    const dead = new Set(Array.isArray(d.dead) ? d.dead : []);
+    const live = rows.find((r) => r.invoice && !dead.has(r.invoice));
+    if (live) return no('busy', 'Є живий рахунок', { orderNum: live.order_num, invoice: live.invoice });
+
+    let changed = false;
+    for (const row of rows) {
+      if (row.gone === by) continue;
+      this.sql.exec(
+        `UPDATE spends SET state = 'back', gone = ?, plain = 0, invoice = '', changed = ? WHERE order_num = ?`,
+        by, this.stamp(row), row.order_num
+      );
+      if (row.state === 'held') this.move('release', row.order_num, row.code, row.amount, 'pay');
+      changed = true;
+    }
+    /* Хто вказував на щойно замінений номер, тепер вказує на чинний:
+       адмінка веде туди менеджера, а того номера в базі може й не бути. */
+    for (const num of nums) this.sql.exec('UPDATE spends SET gone = ? WHERE gone = ?', by, num);
+    return { ok: true, changed };
+  }
+
+  /** Котрі з названих номерів справді замінило замовлення by. */
+  gone(d) {
+    const by = line(d.by, 40);
+    const nums = (Array.isArray(d.nums) ? d.nums : []).slice(0, 10).map((n) => line(n, 40));
+    return { ok: true, nums: [...new Set(nums)].filter((n) => { const r = by && this.spend(n); return !!r && r.gone === by; }) };
   }
 
   /** Списане замовлення змінили: доплата йде за новою сумою, вгору чи

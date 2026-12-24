@@ -2808,6 +2808,59 @@ test('наново: чужий код не діє й нічого не вика�
   await news();
 });
 
+test('наново: запізнілий запит прийнятого замовлення не вбиває', async () => {
+  const c = await born();
+  const [a, b, last] = [num('R'), num('R'), num('R')];
+  const olds = (...nums) => ({ replaces: nums.map((orderNum) => ({ orderNum, code: c.code })) });
+  await order(a, [T(700)], c.code);
+  assert.equal((await order(last, [T(700)], c.code, olds(a, b))).covered, true);
+  const bills = bank.n;
+  // №B застряг у мережі й дійшов аж тепер — із сертифікатом і карткою
+  for (const gift of [c.code, '']) {
+    const r = await order(b, [T(700)], gift, olds(a));
+    assert.deepEqual([r.ok, r.reason, r.gone, bank.n], [false, 'num', true, bills]);
+    assert.ok(!JSON.stringify(r).includes(last), 'чинний номер віддано');
+  }
+  assert.equal(await spendOf(b), undefined);
+  assert.equal((await take(last, c.code)).ok, true);
+  assert.equal(await leftOf(c.code), 300);
+  // усі відповіді дійшли, а другий запит повторився
+  const d = await born();
+  const n = [num('R'), num('R'), num('R')];
+  const go = (i) => order(n[i], [T(700)], d.code, { replaces: n.slice(0, i).map((orderNum) => ({ orderNum, code: d.code })) });
+  for (const i of [0, 1, 2]) assert.equal((await go(i)).covered, true);
+  const again = await go(1);
+  assert.deepEqual([again.reason, again.gone, (await spendOf(n[0])).gone, (await spendOf(n[2])).state], ['num', true, n[2], 'held']);
+  await news();
+});
+
+test('наново: спроба карткою без відповіді — вказуємо на чинний', async () => {
+  const c = await born();
+  const [a, b, last] = [num('R'), num('R'), num('R')];
+  await order(a, [T(700)], c.code);
+  assert.equal((await order(b, [T(700)], '', was(a, c.code))).ok, true);
+  const replaces = [{ orderNum: a, code: c.code }, { orderNum: b }];
+  assert.equal((await order(last, [T(700)], c.code, { replaces })).covered, true);
+  assert.equal((await spendOf(a)).gone, last);
+  await news();
+});
+
+test('наново: дві вкладки водночас — чинний рівно один', async () => {
+  for (let i = 0; i < 12; i++) {
+    const c = await born();
+    const [a, ...two] = [num('R'), num('R'), num('R')];
+    await order(a, [T(333)], c.code);
+    const late = (n, ms) => new Promise((s) => setTimeout(s, ms)).then(() => order(n, [T(333)], c.code, was(a, c.code)));
+    const got = await Promise.all([late(two[0], i % 4), late(two[1], i % 3)]);
+    assert.equal(got.filter((r) => r.covered).length, 1, JSON.stringify(got));
+    const lost = got.find((r) => !r.covered);
+    assert.deepEqual([lost.reason, lost.gone], ['num', true]);
+    for (const n of [a, ...two]) await take(n, c.code);
+    assert.equal(await leftOf(c.code), 667);
+  }
+  await news();
+});
+
 test('наново: спроба, що не дійшла, попередньої не ховає', async () => {
   const c = await born();
   const [a, lost, b] = [num('R'), num('R'), num('R')];
@@ -2828,11 +2881,16 @@ test('наново: рядок у новому замовленні — лише
     await ask('order', { ...goods, orderNum, ...(replaces ? { replaces } : {}) });
     return (await news()).join('\n');
   };
-  assert.ok((await say(b, a)).includes('↪️ Замість №' + a + ': якщо те зʼявиться в адмінці, не відправляйте'));
-  for (const [n, old] of [[num('R'), a], [b, num('R')], [b, { a: 1 }], [b, 'x\n🚨'], [b, '']]) assert.ok(!(await say(n, old)).includes('↪️'), String(old));
+  assert.ok((await say(b, [a, num('R')])).includes('↪️ Замість №' + a + ': якщо зʼявиться в адмінці, не відправляйте'));
+  for (const [n, old] of [[num('R'), [a]], [b, [num('R')]], [b, a], [b, { a: 1 }], [b, ['x\n🚨', { a: 1 }, null]], [b, []]]) assert.ok(!(await say(n, old)).includes('↪️'), String(old));
+  // третя спроба: обидві попередні, одним рядком
+  const last = num('R');
+  await order(b, [T(50)], c.code, was(a, c.code));
+  await order(last, [T(700)], c.code, { replaces: [{ orderNum: a, code: c.code }, { orderNum: b, code: c.code }] });
+  assert.ok((await say(last, [a, b])).includes('↪️ Замість №' + a + ', №' + b + ': якщо зʼявиться в адмінці, не відправляйте'));
   // запізнілий лист старого
   await ask('order', { ...goods, orderNum: a, gift: { off: '700 грн', due: '0 грн' } });
-  assert.match((await news())[0], new RegExp('^⚠️ Замінено на №' + b + ' — не відправляйте'));
+  assert.match((await news())[0], new RegExp('^⚠️ Замінено на №' + last + ' — не відправляйте'));
 });
 
 /* ---------- Кабінет покупця ---------- */
