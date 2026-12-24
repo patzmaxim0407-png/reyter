@@ -147,6 +147,8 @@ export interface TtnLetter {
 
 export async function sendTtn(
   settings: NotifySettings | null,
+  /** Ключ адміністратора: без нього воркер листа не шле. */
+  key: string,
   letter: TtnLetter
 ): Promise<{ ok: boolean; error: string }> {
   const url = normalizeUrl(settings?.workerUrl);
@@ -160,6 +162,7 @@ export async function sendTtn(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         type: 'ttn',
+        key,
         to: letter.to,
         name: letter.name || '',
         orderNum: letter.orderNum || '',
@@ -200,6 +203,8 @@ export interface PromoLetter {
 
 export async function sendPromoLetter(
   settings: NotifySettings | null,
+  /** Ключ адміністратора: без нього воркер листа не шле. */
+  key: string,
   letter: PromoLetter,
   lang: Lang = 'uk'
 ): Promise<{ ok: boolean; error: string }> {
@@ -212,7 +217,7 @@ export async function sendPromoLetter(
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: 'promo', ...letter, lang })
+      body: JSON.stringify({ type: 'promo', key, ...letter, lang })
     });
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (data.ok) return { ok: true, error: '' };

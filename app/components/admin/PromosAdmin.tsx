@@ -26,7 +26,7 @@ import {
 } from '@/lib/admin/promos';
 import { doc, deleteDoc, updateDoc } from 'firebase/firestore';
 import { sendPromoLetter } from '@/lib/notify';
-import { loadNotifySettings } from '@/lib/firebase';
+import { workerAccess } from '@/lib/admin/settings';
 import { promoTerms } from '@/lib/promo';
 import { t } from '@/lib/i18n';
 import type { Promo } from '@/lib/promo';
@@ -188,8 +188,10 @@ export default function PromosAdmin() {
                 onMail={
                   p.email
                     ? async () => {
-                        const settings = await loadNotifySettings();
-                        const res = await sendPromoLetter(settings as { workerUrl?: string } | null, {
+                        const d = need();
+                        if (!d) return;
+                        const { url, key } = await workerAccess(d);
+                        const res = await sendPromoLetter({ workerUrl: url }, key, {
                           to: p.email ?? '',
                           code: p.code ?? '',
                           value: promoValueText(p),

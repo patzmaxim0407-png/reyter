@@ -946,7 +946,7 @@ export default function OrdersAdmin() {
         toast('ТТН збережено, але надіслати нема куди — покупець не лишив пошти');
         return;
       }
-      const res = await sendTtn({ workerUrl: settings.workerUrl }, {
+      const res = await sendTtn({ workerUrl: settings.workerUrl }, workerKey, {
         to: mail,
         name: o.customer?.name || '',
         orderNum: o.num || '',
@@ -964,7 +964,7 @@ export default function OrdersAdmin() {
         toast('ТТН збережено, але лист не пішов: ' + res.error);
       }
     },
-    [toast, settings.workerUrl]
+    [toast, settings.workerUrl, workerKey]
   );
 
 
