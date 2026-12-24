@@ -1,5 +1,5 @@
-import { BUYER, buyCard } from './steps.mjs';
-import { press, ready, sleep, spoil, tally } from '../gift-steps.mjs';
+import { BUYER, buyCard, cert } from './steps.mjs';
+import { press, ready, sleep, spoil } from '../gift-steps.mjs';
 
 export default {
   title: 'відповідь загубилась → виправили отримувача чи телефон → натиснули ще раз',
@@ -35,7 +35,9 @@ export default {
       await sleep(2500);
       const o = (await db.find('orders', 'num', num))[0];
       t.eq(`${name}: у базі виправлене`, [o?.customer.name, o?.customer.phone, o?.customer.comment].join('|'), [name === 'отримувач' ? 'Тест Правильний' : BUYER.name, BUYER.phone, 'Передзвоніть перед відправкою'].join('|'));
-      await tally(s, t, name, code, [1, price, 2]).catch((e) => t.ok(name + ': ' + e.message, false));
+// документів два (перша спроба дійшла сама), а списання одне — і саме за цей номер
+      const spent = (await cert(s, code)).spends.filter((x) => x.state === 'spent').map((x) => x.orderNum + ' ' + x.amount).join();
+      t.eq(`${name}: списано раз, за виправлене`, spent, num + ' ' + price);
     }
   }
 };
