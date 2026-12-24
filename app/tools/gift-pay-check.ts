@@ -118,13 +118,14 @@ same('списане за інше — номер не наш', verdict(paid(600
 /* ---------- Номер і повтори ---------- */
 
 const LOST = bill({ ok: false, invoiceId: '', pageUrl: '' });
+const LOST_BILL = { ...LOST, lost: true };
 let seq = 0;
 const newNum = () => 'R-261224-' + (10000 + ++seq);
 function box(init: Record<string, string> = {}) {
   const m = new Map(Object.entries(init));
   return { m, getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) };
 }
-const cart = { code: A, promo: '', loyalty: false, shipping: 0, items: [{ id: 'A1', size: 'M', qty: 1 }], phone: '+380 50 111 22 33', email: 'a@b.co', address: 'Львів, №1' };
+const cart = { code: A, promo: '', loyalty: false, shipping: 0, items: [{ id: 'A1', size: 'M', qty: 1 }], phone: '+380 50 111 22 33', email: 'a@b.co', address: 'Львів, №1', name: 'Олена', comment: '', confirm: { method: 'messenger', messenger: 'telegram', phoneMode: 'main', altPhone: '' } };
 {
   const store = box();
   const day = 24 * 3600_000;
@@ -141,7 +142,9 @@ const cart = { code: A, promo: '', loyalty: false, shipping: 0, items: [{ id: 'A
   same('телефон записано інакше — людина та сама', await go({ phone: '0501112233' }), first);
   for (const [name, over] of [
     ['кількість', { items: [{ id: 'A1', size: 'M', qty: 2 }] }], ['розмір', { items: [{ id: 'A1', size: 'L', qty: 1 }] }],
-    ['телефон', { phone: '+380671112233' }], ['адреса', { address: 'Київ, №2' }], ['доставка в сумі', { shipping: 80 }]
+    ['телефон', { phone: '+380671112233' }], ['адреса', { address: 'Київ, №2' }], ['доставка в сумі', { shipping: 80 }],
+    ['імʼя', { name: 'Ольга' }], ['коментар', { comment: 'Передзвоніть' }], ['месенджер', { confirm: { ...cart.confirm, messenger: 'viber' } }],
+    ['інший телефон', { confirm: { ...cart.confirm, phoneMode: 'other', altPhone: '+380501112244' } }], ['логін', { confirm: { ...cart.confirm, telegram: 'olena' } }]
   ] as const) {
     const was = await go();
     ok(`інше замовлення (${name}) — інший номер`, (await go(over)) !== was);
@@ -180,6 +183,120 @@ same('криве сховище не валить форму', C.giftTryRead(box
   const no = await C.giftBill({ ...full, print: 'x', store: box(), newNum, create: async () => (calls++, bill({ ok: false, giftError: true, reason: 'num' })) });
   same('і не без кінця', [calls, no.verdict.do], [2, 'fail']);
 }
+
+/* ---------- Покинута спроба ---------- */
+{
+  const day = 24 * 3600_000;
+  type Old = { orderNum: string; code?: string };
+  type Ask = { num: string; replaces: Old[] };
+  const lab = () => {
+    const store = box();
+    const asked: Ask[] = [];
+    const put = (answer: PayInvoice | ((a: Ask) => PayInvoice)) => async (num: string, _p: string[], replaces: Old[]) => {
+      asked.push({ num, replaces });
+      return typeof answer === 'function' ? answer(asked.at(-1)!) : answer;
+    };
+    const pay = (over: object = {}, answer: PayInvoice | ((a: Ask) => PayInvoice) = bill(covered(1000, 4000)), more: object = {}) =>
+      C.giftBill({ ...full, store, now: 1e12, newNum, print: C.giftPrint({ ...cart, ...over }), create: put(answer), ...more });
+    const card = (num: string, answer: PayInvoice = bill({ amount: 1000 })) => C.cardBill({ num, store, create: put(answer) });
+    return { store, asked, pay, card, last: () => asked.at(-1)! };
+  };
+  const by = (orderNum: string, code = A) => ({ orderNum, code });
+  const before = (orderNum: string, paidNow: boolean) => bill({ ok: false, pageUrl: '', reason: 'before', before: { orderNum, paid: paidNow } });
+
+  let x = lab();
+  const a = (await x.pay()).num;
+  same('перша спроба нічого не замінює', x.last().replaces, []);
+  await x.pay();
+  same('повтор того самого себе не називає', x.last(), { num: a, replaces: [] });
+  const b = (await x.pay({ name: 'Ольга' })).num;
+  same('змінили — новий замінює старий', [b !== a, x.last().replaces], [true, [by(a)]]);
+  await x.pay({ name: 'Ольга' });
+  same('повтор називає те саме', x.last(), { num: b, replaces: [by(a)] });
+  await x.pay({ name: 'Ольга' }, undefined, { now: 1e12 + day + 1 });
+  same('минула доба — заміна, і названо всіх', x.last().replaces, [by(b), by(a)]);
+  same('усіх пробували записати — магазин має знати', C.giftTryWritten(x.store), [b, a]);
+  await x.pay({ code: B }, bill({ ...covered(1000, 4000), gift: { code: B, off: 1000, left: 4000 } }), { gift: { code: B, left: 5000 } });
+  same('інший сертифікат: доводимо кодом, яким платили тоді', x.last().replaces[0].code, A);
+  for (let i = 0; i < 12; i++) await x.pay({ comment: 'c' + i });
+  same('більше десяти воркер не бере', x.last().replaces.length, 10);
+
+  x = lab();
+  const one = (await x.pay()).num;
+  const two = (await x.pay({ comment: 'x' }, LOST_BILL)).num;
+  const three = await x.pay({ comment: 'y' });
+  same('відповідь на заміну загубилась — третя називає обидві', x.last(), { num: three.num, replaces: [by(two), by(one)] });
+  same('невідправлене до бази магазинові не називаємо', C.giftTryWritten(x.store), [one]);
+
+  x = lab();
+  const held = (await x.pay()).num;
+  let r = await x.card('R-1', LOST_BILL);
+  same('карткою, відповіді немає — далі не йдемо', [r.stop, x.last().replaces], ['off', [by(held)]]);
+  r = await x.card('R-2', bill({ ok: false, reason: 'off' }));
+  same('спроба карткою — теж спроба, без коду', [r.stop, x.last().replaces], ['off', [{ orderNum: 'R-1' }, by(held)]]);
+  const back = await x.pay();
+  same('повернулись до сертифіката — номер новий', [back.num !== held, x.last().replaces.map((o) => o.orderNum)], [true, ['R-2', 'R-1', held]]);
+  r = await x.card('R-3');
+  same('карткою — старе замінено, записане названо', [r.stop, C.giftTryWritten(x.store)], ['', [back.num, held]]);
+  r = await x.card('R-4', before(held, false));
+  same('за старе саме платять — чекаємо, спроби памʼятаємо', [r.stop, C.giftTryRead(x.store).olds?.length], ['before', 6]);
+  r = await x.card('R-5', before(held, true));
+  same('старе сплачено — сказали й забули', [r.stop, C.giftTryRead(x.store).olds], ['before', undefined]);
+  r = await x.card('R-6');
+  same('наступне — нова покупка', [r.stop, x.last()], ['', { num: 'R-6', replaces: [] }]);
+  r = await x.card('R-7', LOST_BILL);
+  same('звичайне замовлення, відповіді немає — як досі', [r.stop, x.last(), x.store.m.size], ['', { num: 'R-7', replaces: [] }, 0]);
+
+  x = lab();
+  const spent = (await x.pay()).num;
+  const v = await x.pay({ name: 'Ольга' }, before(spent, true));
+  same('сплачене старе: другого мовчки не оформлюємо', v.verdict, { do: 'before', num: spent, paid: true });
+  await x.pay({ name: 'Ольга' });
+  same('друге натискання — нова покупка', x.last().replaces, []);
+
+  const DEAD = bill({ ok: false, giftError: true, reason: 'num', gone: true });
+  for (const how of ['сертифікатом', 'карткою']) {
+    x = lab();
+    const dead = (await x.pay()).num;
+    const said = how === 'карткою' ? (await x.card('R-8', DEAD)).stop : (await x.pay({}, DEAD)).verdict.do;
+    same(`чинне вже інше (${how}): кажемо, нового номера самі не беремо`, [said, x.asked.length], ['gone', 2]);
+    await x.pay();
+    same(`і наступне натискання чисте (${how})`, [x.last().num !== dead, x.last().replaces], [true, []]);
+  }
+
+  x = lab();
+  const no = (await x.pay()).num;
+  C.giftTryRefused(no, x.store);
+  same('база відхилила числа — номер той самий', (await x.pay({ promo: '' , loyalty: true }, undefined, { subtotal: 1000 })).num, no);
+  C.giftTryPaid('чужий', x.store);
+  same('сплатили інше — спробу памʼятаємо', C.giftTryRead(x.store).num, no);
+  C.giftTryPaid(no, x.store);
+  same('сплатили з кабінету — забули', C.giftTryRead(x.store).num, '');
+
+  let sent: Record<string, unknown> = {};
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (_u: unknown, i: { body: string }) => {
+    sent = JSON.parse(i.body);
+    return Response.json({ ok: false, reason: 'before', before: { orderNum: 'R-9', paid: true }, gone: true });
+  }) as never;
+  const said = await payCreate('https://w', { orderNum: 'R-8', items: [], replaces: [by('R-9')] });
+  same('replaces у запиті, before і gone у відповіді', [sent.replaces, said.before, said.gone], [[by('R-9')], { orderNum: 'R-9', paid: true }, true]);
+  await payCreate('https://w', { orderNum: 'R-8', items: [], replaces: [] });
+  ok('звичайний запит без replaces', !('replaces' in sent));
+  same('списання за заміненим', (await giftTake('https://w', { orderNum: 'R-9', code: A })).gone, true);
+  globalThis.fetch = real;
+}
+same('повтор за заміненим', C.payAgainVerdict(bill({ ok: false, reason: 'num', gone: true }), 0, true), 'gone');
+
+const no = (error: string, more: object = {}) => ({ ok: false, reason: '', error, ...more });
+const held = no('Гроші цього сертифіката тримає інше замовлення, яке саме оплачують. Спробуйте за кілька хвилин', { reason: 'empty' });
+same('гроші тримає інше замовлення — сертифікат не знімаємо', verdict({ ...held, giftError: true }), { do: 'busy' });
+for (const [name, x, key] of [
+  ['немає відповіді', no('Немає звʼязку', { lost: true }), 'retry'], ['забагато рахунків', no('Для цього замовлення вже виставляли кілька рахунків. Зачекайте десять хвилин або напишіть нам.'), 'often'],
+  ['товар зняли', no('У замовленні немає жодного товару з каталогу'), 'noGoods'], ['гроші тримає інше', held, 'held'], ['решта', no('Щось інше'), 'refused']
+] as const) same(`англійською: ${name}`, C.giftRefusal(x, 'en'), ui('giftpay.' + key, 'en'));
+same('ті самі товари', [C.sameGoods([{ id: 'a', size: 'M', qty: 1 }, { id: 'b', qty: 2 }], [{ id: 'b', size: '', qty: 2 }, { id: 'a', size: 'M', qty: 1 }]), C.sameGoods([{ id: 'a', qty: 1 }], [{ id: 'a', qty: 2 }]), C.sameGoods(undefined, [{ id: 'a' }])], [true, false, false]);
+
 ok('номер із сертифікатом — пʼять цифр', /^R-\d{6}-\d{5}$/.test(orderNumber(new Date(), undefined, { digits: 5 })));
 ok('звичайний — три', /^R-\d{6}-\d{3}$/.test(orderNumber(new Date())));
 
