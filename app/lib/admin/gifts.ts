@@ -556,6 +556,23 @@ export function refundWarning(v: BuyView | null): string {
   );
 }
 
+/** Ручне списання: скільки просимо й що лишиться доплатити. Доплату
+ *  рахуємо так само, як воркер: total − списане − сплачене карткою.
+ *  left — залишок на сертифікаті. */
+export function applyPlan(
+  o: GiftOrder,
+  m: Pick<OrderMoney, 'card'>,
+  left: number
+): { want: number; total: number; card: number; shipping: number; take: number; rest: number } {
+  const total = Math.max(0, Math.round(Number(o.total) || 0));
+  const shipping = Math.min(total, Math.max(0, Math.round(Number(o.shipping) || 0)));
+  const card = Math.round(m.card);
+  // уже сплачене карткою вдруге не беремо
+  const want = Math.min(total - shipping, Math.max(0, total - card));
+  const take = Math.min(want, left);
+  return { want, total, card, shipping, take, rest: Math.max(0, total - take - card) };
+}
+
 /** Чим скінчилось повернення. Відповідь загубилась — гроші могли вже
  *  піти, і «спробуйте ще раз» віддало б їх удруге. */
 export function refundSaidText(

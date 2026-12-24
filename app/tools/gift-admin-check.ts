@@ -33,6 +33,7 @@ import {
   type AdminOrder
 } from '../lib/admin/orders.ts';
 import {
+  applyPlan,
   askedSum,
   backQuestion,
   buyView,
@@ -470,6 +471,21 @@ part('Списання без замовлення');
   ok('питаємо сервер за номером, а не завантажений список чи кеш', src.includes("getDocsFromServer(") && src.includes("where('num', 'in'"));
 }
 
+part('Списати руками');
+{
+  const plan = (o: Record<string, unknown>, paid: number, left: number) => applyPlan(plain(o), orderMoney(plain(o), map(), card(paid), now), left);
+  const more = plan({ total: 1500 }, 1000, 5000);
+  ok('оплачене на 1000 + товар на 500: беремо 500, доплати немає', JSON.stringify([more.want, more.total, more.card, more.take, more.rest]) === '[500,1500,1000,500,0]', more);
+  const few = plan({ total: 1580, shipping: 80 }, 1000, 200);
+  ok('на коді менше: доплата = total − списане − card', few.want === 580 && few.take === 200 && few.rest === 380, few);
+  const none = plan({ total: 1080, shipping: 80 }, 0, 5000);
+  ok('без оплат: товари з коду, доставка карткою', none.want === 1000 && none.rest === 80 && none.card === 0, none);
+  const back = applyPlan(plain(), orderMoney(plain(), map(), card(1000, 400), now), 5000);
+  ok('повернене карткою сплаченим не лічимо', back.card === 600 && back.want === 400, back);
+  const src = readFileSync(new URL('../components/admin/OrdersAdmin.tsx', import.meta.url), 'utf8');
+  ok('у запит і в діалог ідуть ті самі числа', src.includes("applyPlan(o, m, seen.left)") && /op: 'apply',[\s\S]{0,80}\.\.\.sums,/.test(src) && src.includes('fmt(rest)'));
+}
+
 part('Повернення — за тим рахунком, який оплачено');
 {
   const pay = (id: string, o: Partial<FoundPay> = {}): FoundPay => ({ invoiceId: id, status: 'success', amount: 1050, refunded: 0, at: '2026-12-24T10:00:00Z', card: '', ...o });
@@ -529,8 +545,8 @@ part('Що йде у воркер');
 
   const stale = await talk({ ok: false, reason: 'stale', error: 'На сертифікат уже повернуто 100 грн. Оновіть сторінку' }, () => giftSet(U, 'k', { op: 'back', orderNum: N, returned: 0 }));
   ok('застаріле повернення: шлемо побачене, причину віддаємо', sent.returned === 0 && stale.reason === 'stale' && stale.error.includes('100 грн'), [sent, stale]);
-  await talk({ ok: true }, () => giftSet(U, 'k', { op: 'apply', orderNum: N, code: CODE, want: 700, shipping: 80, previousInvoiceId: 'i1' }));
-  ok('списання несе доставку й рахунок', sent.shipping === 80 && sent.previousInvoiceId === 'i1' && sent.want === 700, sent);
+  await talk({ ok: true }, () => giftSet(U, 'k', { op: 'apply', orderNum: N, code: CODE, want: 700, total: 1080, card: 300, shipping: 80, previousInvoiceId: 'i1' }));
+  ok('списання несе суму, сплачене карткою й рахунок', sent.total === 1080 && sent.card === 300 && sent.previousInvoiceId === 'i1' && sent.want === 700, sent);
 
   await talk({ ok: true }, () => sendTtn({ workerUrl: U }, 'k', { to: 'a@b.c', name: '', orderNum: N, ttn: '1' }));
   ok('лист із накладною — з ключем', sent.key === 'k' && sent.type === 'ttn', sent);

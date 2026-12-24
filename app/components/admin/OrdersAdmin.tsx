@@ -64,6 +64,7 @@ import { parcelWeight } from '@/lib/customs';
 import {
   backQuestion,
   LOST_GIFT,
+  applyPlan,
   buyVerified,
   buyView,
   giftAlarms,
@@ -1206,11 +1207,8 @@ export default function OrdersAdmin() {
       if (!seen.valid) return toast(seen.error);
 
       const m = orderMoney(o, giftsRef.current, sumOf(o));
-      const goods = Math.max(0, (Number(o.total) || 0) - (Number(o.shipping) || 0));
-      /* Уже сплачене карткою вдруге не беремо. */
-      const want = Math.round(Math.min(goods, Math.max(0, (Number(o.total) || 0) - m.card)));
-      if (!want) return toast('Замовлення вже оплачене — списувати нічого');
-      const take = Math.min(want, seen.left);
+      const { take, rest, ...sums } = applyPlan(o, m, seen.left);
+      if (!sums.want) return toast('Замовлення вже оплачене — списувати нічого');
 
       const yes = await askDialog({
         title: 'Списати ' + fmt(take) + ' грн із ' + code + '?',
@@ -1218,7 +1216,7 @@ export default function OrdersAdmin() {
           'На сертифікаті ' + fmt(seen.left) + ' грн. Після списання лишиться ' +
           fmt(seen.left - take) + ' грн.' +
           '\n\nДо сплати за замовленням №' + (o.num || '') + ' залишиться ' +
-          fmt(Math.max(0, (Number(o.total) || 0) - m.card - take)) + ' грн.',
+          fmt(rest) + ' грн' + (sums.card ? ' (карткою вже сплачено ' + fmt(sums.card) + ' грн)' : '') + '.',
         okText: 'Списати ' + fmt(take) + ' грн',
         danger: true
       });
@@ -1229,12 +1227,13 @@ export default function OrdersAdmin() {
           op: 'apply',
           orderNum: o.num || '',
           code,
-          want,
-          shipping: Math.max(0, Math.round((Number(o.total) || 0) - goods)),
+          ...sums,
           previousInvoiceId: String(o.payInvoiceId || '')
         });
         if (!r.ok) {
-          if (r.lost) void lookMoney.current();
+          // «щойно оплатили карткою» — на екрані старі числа
+          void lookMoney.current();
+          if (o.payInvoiceId) void askPays([String(o.payInvoiceId)]);
           return toast(r.lost ? LOST_GIFT : r.error);
         }
         // попередній рахунок воркер погасив — стан у картці вже інший
