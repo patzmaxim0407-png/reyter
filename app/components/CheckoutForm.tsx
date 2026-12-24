@@ -355,6 +355,7 @@ export default function CheckoutForm() {
       return text;
     };
     if (!code) return refuse(t('giftpay.shape'));
+    setPromoMsg(null);
     setGiftBusy(true);
     try {
       const changed = new Promise<null>((stop) => {
