@@ -613,7 +613,7 @@ part('1. Подорожчало після списання');
     const { sent } = await talkTo({ ok: true }, () => payLink(W, 'k', { orderNum: N, items: [], email: 'a@b.c' }));
     return !('total' in sent) && !('gift' in sent);
   });
-  ok('екран її справді шле', adminSrc('OrdersAdmin').includes('{ gift, total: Math.round(Number(o.total) || 0) }'));
+  ok('екран її справді шле', adminSrc('OrdersAdmin').includes('{ gift, total: billOf(o).total }'));
 }
 
 part('2. Перед скасуванням — реєстр');
@@ -841,6 +841,79 @@ part('10. Дрібніше');
     return (next.customer as never as { shipLater?: unknown }).shipLater === 94 || next.customer;
   });
   ok('картка її показує', adminSrc('OrderCard').includes('laterShip(o)'));
+}
+
+/* ---------- 12. Склад змінили після списання ---------- */
+{
+  const L = giftLib as never as Record<string, (...a: unknown[]) => unknown>;
+  const changed = (total: number, more: object = {}) => withGift(1000, { total, shipping: 0, ...more });
+  const book = (due: number, more: object = {}) => map({ [N]: spend({ off: 1000, due, ...more }) });
+  const wrong = (o: unknown, m: unknown, pay?: unknown) => (orderMoney(o as never, m as never, pay as never, now) as never as { wrongDue?: number | null }).wrongDue;
+  await check('реєстр чекає 700, а треба 200 чи 1 200 — картка це знає', () => {
+    const is = [wrong(changed(1200), book(700)), wrong(changed(2200), book(700)), wrong(changed(1700), book(700))];
+    return JSON.stringify(is) === '[700,700,null]' || is;
+  });
+  await check('товар дешевший за списане: доплата — лише доставка', () => {
+    const is = [wrong(changed(880, { shipping: 80 }), book(80)), wrong(changed(880, { shipping: 80 }), book(700))];
+    return JSON.stringify(is) === '[null,700]' || is;
+  });
+  await check('карткою вже платили, виконано, скасовано, відкладено, чуже, реєстр мовчить — мовчимо', () => {
+    const o = changed(1200);
+    const is = [
+      wrong(o, book(700), card(700)), wrong(changed(1200, { status: 'done' }), book(700)), wrong(changed(1200, { status: 'cancelled' }), book(700)),
+      wrong(o, book(700, { state: 'held' })), wrong(o, { ...book(700), shared: new Set([N]) }), wrong(o, null), wrong(o, map())
+    ];
+    return is.every((x) => x === null) || is;
+  });
+  await check('гроші карткою повернули повністю — знову можна', () => {
+    const is = wrong(changed(2200), book(700), { paid: 700, refunded: 700, count: 0, invoices: [] });
+    return is === 700 || is;
+  });
+  await check('сума для реєстру — та сама, що в посиланні й у списанні', () => {
+    const o = changed(1279.6, { shipping: 80 });
+    const b = L.billOf(o) as { total: number; shipping: number };
+    const p = applyPlan(o, { card: 0 }, 5000);
+    const src = adminSrc('OrdersAdmin');
+    return (b.total === 1280 && b.shipping === 80 && p.total === b.total && p.shipping === b.shipping &&
+      src.includes('total: billOf(o).total') && src.includes("op: 'price', orderNum: num, ...billOf(o)")) || [b, p];
+  });
+  await check('реєстрові кажемо лише про сертифікат і лише коли сума змінилась', () => {
+    const plain = { ...changed(1700), customer: { name: 'Олег', phone: '+380501112233' } };
+    const is = [
+      L.priceMoved(changed(1700), changed(1200), book(700)), L.priceMoved(changed(1700), changed(1700, { shipping: 80 }), book(700)),
+      L.priceMoved(changed(1700), changed(1200), null), L.priceMoved(plain, { ...plain, total: 1200 }, book(700)),
+      L.priceMoved(changed(1700), changed(1700), book(700)), L.priceMoved(plain, { ...plain, total: 1200 }, map()),
+      L.priceMoved(plain, { ...plain, total: 1200 }, null), L.priceMoved(buying('print'), { ...buying('print'), total: 5 }, book(700))
+    ];
+    return JSON.stringify(is) === '[true,true,true,true,false,false,false,false]' || is;
+  });
+  const said = (r: object, o: unknown = changed(1200), byHand = false) =>
+    String(L.priceText({ ok: true, changed: true, error: '', reason: '', lost: false, ...r }, o, byHand)).replace(/\u00a0/g, ' ');
+  await check('нову доплату названо', () => {
+    const is = [said({ spend: { amount: 1000, returned: 0, due: 200 } }), said({ spend: { amount: 1000, returned: 0, due: 0 } }, changed(1000))];
+    return is.join('|') === 'Доплата тепер 200 грн|Доплачувати нічого' || is;
+  });
+  await check('списане більше за товар — і про це', () => {
+    const is = said({ spend: { amount: 1000, returned: 0, due: 80 } }, changed(880, { shipping: 80 }));
+    return (is.startsWith('Доплата тепер 80 грн.') && is.includes('на 200 грн більше') && is.includes('«Повернути на сертифікат»')) || is;
+  });
+  await check('відмова: збережено, доплата стара, чому і як повторити', () => {
+    const is = said({ ok: false, changed: false, reason: 'paying', error: 'Покупець саме платить за старою сумою.' });
+    return (is.startsWith('Замовлення збережено, а доплата в реєстрі лишилась старою.') && is.includes('саме платить') && is.includes('«Оновити доплату»')) || is;
+  });
+  await check('старий воркер і обрив — без загадок', () => {
+    const is = [said({ ok: false, error: 'Невідома дія' }), said({ ok: false, lost: true, error: 'x' })];
+    return (is[0].includes('Воркер старий') && !is[0].includes('Невідома дія') && is[1].includes('Відповідь не дійшла') && is.every((x) => x.includes('«Оновити доплату»'))) || is;
+  });
+  await check('нічого не змінилось: після збереження мовчимо, на кнопку відповідаємо', () => {
+    const is = [said({ changed: false }), said({ changed: false }, changed(1200), true)];
+    return (is[0] === '' && is[1].length > 10) || is;
+  });
+  const src = adminSrc('OrdersAdmin');
+  ok('форма каже про збережене, картка має кнопку', adminSrc('ManualOrder').includes('onSaved?.(live!, res.order)') && adminSrc('OrderCard').includes('Оновити доплату') && src.includes('onSaved='));
+  ok('частина гривні, мінус і слова — не сума', ['300,5', '300.5', '-5', 'abc', '0', ''].every((x) => askedSum(x, 700) === 0) && askedSum('300,00', 700) === 300, ['300,5', '-5', 'abc'].map((x) => askedSum(x, 700)));
+  ok('повернення на картку: хибне число — не «повернути все»', src.includes('answer.trim() ? askedSum(answer, Math.floor(left)) : 0'));
+  ok('списати більше за замовлення не просимо', [0, 300, 5000].every((left) => { const p = applyPlan(changed(880, { shipping: 80 }), { card: 0 }, left); return p.want === 800 && p.want <= p.total; }));
 }
 
 console.log(failed ? '\nРозбіжностей: ' + failed : '\nусе зійшлося');

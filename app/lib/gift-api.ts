@@ -426,6 +426,9 @@ export type GiftOp =
   /** Списати відкладене: замовлення записане, а браузер покупця до
    *  списання не дійшов. */
   | { op: 'take'; orderNum: string }
+  /** Замовлення змінили після списання: total — усе, з доставкою,
+   *  до сертифіката. Доплату реєстр рахує сам. */
+  | { op: 'price'; orderNum: string; total: number; shipping: number }
   /** orderNum — номер КУПІВЛІ (G-…). */
   | { op: 'block' | 'unblock'; orderNum: string; note: string };
 
@@ -438,6 +441,8 @@ export async function giftSet(
   error: string;
   reason: string;
   lost: boolean;
+  /** op 'price': доплата в реєстрі тепер інша. */
+  changed: boolean;
   /** reason 'less': скільки вільно просто зараз. */
   left: number;
   /** reason 'less': номер замовлення, що тримає решту. */
@@ -454,6 +459,7 @@ export async function giftSet(
     error: ok ? '' : str(r.error) || SILENT,
     reason: ok ? '' : str(r.reason),
     lost: r.lost === true,
+    changed: r.changed === true,
     left: giftMoney(r.left),
     holder: str(r.holder),
     ...(cert.orderNum ? { cert } : {}),

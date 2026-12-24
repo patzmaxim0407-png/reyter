@@ -62,6 +62,7 @@ export default function ManualOrder({
   by,
   onGift,
   onGiftDrop,
+  onSaved,
   gifts,
   onClose,
   onDone
@@ -77,6 +78,8 @@ export default function ManualOrder({
   onGift?(o: AdminOrder, code: string): void;
   /** Прибрати із замовлення код, за яким нічого не списано. */
   onGiftDrop?(o: AdminOrder): void;
+  /** Наявне замовлення збережено: яким було й яким стало. */
+  onSaved?(was: AdminOrder, now: AdminOrder): void;
   gifts?: GiftMap | null;
   onClose(): void;
   onDone(): void;
@@ -295,6 +298,7 @@ export default function ManualOrder({
         if (res.kind === 'created' && code) {
           onGift?.({ ...res.order, _id: res.id, created: undefined } as AdminOrder, code);
         }
+        if (res.kind === 'updated') onSaved?.(live!, res.order);
         return;
       }
       if (res.kind !== 'cancelled') toast(res.message);

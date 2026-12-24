@@ -170,7 +170,7 @@ export function GiftsView({
   );
   const shown = found.slice(0, limit);
 
-  async function run(op: GiftOp, amount: number, done: string, free = false) {
+  async function run(op: Exclude<GiftOp, { op: 'price' }>, amount: number, done: string, free = false) {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
