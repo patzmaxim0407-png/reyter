@@ -565,16 +565,24 @@ export default function CheckoutForm() {
       /* Запис відстеження створюємо лише коли замовлення справді
          лягло в базу. Інакше покупець бачив би статус замовлення,
          якого в магазині немає. */
-      if (id && key) void trackCreate({ ...order, status: 'new', trackKey: key });
+      const sent: Promise<unknown>[] = [];
+      if (id && key) sent.push(trackCreate({ ...order, status: 'new', trackKey: key }));
 
       const saved = cart.getOrders();
       saved.unshift({ ...order, _id: id, trackKey: key } as never);
       cart.saveOrders(saved.slice(0, 50));
 
-      if (code) void fb.promoConsume(code, order.customer.email || user?.email || '');
-      void fb
-        .loadNotifySettings()
-        .then((s) => orderPlaced(s as { workerUrl?: string } | null, order, 'uk', t));
+      if (code) sent.push(fb.promoConsume(code, order.customer.email || user?.email || ''));
+      sent.push(orderPlaced(settings, order, 'uk', t));
+
+      /* Перехід на чужу сторінку обриває все, що ще в дорозі: банк
+         відкривався швидше, ніж записувались відстеження й лічильник
+         промокоду. Чекаємо недовго: повільна пошта чи відмова
+         будь-кого з трьох не привід не пустити людину платити. */
+      const settled = Promise.allSettled(sent);
+      if (bill.ok && bill.pageUrl) {
+        await Promise.race([settled, new Promise((done) => setTimeout(done, 1500))]);
+      }
 
       clear();
       promoSaveCode('');

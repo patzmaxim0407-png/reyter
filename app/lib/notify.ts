@@ -101,10 +101,14 @@ export async function orderPlaced(
 
   let data: Record<string, unknown> = {};
   try {
+    const body = JSON.stringify(workerBody(order, lang, t));
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(workerBody(order, lang, t))
+      /* Покупець іде звідси просто в банк, і запит має дійти й без
+         сторінки. Понад 64 КБ із keepalive браузер не шле зовсім. */
+      keepalive: new TextEncoder().encode(body).length < 60_000,
+      body
     });
     data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok && !data.error) data.error = 'воркер відповів кодом ' + res.status;

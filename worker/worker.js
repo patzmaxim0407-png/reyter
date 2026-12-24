@@ -3048,7 +3048,10 @@ export default {
     const to = String(d.to || '').trim();
     const wantsMail = !!to;
 
-    const [mail, tg] = await Promise.all([
+    /* Сайт пускає цей запит і веде людину в банк. Сторінка закрилась —
+       і Cloudflare може обірвати незакінчене: у Telegram приходило
+       «ОПЛАЧЕНО» без «НОВЕ ЗАМОВЛЕННЯ». */
+    const work = Promise.all([
       wantsMail
         ? (EMAIL_RE.test(to)
             ? sendMail(
@@ -3064,6 +3067,8 @@ export default {
         ? Promise.resolve({ ok: false, sent: 0, total: 0, skipped: true, error: '' })
         : tgSend(env, orderText(d))
     ]);
+    ctx.waitUntil(work);
+    const [mail, tg] = await work;
 
     // ok = хоч один канал спрацював; сайт розбирає деталі й за
     // потреби вмикає резервні способи
