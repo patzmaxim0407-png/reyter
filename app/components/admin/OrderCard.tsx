@@ -118,6 +118,7 @@ export default function OrderCard({
   onGiftTake,
   onGiftFree,
   onGiftDrop,
+  onGiftWrite,
   embedded,
   onSendTtn,
   onMakeTtn,
@@ -178,6 +179,8 @@ export default function OrderCard({
   onGiftFree?(): void;
   /** Прибрати код, за яким нічого не списано. */
   onGiftDrop?(): void;
+  /** Дописати в замовлення списання, яке знає лише реєстр. */
+  onGiftWrite?(): void;
   /** Картка стоїть під рядком черги, який уже сказав номер,
    *  імʼя, адресу й суму. Повторювати це вдруге — не «докладно»,
    *  а шум; та й розкривати вдруге те, що вже розкрито, нікому
@@ -645,7 +648,12 @@ export default function OrderCard({
                   Звільнити відкладене
                 </button>
               ) : null}
-              {onGiftDrop && st !== 'done' && st !== 'cancelled' && ['missing', 'back'].includes(cash.state) ? (
+              {onGiftWrite && cash.unwritten ? (
+                <button className="btn btn--primary btn--sm" type="button" disabled={moneyBusy} onClick={onGiftWrite}>
+                  Дописати сертифікат
+                </button>
+              ) : null}
+              {onGiftDrop && st !== 'done' && st !== 'cancelled' && !cash.unwritten && ['missing', 'back', 'held', 'pending'].includes(cash.state) ? (
                 <button className="btn btn--ghost btn--sm" type="button" disabled={moneyBusy} onClick={onGiftDrop}>
                   Прибрати сертифікат із замовлення
                 </button>

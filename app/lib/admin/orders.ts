@@ -545,7 +545,7 @@ export interface AdminOrder {
 }
 
 export interface GiftLogEntry {
-  op: 'back' | 'free' | 'apply' | 'take' | 'drop' | 'block' | 'unblock';
+  op: 'back' | 'free' | 'apply' | 'take' | 'drop' | 'write' | 'block' | 'unblock';
   /** Скільки гривень; у блокування — нуль. */
   amount: number;
   at: string;
@@ -558,6 +558,7 @@ const GIFT_LOG_TITLE: Record<GiftLogEntry['op'], string> = {
   apply: 'Списано із сертифіката',
   take: 'Списано із сертифіката',
   drop: 'Сертифікат прибрано із замовлення',
+  write: 'Списання дописано в замовлення',
   block: 'Сертифікат заблоковано',
   unblock: 'Сертифікат розблоковано'
 };

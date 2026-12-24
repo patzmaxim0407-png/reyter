@@ -71,7 +71,6 @@ import {
   certRoom,
   certSales,
   mergeRow,
-  strayText,
   usesGift,
   type CertSale,
   buyVerified,
@@ -1324,21 +1323,24 @@ export default function OrdersAdmin() {
       const fresh = await askGift(o);
       if (!fresh) return toast('Реєстр не відповів — невідомо, чи не списано за цим замовленням. Спробуйте за хвилину');
       const x = fresh.spends[String(o.num || '')];
-      if (x && x.state !== 'back' && x.off > x.returned) {
-        return toast(
-          x.state === 'held'
-            ? 'Під це замовлення відкладено ' + fmt(x.off) + ' грн — спершу звільніть їх'
-            : 'За цим замовленням уже списано ' + fmt(x.off - x.returned) + ' грн — спершу поверніть їх на сертифікат'
-        );
+      const net = x && x.state !== 'back' ? Math.max(0, x.off - x.returned) : 0;
+      const held = x?.state === 'held' ? net : 0;
+      if (net && !held) {
+        return toast('За цим замовленням уже списано ' + fmt(net) + ' грн — спершу поверніть їх на сертифікат');
       }
       const yes = await askDialog({
         title: 'Прибрати сертифікат?',
         text:
-          'За №' + (o.num || '') + ' із сертифіката нічого не списано. Без нього до сплати — вся сума, ' +
-          fmt(Number(o.total) || 0) + ' грн.',
-        okText: 'Прибрати'
+          (held
+            ? 'Під №' + (o.num || '') + ' відкладено ' + fmt(held) + ' грн — спершу вони повернуться на сертифікат, ' +
+              'а рахунок на доплату погасне.'
+            : 'За №' + (o.num || '') + ' із сертифіката нічого не списано.') +
+          ' Без нього до сплати — вся сума, ' + fmt(Number(o.total) || 0) + ' грн.',
+        okText: held ? 'Звільнити й прибрати' : 'Прибрати'
       });
       if (yes !== true) return;
+      // не звільнилось — код лишаємо: гроші досі чекають на це замовлення
+      if (held && !(await doGiftBack(o, held, true, x!.returned, { free: true }))) return;
       try {
         await dropGift(o);
         toast('Сертифікат прибрано із замовлення ✓', 'success');
@@ -1346,7 +1348,28 @@ export default function OrdersAdmin() {
         toast('Не вдалося зберегти зміни');
       }
     },
-    [askDialog, askGift, dropGift, toast]
+    [askDialog, askGift, doGiftBack, dropGift, toast]
+  );
+
+  /** Списали руками, а в замовлення це не лягло: дописуємо те, що
+   *  каже реєстр. Грошей не рухає. */
+  const giftWrite = useCallback(
+    async (o: AdminOrder) => {
+      const fresh = await askGift(o);
+      if (!fresh) return toast('Реєстр не відповів. Спробуйте за хвилину');
+      const m = orderMoney(o, fresh);
+      const d = db();
+      if (!m.unwritten || !d) return toast('Дописувати нічого: за цим замовленням списання немає');
+      const off = m.confirmed || m.held;
+      try {
+        await updateDoc(doc(d, 'orders', o._id), { 'customer.gift': { code: m.code, off } });
+        await note(o, 'write', off).catch(() => {});
+        toast('Сертифікат дописано в замовлення ✓', 'success');
+      } catch {
+        toast('Не вдалося зберегти зміни');
+      }
+    },
+    [askGift, note, toast]
   );
 
   const giftBack = useCallback(
@@ -1545,13 +1568,12 @@ export default function OrdersAdmin() {
     const touched = isGiftBuy(o)
       ? buyView(o, map)?.state === 'active' || netPaid(o) > 0
       : orderMoney(o, map).state !== 'none';
-    const stray = strayText(o, map);
-    if (alarms.length || stray) {
-      if (!touched && !stray) return;
+    if (alarms.length) {
+      if (!touched) return;
       await askDialog({
         title: 'Гроші самі не повернулись',
         text:
-          [...alarms.map((a) => a.text), stray].filter(Boolean).join('\n\n') +
+          alarms.map((a) => a.text).join('\n\n') +
           '\n\nЯкщо гроші таки треба повернути — зробіть це у «Промокоди → Сертифікати» ' +
           'або в картці справжнього замовлення.',
         okText: 'Зрозуміло'
@@ -1879,7 +1901,7 @@ export default function OrdersAdmin() {
         return;
       }
 
-      const map = usesGift(o) ? await askGift(o) : giftsRef.current;
+      const map = usesGift(o, giftsRef.current) ? await askGift(o) : giftsRef.current;
       const money = orderMoney(o, map, sumOf(o));
       const buy = buyView(o, map);
       const alarms = giftAlarms(o, map, twins);
@@ -2152,7 +2174,7 @@ export default function OrdersAdmin() {
     /* Реєстр питаємо ДО скасування й саме про це замовлення: екран
        міг ще не знати, що за ним щойно списали. */
     let fresh: GiftMap | null = giftsRef.current ?? null;
-    if (next === 'cancelled' && o.status !== 'cancelled' && usesGift(o)) {
+    if (next === 'cancelled' && o.status !== 'cancelled' && usesGift(o, giftsRef.current)) {
       fresh = await askGift(o);
       if (!fresh) {
         const yes = await askDialog({
@@ -2160,8 +2182,8 @@ export default function OrdersAdmin() {
           text:
             (isGiftBuy(o)
               ? 'Невідомо, чи оплачено купівлю №' + (o.num || '') + ' і чи діє її код.'
-              : 'У замовленні №' + (o.num || '') + ' вписано сертифікат ' + (giftPayOf(o)?.code ?? '') +
-                ', але чи списано з нього гроші — невідомо.') +
+              : 'За замовленням №' + (o.num || '') + ' розраховувались сертифікатом' +
+                (giftPayOf(o) ? ' ' + giftPayOf(o)!.code : '') + ', але чи списано з нього гроші — невідомо.') +
             ' Самі вони не повернуться: після скасування перевірте картку або «Промокоди → Сертифікати».' +
             '\n\nСкасувати однаково?',
           okText: 'Скасувати однаково',
@@ -2235,7 +2257,7 @@ export default function OrdersAdmin() {
     const rows: { o: AdminOrder; map: GiftMap | null; row: ReturnType<typeof cancelRow> }[] = [];
     let giveBack = false;
     if (next === 'cancelled') {
-      for (const o of live.filter(usesGift)) {
+      for (const o of live.filter((x) => usesGift(x, giftsRef.current))) {
         const map = await askGift(o);
         const paid = isGiftBuy(o) && netPaid(o) > 0;
         rows.push({ o, map, row: cancelRow(o, map, giftAlarms(o, map, twins).length > 0, paid) });
@@ -2441,6 +2463,7 @@ export default function OrdersAdmin() {
               onGiftTake={(o) => void giftTake(o as never)}
               onGiftFree={(o) => void giftFree(o as never)}
               onGiftDrop={(o) => void giftDrop(o as never)}
+              onGiftWrite={(o) => void giftWrite(o as never)}
               onStatus={(o, next) => void onStatus(o as never, next)}
               onEdit={(o) => void editOrder(o as never)}
               onField={(o, field, value) => void saveField(o as never, field, value)}
@@ -2570,6 +2593,7 @@ export default function OrdersAdmin() {
                       onGiftTake={() => void giftTake(o)}
                       onGiftFree={() => void giftFree(o)}
                       onGiftDrop={() => void giftDrop(o)}
+                      onGiftWrite={() => void giftWrite(o)}
                       onSendTtn={() => void sendTtnLetter(o, String(o.ttn || '').trim())}
                       onMakeTtn={() => setTtnFor(o)}
                       onDropTtn={() => void cancelWaybill(o)}

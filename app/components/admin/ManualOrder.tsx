@@ -227,7 +227,7 @@ export default function ManualOrder({
      могли списати чи прибрати з картки. */
   const live = order ? orders.find((x) => x._id === order._id) ?? order : null;
   const paidByGift = giftPayOf(live);
-  const unused = !!live && !!paidByGift && ['missing', 'back'].includes(orderMoney(live, gifts).state);
+  const unused = !!live && !!paidByGift && ['missing', 'back', 'held', 'pending'].includes(orderMoney(live, gifts).state);
   const forOther = buying && !noParcel(order!) && giftBuyOf(order)?.who === 'other';
 
   if (!open) return null;
@@ -793,7 +793,7 @@ export default function ManualOrder({
             </div>
             {unused && onGiftDrop ? (
               <p className="ao-note">
-                Вписано сертифікат {paidByGift!.code}, але за ним нічого не списано.{' '}
+                Вписано сертифікат {paidByGift!.code}, але за ним ще нічого не списано.{' '}
                 <button className="btn btn--ghost btn--sm" type="button" onClick={() => onGiftDrop(live!)}>
                   Прибрати сертифікат із замовлення
                 </button>

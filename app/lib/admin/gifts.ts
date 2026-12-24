@@ -98,6 +98,11 @@ export interface OrderMoney {
   over: number;
   /** Картка не потрібна: усе закрив сертифікат. */
   covered: boolean;
+  /** Списання є, а в самому замовленні його не записано. */
+  unwritten: boolean;
+  /** Скільки не вистачає після часткового повернення, поки
+   *  замовлення ще в роботі. */
+  debt: number;
 }
 
 /** Телефон для порівняння: +380…, 380… і 0… — той самий номер. */
@@ -111,17 +116,23 @@ function alienSpend(o: GiftOrder, gifts: GiftMap | null | undefined): string {
   return tail && !digits9(cu.phone).endsWith(tail) ? tail : '';
 }
 
-/** Рядок реєстру, який належить саме цьому замовленню. Списання без
- *  сертифіката в самому замовленні — чуже: трицифрові номери
- *  збігаються, і сусід не має ставати «сплаченим». */
+/** Рядок реєстру, який належить саме цьому замовленню. Сертифіката
+ *  в самому замовленні може й не бути: списали руками, а запис у
+ *  базу не ліг, — ховати такі гроші не можна. Не його вони лише
+ *  тоді, коли номер мають кілька замовлень (трицифрові збігаються)
+ *  або платили з іншого телефону. */
 function spendOf(o: GiftOrder, gifts: GiftMap | null | undefined): GiftMapSpend | undefined {
-  return isGiftBuy(o) || !giftPayOf(o) ? undefined : gifts?.spends[String(o.num || '')];
+  if (isGiftBuy(o)) return undefined;
+  const num = String(o.num || '');
+  const s = gifts?.spends[num];
+  if (!s || giftPayOf(o)) return s;
+  return gifts?.shared?.has(num) || alienSpend(o, gifts) || s.off <= s.returned || s.state === 'back' ? undefined : s;
 }
 
 /** Чи торкається замовлення сертифікатів узагалі. Решту реєстр не
  *  цікавить, і питати його про них нічого. */
-export function usesGift(o: GiftOrder): boolean {
-  return isGiftBuy(o) || !!giftPayOf(o);
+export function usesGift(o: GiftOrder, gifts?: GiftMap | null): boolean {
+  return isGiftBuy(o) || !!giftPayOf(o) || !!spendOf(o, gifts);
 }
 
 /** Гроші замовлення. gifts: null — реєстр мовчить. */
@@ -156,7 +167,7 @@ export function orderMoney(
   const returned = spend ? Math.max(0, Math.round(spend.returned)) : 0;
 
   let state: GiftPayState;
-  if (isGiftBuy(o) || !said) state = 'none';
+  if (isGiftBuy(o) || (!said && !spend)) state = 'none';
   else if (!gifts) state = 'unknown';
   else if (!spend) state = old ? 'old' : behind ? 'stale' : 'missing';
   else if (alien) state = 'alien';
@@ -178,6 +189,11 @@ export function orderMoney(
       : 0;
   const due = raw - given;
 
+  /* У роботі повернена частина — справжній борг: на неї ще не
+     виставили рахунку, і саме воно підтвердитись не має. */
+  const asked = Math.max(spend?.due ?? 0, card);
+  const debt = state === 'ok' && returned > 0 && o.status !== 'done' && due > asked + 1 ? due - asked : 0;
+
   /* Без реєстру різницю не рахуємо: він міг закрити більше, ніж
      видно звідси, і повернення вийшло б навмання. Так само, коли
      невідомо, чиє це замовлення. */
@@ -194,7 +210,9 @@ export function orderMoney(
     card,
     extra: known ? Math.max(0, card - due) : 0,
     over: Math.max(0, confirmed - goods),
-    covered: state === 'ok' && due === 0
+    covered: state === 'ok' && due === 0,
+    unwritten: !said && !!spend && state !== 'none',
+    debt
   };
 }
 
@@ -226,7 +244,7 @@ export function readyToConfirm(
   /* Купівлю звіряємо з реєстром: без нього оплаченим здалось би й
      замовлення, вписане в базу під чужим номером. */
   // дані старі: списане могли тим часом повернути
-  if (gifts?.stale && usesGift(o)) return false;
+  if (gifts?.stale && usesGift(o, gifts)) return false;
   if (isGiftBuy(o)) return gifts?.certs[String(o.num || '')]?.state === 'active';
   const m = orderMoney(o, gifts, pay);
   const inBank = (sum: number) => !!pay && pay.paid - pay.refunded >= sum - 1;
@@ -245,6 +263,7 @@ export function readyToConfirm(
 export function giftBadge(m: OrderMoney): { text: string; tone: 0 | 1 | 2 } | null {
   switch (m.state) {
     case 'ok':
+      if (m.debt) return { text: 'Бракує ' + uah(m.debt), tone: 2 };
       return m.covered ? { text: 'Сплачено сертифікатом', tone: 0 } : null;
     case 'missing':
     case 'less':
@@ -265,6 +284,15 @@ export function giftBadge(m: OrderMoney): { text: string; tone: 0 | 1 | 2 } | nu
 /** Пояснення під сумою в картці. */
 export function giftNote(m: OrderMoney): { text: string; bad: boolean } | null {
   const n = (v: number) => v.toLocaleString('uk-UA') + ' грн';
+  if (m.unwritten) {
+    return {
+      text:
+        'Із сертифіката ' + m.code + (m.held ? ' відкладено ' + n(m.held) : ' списано ' + n(m.confirmed)) +
+        ', а в замовленні цього не записано. Натисніть «Дописати сертифікат», щоб покупець бачив те саме.' +
+        (m.debt ? ' Бракує ' + n(m.debt) + '.' : ''),
+      bad: true
+    };
+  }
   switch (m.state) {
     case 'unknown':
       return {
@@ -311,6 +339,14 @@ export function giftNote(m: OrderMoney): { text: string; bad: boolean } | null {
         bad: false
       };
     case 'ok':
+      if (m.debt) {
+        return {
+          text:
+            'Із списаного ' + n(m.returned) + ' повернуто на сертифікат, тож ' + n(m.debt) +
+            ' за товар ще ніхто не заплатив. Надішліть посилання на оплату.',
+          bad: true
+        };
+      }
       return m.returned
         ? { text: 'Із списаного ' + n(m.returned) + ' повернуто на сертифікат.', bad: false }
         : null;
@@ -563,7 +599,7 @@ export function giftAlarms(
         '. Вірте реєстру: замовлення в базі міг записати хтось інший.'
     });
   }
-  const tail = alienSpend(o, gifts);
+  const tail = giftPayOf(o) ? alienSpend(o, gifts) : '';
   if (tail) {
     const phone = String(((o.customer || {}) as { phone?: unknown }).phone ?? '');
     out.push({
@@ -672,19 +708,17 @@ export function backQuestion(o: GiftOrder, m: OrderMoney): { title: string; text
   };
 }
 
-/** Списання за номером замовлення, у якому сертифіката немає: або
- *  сусід із таким самим номером, або списали, а вписати не вдалось.
- *  Самі не вирішуємо — кажемо. */
+/** Номер мають кілька замовлень, і в цьому сертифіката не вписано.
+ *  Чиї гроші списано, самі не вирішуємо — кажемо. */
 export function strayText(o: GiftOrder, gifts: GiftMap | null | undefined): string {
-  if (usesGift(o)) return '';
+  if (usesGift(o, gifts)) return '';
   const s = gifts?.spends[String(o.num || '')];
   const net = s && s.state !== 'back' ? s.off - s.returned : 0;
   const phone = digits9(((o.customer || {}) as { phone?: unknown }).phone);
   if (!s || net <= 0 || (s.tail && !phone.endsWith(s.tail))) return '';
   return (
     'Реєстр знає за цим номером списання ' + uah(net) + ' із сертифіката ' + s.code +
-    ', але в замовленні його не вписано, тож за оплату не рахуємо. Якщо гроші брали саме за нього — ' +
-    'натисніть «Списати з сертифіката» і впишіть цей код: удруге не спишеться.'
+    ', але цей номер має ще одне замовлення, тож за оплату тут не рахуємо. Знайдіть обидва пошуком за номером.'
   );
 }
 

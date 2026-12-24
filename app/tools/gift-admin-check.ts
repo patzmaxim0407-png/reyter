@@ -771,7 +771,12 @@ part('9. Спільний номер');
   const paidFor = map({ [O]: spend({ off: 1000, due: 0 }) });
   const own = withGift(1000, { num: O }), near = plain({ num: O });
   const shared = { ...paidFor, shared: twinNums([own, near], paidFor) } as GiftMap;
-  ok('без сертифіката в замовленні чуже списання — не оплата', orderMoney(near, paidFor, undefined, now).due === 1000 && !readyToConfirm(near, paidFor, undefined), orderMoney(near, paidFor, undefined, now));
+  ok('без сертифіката в замовленні, а номер спільний — не оплата', orderMoney(near, shared, undefined, now).due === 1000 && !readyToConfirm(near, shared, undefined), orderMoney(near, shared, undefined, now));
+  const alone = orderMoney(near, paidFor, undefined, now);
+  ok('номер один, а запис у замовлення не ліг — списане видно, і про це сказано',
+     alone.confirmed === 1000 && alone.due === 0 && (alone as { unwritten?: boolean }).unwritten === true && /не записано/.test(giftNote(alone)?.text ?? '') && adminSrc('OrderCard').includes('Дописати сертифікат'), [alone, giftNote(alone)]);
+  ok('чужий телефон у списанні — не його гроші й жодної тривоги звичайному замовленню',
+     orderMoney(near, map({ [O]: spend({ off: 1000, due: 0, tail: '9999' }) }), undefined, now).state === 'none' && !giftAlarms(near, map({ [O]: spend({ off: 1000, due: 0, tail: '9999' }) })).length);
   ok('двоє під номером — нікому само', orderMoney(own, shared, undefined, now).state === 'alien' && !readyToConfirm(own, shared, undefined), orderMoney(own, shared, undefined, now));
   await check('сусід без сертифіката мітки не має', () => !giftAlarms(near, shared, shared.shared).length);
   ok('ручне із сертифікатом — довгий номер', readFileSync(new URL('../lib/admin/orders.ts', import.meta.url), 'utf8').includes('deps.gift ? { digits: 5 } : {}') && adminSrc('ManualOrder').includes('gift: !!giftNormalize(giftCode)'));
@@ -782,6 +787,17 @@ part('10. Дрібніше');
   const half = map({ [N]: spend({ off: 700, returned: 200, due: 0 }) });
   const m = orderMoney(withGift(700, { status: 'done' }), half, card(300), now);
   ok('повернене частково — не «бракує», архів не росте', m.state === 'ok' && m.due === 300 && giftNote(m)?.bad !== true, [m, giftNote(m)]);
+
+  const work = orderMoney(withGift(700), half, card(300), now);
+  ok('а поки в роботі — справжній борг: мітка, слова й без автопідтвердження',
+     (work as { debt?: number }).debt === 200 && work.due === 500 && giftBadge(work)?.text.startsWith('Бракує') === true && giftNote(work)?.bad === true && !readyToConfirm(withGift(700), half, 'success', undefined, card(300)), [work, giftBadge(work)]);
+  const cheap = orderMoney(withGift(700, { total: 800 }), map({ [N]: spend({ off: 700, returned: 200, due: 300 }) }), card(300), now);
+  ok('здешевшало на 200, і стільки ж повернули — боргу немає', (cheap as { debt?: number }).debt === 0 && cheap.due === 300 && giftBadge(cheap) === null, cheap);
+  const grown = withGift(700, { total: 1250, items: [{ id: 'BX-1', name: 'Боксери', size: 'M', qty: 1, price: 1250 }] });
+  const both = map({ [N]: spend({ off: 700, due: 0 }) });
+  ok('карткою 550, подорожчало до 1250, решту 700 закрив сертифікат — усе сплачено',
+     orderMoney(grown, both, card(550), now).due === 550 && orderMoney(grown, both, card(550), now).extra === 0 && readyToConfirm(grown, both, 'success', undefined, card(550)), orderMoney(grown, both, card(550), now));
+  ok('відкладене під замовлення: спершу звільнити, потім прибрати код', adminSrc('OrdersAdmin').includes("okText: held ? 'Звільнити й прибрати' : 'Прибрати'"));
 
   const o = withGift(700);
   const text = (buildOrderMessage as (...a: unknown[]) => string)(o, cat, map({ [N]: spend() }));
