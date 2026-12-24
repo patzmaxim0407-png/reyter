@@ -53,6 +53,7 @@ function fullName(v: string): boolean {
 
 export default function TtnCreate({
   order,
+  warnings = [],
   catalogue,
   cabinet,
   sender,
@@ -62,7 +63,10 @@ export default function TtnCreate({
   onDone,
   onClose
 }: {
+  /** Купівлю дають сюди вже звіреною: отримувач — з реєстру. */
   order: AdminOrder;
+  /** Чому цьому отримувачеві не можна вірити. */
+  warnings?: string[];
   /** Каталог: за ним визначається категорія товару, а отже й
    *  право на безкоштовну доставку. У самому замовленні лежить
    *  назва категорії, а не її код. */
@@ -216,6 +220,12 @@ export default function TtnCreate({
         </header>
 
         <div className="ttn-box">
+
+        {warnings.map((text) => (
+          <p className="ao-error" role="alert" key={text}>
+            {text}
+          </p>
+        ))}
 
         <div className="ttn-to">
           <span>

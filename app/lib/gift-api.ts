@@ -285,9 +285,26 @@ export async function giftList(
 
 export type GiftOp =
   /** Повернути на сертифікат; без суми — усе, що списали. */
-  | { op: 'back'; orderNum: string; amount?: number }
+  | {
+      op: 'back';
+      orderNum: string;
+      amount?: number;
+      /** Скільки вже повернуто на екрані менеджера. Не збіглось із
+       *  реєстром — той відмовить, а не поверне вдруге. */
+      returned: number;
+    }
   /** Списати з сертифіката за номером замовлення. */
-  | { op: 'apply'; orderNum: string; code: string; want: number }
+  | {
+      op: 'apply';
+      orderNum: string;
+      code: string;
+      /** Товари після знижок, без доставки. */
+      want: number;
+      shipping: number;
+      /** Рахунок замовлення: воркер погасить його або відмовить,
+       *  якщо за ним уже платять. */
+      previousInvoiceId: string;
+    }
   /** orderNum — номер КУПІВЛІ (G-…). */
   | { op: 'block' | 'unblock'; orderNum: string; note: string };
 
@@ -295,7 +312,7 @@ export async function giftSet(
   workerUrl: string,
   key: string,
   op: GiftOp
-): Promise<{ ok: boolean; error: string; cert?: GiftCert; spend?: GiftSpend }> {
+): Promise<{ ok: boolean; error: string; reason: string; lost: boolean; cert?: GiftCert; spend?: GiftSpend }> {
   const r = await ask(workerUrl, { ...op, type: 'gift-set', key });
   const ok = r.ok === true;
   const cert = toCert(r.cert);
@@ -303,6 +320,8 @@ export async function giftSet(
   return {
     ok,
     error: ok ? '' : str(r.error) || SILENT,
+    reason: ok ? '' : str(r.reason),
+    lost: r.lost === true,
     ...(cert.orderNum ? { cert } : {}),
     ...(spend.orderNum ? { spend } : {})
   };

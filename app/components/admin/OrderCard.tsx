@@ -19,7 +19,15 @@ import {
 } from '@/lib/admin/orders';
 import { label, parcelState, alarm, whenText, type Parcel, type ParcelStep, type SavedParcel } from '@/lib/admin/np';
 import { isPaid, payLabel, payTone, type PaySum, type PayStatus } from '@/lib/pay';
-import { buyView, giftBadge, giftNote, noParcel, orderMoney } from '@/lib/admin/gifts';
+import {
+  buyView,
+  giftAlarms,
+  giftBadge,
+  giftNote,
+  noParcel,
+  orderMoney,
+  trustedOrder
+} from '@/lib/admin/gifts';
 import { isGiftBuy } from '@/lib/gift';
 import type { GiftMap } from '@/lib/pay';
 import type { OrderItem } from '@/lib/types';
@@ -102,7 +110,8 @@ export default function OrderCard({
   onRefundExtra,
   onFindPay,
   gifts,
-  giftBusy,
+  twins,
+  moneyBusy,
   onGiftBack,
   onGiftApply,
   embedded,
@@ -151,8 +160,10 @@ export default function OrderCard({
   onFindPay?(): void;
   /** Що каже про сертифікати реєстр. null — не відповів. */
   gifts?: GiftMap | null;
-  /** Дія із сертифікатом у дорозі: кнопки чекають. */
-  giftBusy?: boolean;
+  /** Номери, під якими в базі більше ніж одне замовлення. */
+  twins?: ReadonlySet<string>;
+  /** Гроші в дорозі: усі кнопки, що їх рухають, чекають. */
+  moneyBusy?: boolean;
   /** Повернути на сертифікат. Без суми — усе списане. */
   onGiftBack?(amount?: number): void;
   /** Списати із сертифіката за кодом. */
@@ -169,13 +180,15 @@ export default function OrderCard({
 }) {
   const [open, setOpen] = useState(!!embedded);
   const st = o.status || 'new';
-  const c = o.customer ?? {};
+  // у купівлі сертифіката людина й телефон — з реєстру
+  const c = trustedOrder(o, gifts).customer ?? {};
   const next = nextStepOf(o as never);
   /* Купівля сертифіката — теж замовлення, але пакувати в ньому
      нічого, а в електронного немає й посилки. */
   const isGift = isGiftBuy(o);
   const online = noParcel(o);
   const buy = buyView(o, gifts);
+  const alarms = giftAlarms(o, gifts, twins);
   /* Гроші — за реєстром. Вписане в замовлення потрібне лише щоб
      помітити, коли вони розійшлись. */
   const cash = orderMoney(o, gifts, payMoney);
@@ -331,7 +344,9 @@ export default function OrderCard({
           {email ? (
             <>
               {' · '}
-              <a href={'mailto:' + email}>{email}</a>
+              {/* Реєстр пошти сюди не віддає: у купівлі вона — зі слів
+                  замовлення, і писати на неї дотиком не даємо. */}
+              {buy ? <span className="ao-muted">{email} (із замовлення)</span> : <a href={'mailto:' + email}>{email}</a>}
             </>
           ) : null}
 
@@ -377,6 +392,11 @@ export default function OrderCard({
 
       {open ? (
         <div className="ao-card__details">
+          {alarms.map((a) => (
+            <p className="ao-error gf-alarm" role="alert" key={a.mark}>
+              {a.text}
+            </p>
+          ))}
           {buy ? <GiftBlock o={o} buy={buy} offline={!gifts} /> : null}
 
           <div className="ao-card__items">
@@ -525,7 +545,7 @@ export default function OrderCard({
             {onRefundExtra && cash.extra > 0 ? (
               <span className="ao-pay__twice">
                 <b>Оплачено на {fmt(cash.extra)} грн більше, ніж до сплати</b>
-                <button className="btn btn--primary btn--sm" type="button" onClick={onRefundExtra}>
+                <button className="btn btn--primary btn--sm" type="button" disabled={moneyBusy} onClick={onRefundExtra}>
                   Повернути різницю
                 </button>
               </span>
@@ -543,7 +563,7 @@ export default function OrderCard({
                 <button
                   className="btn btn--primary btn--sm"
                   type="button"
-                  disabled={giftBusy}
+                  disabled={moneyBusy}
                   onClick={() => onGiftBack(st === 'cancelled' ? undefined : cash.over)}
                 >
                   Повернути на сертифікат
@@ -558,7 +578,7 @@ export default function OrderCard({
               <span className="ao-pay__twice">
                 <b>Оплачено {payTwice} рази — з покупця взяли зайве</b>
                 {onRefundDouble ? (
-                  <button className="btn btn--primary btn--sm" type="button" onClick={onRefundDouble}>
+                  <button className="btn btn--primary btn--sm" type="button" disabled={moneyBusy} onClick={onRefundDouble}>
                     Повернути зайве
                   </button>
                 ) : null}
@@ -590,7 +610,7 @@ export default function OrderCard({
                 </button>
               ) : null}
               {onPayBack && pay && isPaid(pay.state) ? (
-                <button className="btn btn--ghost btn--sm ao-danger" type="button" onClick={onPayBack}>
+                <button className="btn btn--ghost btn--sm ao-danger" type="button" disabled={moneyBusy} onClick={onPayBack}>
                   Повернути кошти
                 </button>
               ) : null}
@@ -599,7 +619,7 @@ export default function OrderCard({
               st !== 'done' &&
               st !== 'cancelled' &&
               ['none', 'missing', 'back'].includes(cash.state) ? (
-                <button className="btn btn--ghost btn--sm" type="button" disabled={giftBusy} onClick={onGiftApply}>
+                <button className="btn btn--ghost btn--sm" type="button" disabled={moneyBusy} onClick={onGiftApply}>
                   Списати з сертифіката
                 </button>
               ) : null}
@@ -607,7 +627,7 @@ export default function OrderCard({
                 <button
                   className="btn btn--ghost btn--sm ao-danger"
                   type="button"
-                  disabled={giftBusy}
+                  disabled={moneyBusy}
                   onClick={() => onGiftBack()}
                 >
                   Повернути на сертифікат

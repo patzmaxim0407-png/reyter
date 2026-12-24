@@ -15,7 +15,7 @@ import {
 } from '@/lib/admin/orders';
 import type { Catalogue } from '@/lib/catalog';
 import { shortLabel, alarm, parcelState, type Parcel } from '@/lib/admin/np';
-import { giftBadge, noParcel, orderMoney } from '@/lib/admin/gifts';
+import { giftAlarms, giftBadge, noParcel, orderMoney, trustedOrder } from '@/lib/admin/gifts';
 import { isGiftBuy } from '@/lib/gift';
 import { payLabel, payTone, type GiftMap, type PaySum, type PayStatus } from '@/lib/pay';
 
@@ -56,7 +56,8 @@ export default function OrdersQueue({
   onRefundExtra,
   onFindPay,
   gifts,
-  giftBusy,
+  twins,
+  moneyBusy,
   onGiftBack,
   onGiftApply,
   onStatus,
@@ -75,7 +76,7 @@ export default function OrdersQueue({
   /** Що каже банк про оплату цього замовлення. */
   payOf?(o: AdminOrder): PayStatus | undefined;
   onPayLink?(o: AdminOrder): void;
-  onPayBack?(o: AdminOrder, paid: number): void;
+  onPayBack?(o: AdminOrder): void;
   onReceipt?(o: AdminOrder): void;
   onSendReceipt?(o: AdminOrder): void;
   /** Скільки успішних оплат за цим замовленням. Більше однієї —
@@ -87,8 +88,10 @@ export default function OrdersQueue({
   onFindPay?(o: AdminOrder): void;
   /** Що каже про сертифікати реєстр. null — не відповів. */
   gifts?: GiftMap | null;
-  /** Дія із сертифікатом у дорозі: кнопки чекають. */
-  giftBusy?: boolean;
+  /** Номери, під якими в базі більше ніж одне замовлення. */
+  twins?: ReadonlySet<string>;
+  /** Гроші в дорозі: усі кнопки, що їх рухають, чекають. */
+  moneyBusy?: boolean;
   onGiftBack?(o: AdminOrder, amount?: number): void;
   onGiftApply?(o: AdminOrder): void;
   onStatus(o: AdminOrder, next: string): void | Promise<void>;
@@ -151,7 +154,7 @@ export default function OrdersQueue({
             >
               <OrderRow
                 num={order.num || ''}
-                name={String((order.customer as Record<string, unknown>)?.name ?? '')}
+                name={String((trustedOrder(order, gifts).customer as Record<string, unknown>)?.name ?? '')}
                 place={placeOf(order)}
                 /* Смуга каже, ЩО робити, а значок — на чому саме
                    замовлення стоїть. Доти в черзі його не було
@@ -178,6 +181,7 @@ export default function OrdersQueue({
                   const r = payOf?.(order);
                   return r ? { text: payLabel(r.state), tone: payTone(r.state) } : undefined;
                 })()}
+                alarms={giftAlarms(order, gifts, twins)}
                 meta={task.why}
                 sum={order.total || 0}
                 tone={task.urgency}
@@ -211,11 +215,7 @@ export default function OrdersQueue({
                     parcel={parcels.get(String(order.ttn || '').trim())}
                     pay={payOf ? payOf(order) : undefined}
                     onPayLink={onPayLink ? () => onPayLink(order) : undefined}
-                    onPayBack={
-                      onPayBack
-                        ? () => onPayBack(order, payOf?.(order)?.amount ?? order.total ?? 0)
-                        : undefined
-                    }
+                    onPayBack={onPayBack ? () => onPayBack(order) : undefined}
                     onReceipt={onReceipt ? () => onReceipt(order) : undefined}
                     onSendReceipt={onSendReceipt ? () => onSendReceipt(order) : undefined}
                     payTwice={payTwice ? payTwice(order) : 0}
@@ -224,7 +224,8 @@ export default function OrdersQueue({
                     onRefundExtra={onRefundExtra ? () => onRefundExtra(order) : undefined}
                     onFindPay={onFindPay ? () => onFindPay(order) : undefined}
                     gifts={gifts}
-                    giftBusy={giftBusy}
+                    twins={twins}
+                    moneyBusy={moneyBusy}
                     onGiftBack={onGiftBack ? (n) => onGiftBack(order, n) : undefined}
                     onGiftApply={onGiftApply ? () => onGiftApply(order) : undefined}
                     onStatus={(next) => onStatus(order, next)}

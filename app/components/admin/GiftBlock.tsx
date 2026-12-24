@@ -54,8 +54,17 @@ export function GiftCode({ code }: { code: string }) {
 }
 
 /** Куди надіслати електронний: посилання, щойно його можна скласти. */
-export function GiftContact({ via, at }: { via?: GiftVia; at?: string }) {
-  const href = contactLink(via, at);
+export function GiftContact({
+  via,
+  at,
+  verified = true
+}: {
+  via?: GiftVia;
+  at?: string;
+  /** Контакт не з реєстру: показуємо, але «написати» не даємо. */
+  verified?: boolean;
+}) {
+  const href = verified ? contactLink(via, at) : '';
   const how = via ? VIA_TITLE[via] : '';
   if (!at) return <span>{how || 'не вказано'}</span>;
   return (
@@ -117,7 +126,11 @@ export default function GiftBlock({
         </dd>
         <dt>{online ? 'Надіслати' : 'Куди'}</dt>
         <dd>
-          {online ? <GiftContact via={buy.via} at={buy.at} /> : addressLine(o.customer as never) || '—'}
+          {online ? (
+            <GiftContact via={buy.via} at={buy.at} verified={buy.verified} />
+          ) : (
+            addressLine(o.customer as never) || '—'
+          )}
         </dd>
         {!online ? (
           <>
@@ -147,8 +160,11 @@ export default function GiftBlock({
         ) : null}
       </dl>
 
-      {buy.mismatch ? (
-        <p className="ao-note ao-note--gap">Перевірити вручну: {buy.mismatch}</p>
+      {!buy.verified ? (
+        <p className="ao-note ao-note--gap">
+          Не звірено з реєстром: імʼя, контакт і отримувач — із замовлення. Перш ніж надсилати код,
+          звірте їх у «Промокоди → Сертифікати».
+        </p>
       ) : null}
       {buy.state === 'active' && o.status === 'cancelled' ? (
         <p className="ao-note ao-note--gap">

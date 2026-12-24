@@ -328,7 +328,7 @@ same('виписка з реєстром', (await reply({ ok: true, map: {}, gif
   certs: { 'G-1': { code: null, nominal: '1000', left: 1000, state: '?', kind: 'online', toName: 'О' }, 'G-2': null },
   spends: { 'R-1': { code: CODE, off: 700, returned: 0, due: 300, state: '?' } } } }, () => payMap(URL_, 'k'))).gifts, {
   certs: { 'G-1': { code: '', nominal: 1000, left: 1000, state: 'waiting', kind: 'online', toName: 'О', note: '' } },
-  spends: { 'R-1': { code: CODE, off: 700, returned: 0, due: 300, state: 'held' } }
+  spends: { 'R-1': { code: CODE, off: 700, returned: 0, due: 300, state: 'held', tail: '' } }
 });
 
 const want = { orderNum: 'G-1', nominal: 1000, kind: 'print' as const, toName: 'О', who: 'self' as const, shipping: 0, buyer, delivery: 'Київ' };
@@ -353,8 +353,8 @@ ok('список: криві рядки випадають, решта ціла'
 ok('список: час — рядком ISO', list.certs[0].made === '2026-12-24T00:00:00.000Z');
 const denied = await reply({ ok: false, error: 'Немає доступу' }, () => giftList(URL_, ''));
 ok('список: без ключа — помилка', !denied.ok && denied.error === 'Немає доступу' && denied.certs.length === 0);
-const back = await reply({ ok: true, spend: { orderNum: 'R-1', amount: 700, returned: 700, state: 'back' } }, () => giftSet(URL_, 'k', { op: 'back', orderNum: 'R-1' }));
-same('дія менеджера', JSON.parse(sent), { op: 'back', orderNum: 'R-1', type: 'gift-set', key: 'k' });
+const back = await reply({ ok: true, spend: { orderNum: 'R-1', amount: 700, returned: 700, state: 'back' } }, () => giftSet(URL_, 'k', { op: 'back', orderNum: 'R-1', returned: 0 }));
+same('дія менеджера', JSON.parse(sent), { op: 'back', orderNum: 'R-1', returned: 0, type: 'gift-set', key: 'k' });
 ok('…і відповідь', back.ok && back.spend?.returned === 700 && !back.cert);
 
 /* ---------- Памʼять пристрою ---------- */

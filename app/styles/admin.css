@@ -7656,6 +7656,20 @@ label.a-promo-product i {
 .gf-spends li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 44px; padding: 5px 0; border-bottom: 1px solid var(--c-line); }
 .gf-spends span { flex: 1 1 160px; color: var(--c-muted); }
 .gf-spends b { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.gf-spends .is-lost { margin: 4px 0; padding: 8px 10px; border: 1px solid #f3b8b2; border-radius: 10px; background: #fdecea; }
+.gf-spends em { display: block; color: #b3261e; font-style: normal; font-weight: 700; }
+
+.gf-lost { display: grid; gap: 8px; }
+.gf-lost ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.gf-lost li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-weight: 500; }
+.gf-lost li span { flex: 1 1 240px; }
+.gf-alarm { margin: 0; }
+/* Тривогу читають цілою: обрізана крапками вона нікого не спинить. */
+.gf-mark { white-space: normal; }
+/* І не витісняє з рядка «куди»: зайве переносимо вниз. */
+@media (min-width: 721px) {
+  .aq-row__why:has(.gf-mark) { max-width: 430px; }
+}
 .gf-trouble { display: grid; justify-items: center; gap: 12px; }
 .gf-trouble p { margin: 0; }
 

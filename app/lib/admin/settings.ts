@@ -662,6 +662,19 @@ export interface TestResult {
  *  у базу він не потрапляє навіть випадково. */
 export const KEY_WORKER = 'reyter:workerKey';
 
+/** Адреса воркера й ключ до нього. Свій ключ із цього браузера
+ *  важить більше; немає — беремо спільний із налаштувань. */
+export async function workerAccess(db: Firestore): Promise<{ url: string; key: string }> {
+  const set = ((await loadAdminSettings(db)) || {}) as Record<string, unknown>;
+  let own = '';
+  try {
+    own = (localStorage.getItem(KEY_WORKER) || '').trim();
+  } catch {
+    /* приватне вікно — лишається спільний ключ */
+  }
+  return { url: String(set.workerUrl || ''), key: own || String(set.adminKey || '').trim() };
+}
+
 async function callAdmin(
   s: TestSettings,
   body: Record<string, unknown>,

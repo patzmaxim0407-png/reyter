@@ -6,6 +6,7 @@ import { useAsk } from './AskProvider';
 import { useToast } from '../Toasts';
 import { fmt } from '@/lib/catalog';
 import { db } from '@/lib/firebase';
+import { collection, getDocsFromServer, query, where } from 'firebase/firestore';
 import { giftList, giftSet, type GiftCert, type GiftOp, type GiftSpend, type GiftTotals } from '@/lib/gift-api';
 import {
   CERT_GROUPS,
@@ -13,11 +14,14 @@ import {
   certGroup,
   findCerts,
   listTrouble,
+  lostSpends,
   patchCerts,
+  spendsToCheck,
   type CertGroup
 } from '@/lib/admin/gifts';
 import { PAGE_SIZE, logGift, type GiftLogEntry } from '@/lib/admin/orders';
-import { KEY_WORKER, loadAdminSettings } from '@/lib/admin/settings';
+import { ORDERS_COL } from '@/lib/admin/live';
+import { workerAccess } from '@/lib/admin/settings';
 
 /* ============================================================
    Сертифікати
@@ -45,16 +49,8 @@ export default function GiftsAdmin({ by }: { by: string }) {
       return;
     }
     let alive = true;
-    void loadAdminSettings(d).then((s) => {
-      if (!alive) return;
-      const set = (s || {}) as Record<string, string>;
-      let own = '';
-      try {
-        own = localStorage.getItem(KEY_WORKER) || '';
-      } catch {
-        /* приватне вікно — лишається спільний ключ */
-      }
-      setAccess({ url: String(set.workerUrl || ''), key: own || String(set.adminKey || '') });
+    void workerAccess(d).then((a) => {
+      if (alive) setAccess(a);
     });
     return () => {
       alive = false;
@@ -82,14 +78,44 @@ export default function GiftsAdmin({ by }: { by: string }) {
     return () => document.removeEventListener('visibilitychange', wake);
   }, [refresh]);
 
+  /* Списання без замовлення: людина закрила вкладку, перш ніж сайт
+     його записав. Питаємо базу прямо про ці номери, а не шукаємо в
+     завантаженому списку: там лише найновіші, і давнє замовлення
+     здалось би зниклим. База не відповіла — мовчимо. */
+  const [missing, setMissing] = useState<ReadonlySet<string>>(() => new Set());
+  const present = useRef(new Set<string>());
+  const certs = load.kind === 'ok' ? load.certs : null;
+  useEffect(() => {
+    const d = db();
+    if (!certs || !d) return;
+    let alive = true;
+    void (async () => {
+      const nums = spendsToCheck(certs, new Date()).filter((x) => !present.current.has(x));
+      try {
+        for (let i = 0; i < nums.length; i += 30) {
+          const snap = await getDocsFromServer(
+            query(collection(d, ORDERS_COL), where('num', 'in', nums.slice(i, i + 30)))
+          );
+          snap.docs.forEach((x) => present.current.add(String(x.data().num)));
+        }
+        if (alive) setMissing(new Set(nums.filter((x) => !present.current.has(x))));
+      } catch {
+        /* немає звʼязку чи прав — це не «замовлення немає» */
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [certs]);
+
   const act = useCallback(
     async (op: GiftOp) => {
-      if (!access) return { ok: false, error: 'Немає доступу до воркера' };
+      if (!access) return { ok: false, error: 'Немає доступу до воркера', reason: '', lost: false };
       const r = await giftSet(access.url, access.key, op);
       /* Суми — з відповіді, одразу: список міг би й не дійти, а
          стара сума поруч із живою кнопкою просить натиснути ще. */
       if (r.ok) setLoad((l) => (l.kind === 'ok' ? { ...l, certs: patchCerts(l.certs, r.cert, r.spend) } : l));
-      return { ok: r.ok, error: r.error };
+      return { ok: r.ok, error: r.error, reason: r.reason, lost: r.lost };
     },
     [access]
   );
@@ -102,19 +128,24 @@ export default function GiftsAdmin({ by }: { by: string }) {
     [by]
   );
 
-  return <GiftsView load={load} onRefresh={refresh} act={act} log={log} />;
+  return <GiftsView load={load} missing={missing} onRefresh={refresh} act={act} log={log} />;
 }
+
+const NONE: ReadonlySet<string> = new Set();
 
 /** Сам екран — окремо від того, звідки беруться дані. */
 export function GiftsView({
   load,
+  missing = NONE,
   onRefresh,
   act,
   log
 }: {
   load: Load;
+  /** Номери, яких у базі точно немає. */
+  missing?: ReadonlySet<string>;
   onRefresh(): void | Promise<void>;
-  act(op: GiftOp): Promise<{ ok: boolean; error: string }>;
+  act(op: GiftOp): Promise<{ ok: boolean; error: string; reason: string; lost: boolean }>;
   log(num: string, op: GiftLogEntry['op'], amount: number): Promise<void>;
 }) {
   const ask = useAsk();
@@ -142,7 +173,13 @@ export function GiftsView({
     try {
       const r = await act(op);
       if (!r.ok) {
-        toast('Не вийшло. ' + r.error);
+        toast(
+          r.lost
+            ? 'Відповідь не дійшла. Перевірте суми на сертифікаті, перш ніж повторювати'
+            : 'Не вийшло. ' + r.error
+        );
+        // на екрані старі числа — показуємо свіжі, а не просимо оновити
+        if (r.lost || r.reason === 'stale') await onRefresh();
         return;
       }
       toast(done, 'success');
@@ -162,7 +199,10 @@ export function GiftsView({
       title: 'Повернути гроші на ' + c.code + '?',
       text:
         'За замовлення №' + s.orderNum + ' списано ' + fmt(max) + ' грн. Порожнє поле — повернути всі ' +
-        fmt(max) + ' грн; щоб повернути частину, впишіть суму.',
+        fmt(max) + ' грн; щоб повернути частину, впишіть суму.' +
+        (missing.has(s.orderNum) && s.due
+          ? '\n\nЩе ' + fmt(s.due) + ' грн покупець доплатив карткою — їх поверніть окремо, у кабінеті банку.'
+          : ''),
       okText: 'Повернути',
       danger: true,
       input: '',
@@ -173,7 +213,7 @@ export function GiftsView({
     const part = answer.trim() ? askedSum(answer, max) : max;
     if (!part) return toast('Впишіть цілу суму від 1 до ' + fmt(max) + ' грн');
     await run(
-      { op: 'back', orderNum: s.orderNum, ...(part < max ? { amount: part } : {}) },
+      { op: 'back', orderNum: s.orderNum, returned: s.returned, ...(part < max ? { amount: part } : {}) },
       part,
       fmt(part) + ' грн повернуто на ' + c.code + ' ✓'
     );
@@ -233,8 +273,32 @@ export function GiftsView({
   }
 
   const { totals } = load;
+  const lost = lostSpends(load.certs, missing);
   return (
     <>
+      {lost.length ? (
+        <div className="ao-error gf-lost" role="alert">
+          <b>Гроші із сертифіката списано, а замовлення немає в базі — поверніть їх</b>
+          <ul>
+            {lost.map(({ cert, spend }) => (
+              <li key={spend.orderNum}>
+                <span>
+                  №{spend.orderNum} · {cert.code} · {fmt(spend.amount - spend.returned)} грн
+                  {cert.info.buyer.phone ? ' · купив ' + cert.info.buyer.phone : ''}
+                </span>
+                <button
+                  className="btn btn--primary btn--sm"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void onBack(cert, spend)}
+                >
+                  Повернути {fmt(spend.amount - spend.returned)} грн
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       <div className="ao-stats">
         <div className="ao-stat">
           <b>{fmt(totals.sold)} грн</b>
@@ -291,6 +355,7 @@ export function GiftsView({
               <CertCard
                 key={c.orderNum}
                 c={c}
+                missing={missing}
                 busy={busy}
                 onBack={(s) => void onBack(c, s)}
                 onBlock={() => void onBlock(c)}
@@ -336,12 +401,14 @@ function dayOf(iso: string): string {
 
 function CertCard({
   c,
+  missing,
   busy,
   onBack,
   onBlock,
   onUnblock
 }: {
   c: GiftCert;
+  missing: ReadonlySet<string>;
   busy: boolean;
   onBack(s: GiftSpend): void;
   onBlock(): void;
@@ -417,9 +484,11 @@ function CertCard({
         <ul className="gf-spends" aria-label="Історія списань">
           {c.spends.map((s) => {
             const net = Math.max(0, s.amount - s.returned);
+            const lost = s.state === 'spent' && net > 0 && missing.has(s.orderNum);
             return (
-              <li key={s.orderNum}>
-                <a href={orderHref(s.orderNum)}>№{s.orderNum}</a>
+              <li key={s.orderNum} className={lost ? 'is-lost' : undefined}>
+                {/* посилання вело б у порожній пошук */}
+                {lost ? <b>№{s.orderNum}</b> : <a href={orderHref(s.orderNum)}>№{s.orderNum}</a>}
                 <span>
                   {s.state === 'held'
                     ? 'чекає доплати ' + fmt(s.due) + ' грн'
@@ -429,11 +498,12 @@ function CertCard({
                         ? 'списано, ' + fmt(s.returned) + ' грн повернуто'
                         : 'списано'}
                   {dayOf(s.changed || s.made) ? ' · ' + dayOf(s.changed || s.made) : ''}
+                  {lost ? <em>Замовлення немає в базі — поверніть гроші на сертифікат</em> : null}
                 </span>
                 <b>{fmt(s.state === 'back' ? s.amount : net)} грн</b>
                 {s.state === 'spent' && net > 0 ? (
                   <button
-                    className="btn btn--ghost btn--sm"
+                    className={'btn btn--sm ' + (lost ? 'btn--primary' : 'btn--ghost')}
                     type="button"
                     disabled={busy}
                     onClick={() => onBack(s)}

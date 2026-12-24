@@ -59,7 +59,7 @@ import {
 import { t as ui } from '../i18n';
 import { buildMessage, orderNumber, type Confirm, type Customer, type Order } from '../order';
 import type { GiftMap } from '../pay';
-import { buyView, cashOf, hasOwnAddress, noParcel, orderMoney, searchCode } from './gifts';
+import { buyView, cashOf, giftAlarms, hasOwnAddress, noParcel, orderMoney, searchCode, trustedOrder } from './gifts';
 import {
   promoCheck,
   promoMessage,
@@ -769,8 +769,9 @@ export function inPeriod(
  *  номер, імʼя, телефон, пошта, ТТН, місто, відділення, промокод і
  *  назви товарів — одним рядком. За кодом сертифіката знаходимо і
  *  купівлю, і всі замовлення, які ним оплатили. */
-export function matchesSearch(o: AdminOrder, search: string, gifts?: GiftMap | null): boolean {
+export function matchesSearch(raw: AdminOrder, search: string, gifts?: GiftMap | null): boolean {
   if (!search) return true;
+  const o = trustedOrder(raw, gifts);
   const q = search.toLowerCase();
   const c = o.customer || {};
   const items = (o.items || []).map((i) => i.name + ' ' + i.id).join(' ');
@@ -1781,7 +1782,9 @@ export const CSV_HEAD = [
 
 /** Що сказати про сертифікат у таблиці й на папері. Код купівлі
  *  сюди не потрапляє: файл із кодами — це файл із грошима. */
-export function giftText(o: AdminOrder, gifts?: GiftMap | null): string {
+export function giftText(raw: AdminOrder, gifts?: GiftMap | null): string {
+  const o = trustedOrder(raw, gifts);
+  const alarm = giftAlarms(raw, gifts).map((a) => ' — УВАГА: ' + a.mark.toLowerCase()).join('');
   const buy = buyView(o, gifts);
   if (buy) {
     const to = giftSendLine(buy, addressLine(o.customer), (k) => ui(k, 'uk'));
@@ -1789,7 +1792,9 @@ export function giftText(o: AdminOrder, gifts?: GiftMap | null): string {
       ui(buy.kind === 'online' ? 'gift.kindOnline' : 'gift.kindPrint', 'uk') +
       ' сертифікат на ' + fmt(buy.nominal) + ' грн' +
       (buy.toName ? ', на імʼя ' + buy.toName : '') +
-      (to ? ' → ' + to : '')
+      (to ? ' → ' + to : '') +
+      (buy.verified ? '' : ' (не звірено з реєстром)') +
+      alarm
     );
   }
   const m = orderMoney(o, gifts);
@@ -1801,7 +1806,8 @@ export function giftText(o: AdminOrder, gifts?: GiftMap | null): string {
       ? 'вписано ' + fmt(m.claimed) + ' грн, з реєстром не звірено'
       : m.state === 'back'
         ? 'повернуто на сертифікат'
-        : 'не підтверджено')
+        : 'не підтверджено') +
+    alarm
   );
 }
 
@@ -1817,7 +1823,7 @@ export function exportList(list: AdminOrder[], selection: ReadonlySet<string>): 
  *  тут би вийшов файл із самих назв колонок. */
 export function exportCSV(list: AdminOrder[], c: Catalogue, gifts?: GiftMap | null): string {
   const rows = list.map((o) => {
-    const cu = o.customer || {};
+    const cu = trustedOrder(o, gifts).customer || {};
     const items = (o.items || [])
       .map(
         (i) =>
@@ -1898,7 +1904,7 @@ export function printOrders(
   gifts?: GiftMap | null
 ): PrintOrder[] {
   return list.map((o) => {
-    const cu = o.customer || {};
+    const cu = trustedOrder(o, gifts).customer || {};
     return {
       num: o.num || '',
       date: orderDate(o).toLocaleString('uk-UA'),

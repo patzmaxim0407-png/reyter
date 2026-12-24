@@ -54,6 +54,7 @@ export default function OrderRow({
   badge,
   parcel,
   pay,
+  alarms,
   sum,
   tone = 0,
   action,
@@ -75,6 +76,8 @@ export default function OrderRow({
   /** Оплата: те саме, що каже банк. Найважливіша новина в рядку —
    *  без грошей замовлення не збирають. */
   pay?: { text: string; tone: 0 | 1 | 2 };
+  /** Чому цьому замовленню не можна вірити: червоним, першими. */
+  alarms?: { mark: string; text: string }[];
   sum: number;
   /** 0 — спокій, 1 — увага, 2 — горить. */
   tone?: 0 | 1 | 2;
@@ -124,6 +127,11 @@ export default function OrderRow({
           {shortLabel(place) || '—'}
         </span>
         <span className="aq-row__why">
+          {alarms?.map((a) => (
+            <b className="aq-badge pay pay-2 gf-mark" title={a.text} key={a.mark}>
+              {a.mark}
+            </b>
+          ))}
           {badge ? <b className={'aq-badge st-' + badge.id}>{badge.title}</b> : null}
           {pay ? <b className={'aq-badge pay pay-' + pay.tone}>{pay.text}</b> : null}
           {parcel ? (

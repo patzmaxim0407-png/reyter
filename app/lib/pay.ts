@@ -15,7 +15,7 @@
    покупець і так бачить на сторінці подяки.
    ============================================================ */
 
-import { giftMoney, giftNormalize, type GiftKind } from './gift';
+import { giftMoney, giftNormalize, type GiftKind, type GiftVia, type GiftWho } from './gift';
 import { normalizeUrl } from './notify';
 import type { MetaBrowserContext } from './meta';
 import type { Lang } from './types';
@@ -104,7 +104,8 @@ export async function ask(url: string, body: Record<string, unknown>): Promise<R
     if (!data || typeof data !== 'object') throw new Error('не обʼєкт');
     return data as Record<string, unknown>;
   } catch {
-    return { ok: false, error: 'Немає звʼязку з платіжним сервісом' };
+    // lost: запит міг дійти й виконатись — не знаємо, а не «не вийшло»
+    return { ok: false, lost: true, error: 'Немає звʼязку з платіжним сервісом' };
   }
 }
 
@@ -210,18 +211,36 @@ export async function orderPaid(
   };
 }
 
+/** Що стало із сертифікатом після повернення грошей за нього. */
+export interface RefundGift {
+  state: 'active' | 'blocked';
+  note: string;
+}
+
 /** Повернути кошти. Без суми — повертається все. Тільки з адмінки. */
 export async function payRefund(
   workerUrl: string,
   key: string,
-  invoiceId: string,
-  amount = 0
-): Promise<{ ok: boolean; state: PayState; error: string }> {
-  const r = await ask(workerUrl, { type: 'pay-refund', key, invoiceId, amount });
+  input: { invoiceId: string; orderNum: string; amount?: number }
+): Promise<{ ok: boolean; state: PayState; error: string; lost: boolean; gift?: RefundGift }> {
+  const r = await ask(workerUrl, {
+    type: 'pay-refund',
+    key,
+    invoiceId: input.invoiceId,
+    amount: input.amount || 0,
+    /* За номером воркер бачить, що це купівля сертифіката, і
+       закриває код ще до запиту в банк. */
+    orderNum: input.orderNum
+  });
+  const g = r.gift as Record<string, unknown> | undefined;
   return {
     ok: r.ok === true,
     state: (String(r.status || '') as PayState) || '',
-    error: String(r.error || '')
+    error: String(r.error || ''),
+    lost: r.lost === true,
+    ...(g?.state === 'active' || g?.state === 'blocked'
+      ? { gift: { state: g.state, note: String(g.note || '') } }
+      : {})
   };
 }
 
@@ -322,6 +341,35 @@ export async function payReceiptSend(
   return { ok: r.ok === true, error: String(r.error || '') };
 }
 
+/** Оплата так, як її памʼятає банк. */
+export interface FoundPay {
+  invoiceId: string;
+  status: PayState;
+  amount: number;
+  /** Скільки з цієї суми вже повернули. */
+  refunded: number;
+  at: string;
+  card: string;
+}
+
+/** Оплати, з яких ще є що повертати, — найновіша перша. Номер
+ *  рахунку в замовленні для цього не годиться: покупець міг
+ *  повернутись із банку й заплатити за іншим, а записаний тоді
+ *  давно погашений.
+ *
+ *  foreign — рахунки, записані за іншими замовленнями: трицифрові
+ *  номери часом збігаються, і гроші сусіда звідси не повертають. */
+export function refundable(
+  found: FoundPay[],
+  foreign?: ReadonlySet<string>
+): (FoundPay & { left: number })[] {
+  return found
+    .filter((x) => x.status === 'success' && x.invoiceId && !foreign?.has(x.invoiceId))
+    .map((x) => ({ ...x, left: Math.max(0, x.amount - (x.refunded || 0)) }))
+    .filter((x) => x.left > 0)
+    .sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
+}
+
 /** Знайти оплату за номером замовлення. Рятунок на випадок, коли
  *  номер рахунку в замовленні не той: банк памʼятає всі платежі
  *  й знає номер замовлення в полі reference. */
@@ -331,28 +379,13 @@ export async function payFind(
   orderNum: string
 ): Promise<{
   ok: boolean;
-  found: {
-    invoiceId: string;
-    status: PayState;
-    amount: number;
-    /** Скільки з цієї суми вже повернули. */
-    refunded: number;
-    at: string;
-    card: string;
-  }[];
+  found: FoundPay[];
   error: string;
 }> {
   const r = await ask(workerUrl, { type: 'pay-find', key, orderNum });
   return {
     ok: r.ok === true,
-    found: (Array.isArray(r.found) ? r.found : []) as {
-      invoiceId: string;
-      status: PayState;
-      amount: number;
-      refunded: number;
-      at: string;
-      card: string;
-    }[],
+    found: (Array.isArray(r.found) ? r.found : []) as FoundPay[],
     error: String(r.error || '')
   };
 }
@@ -393,6 +426,17 @@ export interface GiftMapCert {
   kind: GiftKind;
   toName: string;
   note: string;
+  /** Хто купив і кому слати. Немає — воркер ще старий, і звірити
+   *  замовлення нема з чим. */
+  owner?: GiftOwner;
+}
+
+export interface GiftOwner {
+  who: GiftWho;
+  via?: GiftVia;
+  at: string;
+  buyer: { name: string; phone: string };
+  receiver?: { name: string; phone: string };
 }
 
 /** Списання за номером замовлення, яке ним оплатили. */
@@ -402,6 +446,8 @@ export interface GiftMapSpend {
   returned: number;
   due: number;
   state: GiftSpendState;
+  /** Останні цифри телефону, з якого платили; '' — невідомо. */
+  tail: string;
 }
 
 export interface GiftMap {
@@ -418,6 +464,27 @@ function rowsOf<T>(v: unknown, read: (row: Record<string, unknown>) => T): Recor
   return out;
 }
 
+const VIAS: readonly unknown[] = ['email', 'telegram', 'whatsapp', 'viber'];
+
+function personOf(v: unknown): { name: string; phone: string } {
+  const p = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
+  return { name: String(p.name || '').trim(), phone: String(p.phone || '').trim() };
+}
+
+function ownerOf(c: Record<string, unknown>): { owner?: GiftOwner } {
+  if (!c.buyer || typeof c.buyer !== 'object') return {};
+  const receiver = personOf(c.receiver);
+  return {
+    owner: {
+      who: c.who === 'other' ? 'other' : 'self',
+      ...(VIAS.includes(c.via) ? { via: c.via as GiftVia } : {}),
+      at: String(c.at || '').trim(),
+      buyer: personOf(c.buyer),
+      ...(receiver.name || receiver.phone ? { receiver } : {})
+    }
+  };
+}
+
 function giftMap(v: unknown): GiftMap | null {
   if (!v || typeof v !== 'object') return null;
   const g = v as Record<string, unknown>;
@@ -429,14 +496,16 @@ function giftMap(v: unknown): GiftMap | null {
       state: certState(c.state),
       kind: c.kind === 'online' ? 'online' : 'print',
       toName: String(c.toName || ''),
-      note: String(c.note || '')
+      note: String(c.note || ''),
+      ...ownerOf(c)
     })),
     spends: rowsOf(g.spends, (s) => ({
       code: giftNormalize(s.code),
       off: giftMoney(s.off),
       returned: giftMoney(s.returned),
       due: giftMoney(s.due),
-      state: spendState(s.state)
+      state: spendState(s.state),
+      tail: String(s.tail || '').replace(/\D/g, '')
     }))
   };
 }

@@ -63,12 +63,19 @@ import {
 import { parcelWeight } from '@/lib/customs';
 import {
   backQuestion,
+  LOST_GIFT,
+  buyVerified,
   buyView,
+  giftAlarms,
   giftBadge,
   noParcel,
   orderMoney,
   readyToConfirm,
-  refundWarning
+  refundGiftText,
+  refundSaidText,
+  refundWarning,
+  trustedOrder,
+  twinNums
 } from '@/lib/admin/gifts';
 import { giftNormalize, isGiftBuy } from '@/lib/gift';
 import { giftCheck, giftSet, type GiftSpend } from '@/lib/gift-api';
@@ -76,9 +83,11 @@ import {
   payLabel,
   payStatus,
   payTone,
+  type FoundPay,
   type GiftMap,
   type PaySum,
-  type PayStatus
+  type PayStatus,
+  type RefundGift
 } from '@/lib/pay';
 import type { OrderStatus, Stock } from '@/lib/types';
 
@@ -86,6 +95,20 @@ import type { OrderStatus, Stock } from '@/lib/types';
  *  додати новий і забути про нього в одному з чотирьох місць
  *  стало неможливо. */
 type View = 'queue' | 'archive' | 'insights' | 'clients';
+
+/** Попередня дія з грошима ще йде: про це вже сказано тостом. */
+const BUSY = { rows: [] as (FoundPay & { left: number })[], error: 'busy' };
+
+/** Оплата одним рядком — щоб менеджер упізнав саме її. */
+function payLine(x: { invoiceId: string; left: number; at: string; card: string }): string {
+  const at = new Date(x.at);
+  const when = x.at && !Number.isNaN(at.getTime())
+    ? at.toLocaleString('uk-UA', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+    : '';
+  return [fmt(x.left) + ' грн', when, x.card && 'картка ' + x.card, 'рахунок ' + x.invoiceId]
+    .filter(Boolean)
+    .join(' · ');
+}
 
 /* ============================================================
    Замовлення
@@ -185,6 +208,9 @@ export default function OrdersAdmin() {
      питали, null — не відповів. Обидва означають «не знаємо», і
      жодне не означає «сертифіката немає». */
   const [gifts, setGifts] = useState<GiftMap | null | undefined>(undefined);
+  /* Номер, під яким у базі два замовлення з грошима сертифіката:
+     одне з них могли вписати чужі руки. */
+  const twins = useMemo(() => twinNums(orders, gifts), [orders, gifts]);
   const now = new Date();
   const scope = useMemo(
     () => periodOrders(orders, f, now).filter((o) => matchesSearch(o, f.search, gifts)),
@@ -415,10 +441,35 @@ export default function OrdersAdmin() {
      покупець отримав на сайті, наступні виставляв менеджер. Новий
      гасить попередній, але вже оплачений лишається оплаченим, і
      менеджер має його бачити, а не порожнє місце. */
-  const invoicesOf = useCallback((o: AdminOrder) => {
-    const all = [String(o.payInvoiceId || ''), ...(o.payAll ?? []).map(String)];
-    return [...new Set(all.filter(Boolean))];
-  }, []);
+  const ownInvoices = useCallback(
+    (o: AdminOrder) => [
+      ...new Set([String(o.payInvoiceId || ''), ...(o.payAll ?? []).map(String)].filter(Boolean))
+    ],
+    []
+  );
+
+  /* Гроші за всіма замовленнями очима банку; наповнює обхід нижче. */
+  const [money, setMoney] = useState<Record<string, PaySum>>({});
+
+  /** Скільки замовлень стоїть під номером. */
+  const perNum = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const o of orders) m.set(String(o.num || ''), (m.get(String(o.num || '')) ?? 0) + 1);
+    return m;
+  }, [orders]);
+
+  /* І рахунок, про який замовлення не знає: покупець вийшов із
+     банку, натиснув «Оплатити» ще раз і заплатив за новим. Банк
+     памʼятає його за номером замовлення. Де під номером стоять
+     двоє, не гадаємо, чиї то гроші. */
+  const invoicesOf = useCallback(
+    (o: AdminOrder) => {
+      const num = String(o.num || '');
+      const bank = num && perNum.get(num) === 1 ? money[num]?.invoices ?? [] : [];
+      return [...new Set([...ownInvoices(o), ...bank])];
+    },
+    [money, ownInvoices, perNum]
+  );
 
   /* Про які рахунки взагалі питати банк.
 
@@ -538,7 +589,7 @@ export default function OrdersAdmin() {
       const invoice = String(o.payInvoiceId || '');
       /* Із сертифікатом самого рахунку мало: чекаємо, поки
          списання підтвердить реєстр. Не відповів — чекаємо далі. */
-      if (!readyToConfirm(o, gifts, pays.get(invoice)?.state)) continue;
+      if (!readyToConfirm(o, gifts, pays.get(invoice)?.state, twins)) continue;
       if (confirmedByPay.current.has(o._id)) continue;
       confirmedByPay.current.add(o._id);
       void confirmPaid.current(o);
@@ -552,11 +603,145 @@ export default function OrdersAdmin() {
   const RANK: Record<string, number> = {
     success: 5, hold: 4, processing: 3, reversed: 2, created: 1, failure: 0, expired: 0
   };
-  /* Чек і повернення стосуються ТОГО рахунку, за яким пройшли
-     гроші, а не останнього виставленого. */
-  const paidInvoice = useRef<(o: AdminOrder) => string>(() => '');
-  paidInvoice.current = (o: AdminOrder) =>
-    invoicesOf(o).find((id) => pays.get(id)?.state === 'success') || String(o.payInvoiceId || '');
+  /** Котру з кількох оплат має на увазі менеджер. Одна — не питаємо. */
+  const pickPay = useCallback(
+    async <T extends { invoiceId: string; left: number; at: string; card: string }>(
+      o: AdminOrder,
+      rows: T[],
+      title: string
+    ): Promise<T | undefined> => {
+      if (rows.length < 2) return rows[0];
+      const r = await askDialog({
+        title,
+        text: 'За замовленням №' + (o.num || '') + ' кілька оплат:\n' + rows.map(payLine).join('\n') + '\n\nВиберіть, про яку йдеться.',
+        okText: 'Далі',
+        select: {
+          label: 'Оплата',
+          options: rows.map((x) => ({ id: x.invoiceId, title: payLine(x) }))
+        }
+      });
+      const id = r && typeof r === 'object' ? r.reason : '';
+      return rows.find((x) => x.invoiceId === id);
+    },
+    [askDialog]
+  );
+
+  /** Оплати, про які ми вже спитали банк за номером рахунку. */
+  const knownPays = useRef<(o: AdminOrder) => (FoundPay & { left: number })[]>(() => []);
+  knownPays.current = (o: AdminOrder) =>
+    invoicesOf(o).flatMap((id) => {
+      const p = pays.get(id);
+      return p?.state === 'success'
+        ? [{ invoiceId: id, status: p.state, amount: p.amount, refunded: 0, left: p.amount, at: p.at, card: '' }]
+        : [];
+    });
+
+  /* Чек стосується ТОГО рахунку, за яким пройшли гроші, а не
+     останнього виставленого. */
+  const paidInvoice = useCallback(
+    async (o: AdminOrder) => {
+      const rows = knownPays.current(o);
+      if (!rows.length) return String(o.payInvoiceId || '');
+      return (await pickPay(o, rows, 'Чек за якою оплатою?'))?.invoiceId ?? null;
+    },
+    [pickPay]
+  );
+
+  /* Один замок на все, що рухає гроші: друге натискання для банку й
+     для реєстру — ще одне справжнє повернення. Сторож у ref, бо стан
+     до другого натискання може не встигнути дійти до кнопки. Вікно
+     питання під замком не тримаємо: лише запити. */
+  const moneyLock = useRef(false);
+  const [moneyBusy, setMoneyBusy] = useState(false);
+  const withMoneyLock = useCallback(
+    async <T,>(idle: T, run: () => Promise<T>): Promise<T> => {
+      if (moneyLock.current) {
+        toast('Попередня дія з грошима ще триває — зачекайте');
+        return idle;
+      }
+      moneyLock.current = true;
+      setMoneyBusy(true);
+      try {
+        return await run();
+      } finally {
+        moneyLock.current = false;
+        setMoneyBusy(false);
+      }
+    },
+    [toast]
+  );
+
+  /* Виписка банку відстає на хвилини. Памʼятаємо, що вже повертали
+     звідси, — інакше друге питання показало б стару суму. */
+  const refundedNow = useRef(new Map<string, { sum: number; at: number }>());
+  const justRefunded = (num: string) => {
+    const x = refundedNow.current.get(num);
+    return x && Date.now() - x.at < 15 * 60_000
+      ? '\n\nУВАГА: за цим замовленням щойно вже повертали ' + fmt(x.sum) + ' грн. Це ще одне повернення?'
+      : '';
+  };
+
+  /** Саме повернення — під замком, від запиту до відповіді. */
+  const sendRefund = useCallback(
+    (input: { invoiceId: string; orderNum: string; amount?: number }, sum: number) =>
+      withMoneyLock(null, async () => {
+        const { payRefund } = await import('@/lib/pay');
+        const r = await payRefund(String(settings.workerUrl || ''), workerKey, input);
+        if (r.ok || r.lost || r.gift?.state === 'blocked') {
+          refundedNow.current.set(input.orderNum, { sum, at: Date.now() });
+        }
+        void lookMoney.current();
+        return r;
+      }),
+    [settings.workerUrl, withMoneyLock, workerKey]
+  );
+
+  /** З яких рахунків ще є що повернути. Питаємо банк за номером
+   *  замовлення: рахунок, записаний у ньому, міг давно згаснути, і
+   *  на повернення за ним банк відповідає «wrong cancel amount». */
+  const refundRows = useCallback(
+    async (o: AdminOrder) => {
+      const { payFind, refundable } = await import('@/lib/pay');
+      const seen = await payFind(String(settings.workerUrl || ''), workerKey, o.num || '');
+      if (seen.ok && seen.found.some((x) => x.status === 'success')) {
+        const foreign = new Set(
+          twins.has(String(o.num || ''))
+            ? []
+            : orders.filter((x) => x._id !== o._id && x.num === o.num).flatMap(ownInvoices)
+        );
+        const rows = refundable(seen.found, foreign);
+        return {
+          rows,
+          error: rows.length ? '' : 'За цим замовленням повертати нічого: усе вже повернуто'
+        };
+      }
+      /* Виписка недоступна або оплата старша за неї — лишається те,
+         що банк сказав про самі рахунки. */
+      const rows = knownPays.current(o);
+      return {
+        rows,
+        error: rows.length ? '' : seen.error || 'Банк не знає оплат за замовленням №' + (o.num || '')
+      };
+    },
+    [orders, ownInvoices, settings.workerUrl, twins, workerKey]
+  );
+
+  /** Чим скінчилось повернення. Коли воно зачепило сертифікат або
+   *  відповідь загубилась — вікном: тост гасне раніше, ніж його дочитають. */
+  const refundSaid = useCallback(
+    async (r: { ok: boolean; error: string; lost: boolean; gift?: RefundGift } | null, done: string) => {
+      if (!r) return;
+      const said = refundSaidText(r, done);
+      const gift = refundGiftText(r.gift);
+      if (!gift && !r.lost) return toast(said, r.ok ? 'success' : 'plain');
+      await askDialog({
+        title: r.ok ? 'Кошти повертаються' : 'Повернення не підтверджено',
+        text: [said, gift].filter(Boolean).join('\n\n'),
+        okText: 'Зрозуміло'
+      });
+    },
+    [askDialog, toast]
+  );
 
   const payOf = useCallback(
     (o: AdminOrder) => {
@@ -579,6 +764,9 @@ export default function OrdersAdmin() {
       if (!to) return toast('У замовленні немає пошти — нема куди надсилати');
       const buying = isGiftBuy(o);
       const m = orderMoney(o, giftsRef.current);
+      if (m.state === 'alien') {
+        return toast('Спершу зʼясуйте, хто платив сертифікатом: телефон у замовленні інший');
+      }
       /* Повернуте менеджером знову не списуємо: це рішення вже
          ухвалили. Відпущена бронь — інша річ: покупець просто не
          встиг доплатити, і платити сертифікатом він не передумав. */
@@ -673,7 +861,8 @@ export default function OrdersAdmin() {
      звичними кнопками браузера. */
   const showReceipt = useCallback(
     async (o: AdminOrder) => {
-      const invoice = paidInvoice.current(o);
+      const invoice = await paidInvoice(o);
+      if (invoice === null) return;
       if (!invoice) return toast('За цим замовленням оплати немає');
       const { payReceipt, pdfUrl } = await import('@/lib/pay');
       const r = await payReceipt(String(settings.workerUrl || ''), workerKey, invoice);
@@ -683,7 +872,7 @@ export default function OrdersAdmin() {
       if (file) window.open(pdfUrl(file), '_blank', 'noopener');
       else if (r.fiscal[0]?.taxUrl) window.open(r.fiscal[0].taxUrl, '_blank', 'noopener');
     },
-    [settings.workerUrl, toast, workerKey]
+    [paidInvoice, settings.workerUrl, toast, workerKey]
   );
 
   /* Гроші за всіма замовленнями — одним запитом на весь магазин.
@@ -692,8 +881,6 @@ export default function OrdersAdmin() {
 
      Звідси ж видно й часткові повернення, і подвійні списання:
      все, що потрібно знати про гроші, лежить в одній відповіді. */
-  const [money, setMoney] = useState<Record<string, PaySum>>({});
-
   useEffect(() => {
     const url = String(settings.workerUrl || '');
     if (!url || !workerKey) return;
@@ -733,7 +920,7 @@ export default function OrdersAdmin() {
   const doubleOf = useCallback(
     (o: AdminOrder) => {
       const m = sumOf(o);
-      return m && m.count > 1 ? m.invoices : [];
+      return m && m.count > 1 ? m.count : 0;
     },
     [sumOf]
   );
@@ -742,24 +929,27 @@ export default function OrdersAdmin() {
      перший лишається оплатою замовлення. */
   const refundDouble = useCallback(
     async (o: AdminOrder) => {
-      const all = doubleOf(o);
-      if (all.length < 2) return;
-      const extra = all[all.length - 1];
-      const m = sumOf(o);
-      const one = m ? Math.round((m.paid - m.refunded) / m.count) : 0;
+      const { rows, error } = await withMoneyLock(BUSY, () => refundRows(o));
+      if (error) return error === BUSY.error ? undefined : toast(error);
+      if (rows.length < 2) {
+        void lookMoney.current();
+        return toast('Зайвої оплати вже немає');
+      }
+      const extra = rows[0];
       const yes = await askDialog({
         title: 'Повернути зайвий платіж?',
         text:
-          'За замовленням №' + (o.num || '') + ' пройшло ' + all.length + ' оплати. ' +
-          'Повернемо останню: ' + fmt(one) + ' грн, рахунок ' + extra + '.',
+          'За замовленням №' + (o.num || '') + ' пройшло ' + rows.length + ' оплати. ' +
+          'Повернемо останню: ' + payLine(extra) + '.' +
+          '\n\nЛишиться: ' + rows.slice(1).map(payLine).join('\n') +
+          justRefunded(String(o.num || '')),
         okText: 'Повернути'
       });
       if (yes !== true) return;
-      const { payRefund } = await import('@/lib/pay');
-      const r = await payRefund(String(settings.workerUrl || ''), workerKey, extra, 0);
-      toast(r.ok ? 'Зайвий платіж повертається' : 'Не вдалося: ' + r.error, r.ok ? 'success' : 'plain');
+      const r = await sendRefund({ invoiceId: extra.invoiceId, orderNum: o.num || '' }, extra.left);
+      await refundSaid(r, 'Зайвий платіж повертається');
     },
-    [askDialog, doubleOf, settings.workerUrl, sumOf, toast, workerKey]
+    [askDialog, refundRows, refundSaid, sendRefund, toast, withMoneyLock]
   );
 
   /* Замовлення здешевшало після оплати — знижка, прибраний товар,
@@ -773,31 +963,44 @@ export default function OrdersAdmin() {
       const back = m.extra;
       if (back <= 0) return;
 
-      const invoice = (sumOf(o)?.invoices || [])[0] || String(o.payInvoiceId || '');
-      if (!invoice) return toast('Не знайшов рахунку для повернення');
+      const { rows, error } = await withMoneyLock(BUSY, () => refundRows(o));
+      if (error) return error === BUSY.error ? undefined : toast(error);
+      const fits = rows.filter((x) => x.left >= back);
+      if (!fits.length) {
+        return toast(
+          'Жодна з оплат не вміщає ' + fmt(back) + ' грн — поверніть частинами кнопкою «Повернути кошти»'
+        );
+      }
+      const row = await pickPay(o, fits, 'З якої оплати повернути різницю?');
+      if (!row) return;
 
       const yes = await askDialog({
         title: 'Повернути різницю?',
         text:
           'Оплачено ' + fmt(paid) + ' грн, до сплати ' + fmt(due) + ' грн. ' +
-          'Покупцеві повернеться ' + fmt(back) + ' грн.',
+          'Покупцеві повернеться ' + fmt(back) + ' грн.' +
+          (rows.length > 1 ? '\n\nЗ оплати: ' + payLine(row) + '.' : '') +
+          justRefunded(String(o.num || '')),
         okText: 'Повернути ' + fmt(back) + ' грн'
       });
       if (yes !== true) return;
 
-      const { payRefund } = await import('@/lib/pay');
-      const r = await payRefund(String(settings.workerUrl || ''), workerKey, invoice, back);
-      toast(r.ok ? 'Різниця повертається покупцеві' : 'Не вдалося: ' + r.error, r.ok ? 'success' : 'plain');
+      const r = await sendRefund({ invoiceId: row.invoiceId, orderNum: o.num || '', amount: back }, back);
+      await refundSaid(r, 'Різниця повертається покупцеві');
     },
-    [askDialog, netPaid, settings.workerUrl, sumOf, toast, workerKey]
+    [askDialog, netPaid, pickPay, refundRows, refundSaid, sendRefund, sumOf, toast, withMoneyLock]
   );
 
   /* Чек покупцеві листом. Той самий документ, що менеджер бачить
      у себе, — але без пересилання файла з власної пошти. */
   const mailReceipt = useCallback(
     async (o: AdminOrder) => {
-      const invoice = paidInvoice.current(o);
       const to = String((o.customer as Record<string, unknown>)?.email || o.email || '');
+      if (giftAlarms(o, giftsRef.current, twins).length) {
+        return toast('Спершу зʼясуйте, чиє це замовлення: чек пішов би на пошту з нього');
+      }
+      const invoice = await paidInvoice(o);
+      if (invoice === null) return;
       if (!invoice) return toast('За цим замовленням оплати немає');
       if (!to) return toast('У замовленні немає пошти — нема куди надсилати');
       const { payReceiptSend } = await import('@/lib/pay');
@@ -810,7 +1013,7 @@ export default function OrdersAdmin() {
       });
       toast(r.ok ? 'Чек надіслано на ' + to : 'Не вдалося: ' + r.error, r.ok ? 'success' : 'plain');
     },
-    [settings.workerUrl, toast, workerKey]
+    [paidInvoice, settings.workerUrl, toast, twins, workerKey]
   );
 
   /* Пошук загубленої оплати. Буває, що покупець платив за старим
@@ -853,32 +1056,31 @@ export default function OrdersAdmin() {
   /* Повернення коштів. Двічі питаємо: гроші йдуть назад одразу,
      і скасувати це вже не можна. */
   const refund = useCallback(
-    async (o: AdminOrder, paid: number) => {
-      const invoice = String(o.payInvoiceId || '');
-      if (!invoice) return;
-      /* Скільки ще можна повернути — питаємо банк, а не
-         вгадуємо: частину могли повернути раніше, і тоді спроба
-         віддати все закінчується сухим «wrong cancel amount». */
-      const { payFind } = await import('@/lib/pay');
-      const seen = await payFind(String(settings.workerUrl || ''), workerKey, o.num || '');
-      const row = seen.ok ? seen.found.find((x) => x.invoiceId === invoice) : undefined;
-      const left = row ? Math.max(0, row.amount - (row.refunded || 0)) : paid;
-      if (row && left <= 0) {
-        return toast('За цим рахунком уже повернуто все — повертати нічого');
-      }
+    async (o: AdminOrder) => {
+      /* І рахунок, і скільки з нього ще можна повернути, питаємо в
+         банку, а не вгадуємо: частину могли віддати раніше. */
+      const { rows, error } = await withMoneyLock(BUSY, () => refundRows(o));
+      if (error) return error === BUSY.error ? undefined : toast(error);
+      const row = await pickPay(o, rows, 'Яку оплату повертаємо?');
+      if (!row) return;
+      const left = row.left;
+      const alarms = giftAlarms(o, giftsRef.current, twins);
 
       const answer = await askDialog({
         title: 'Повернути кошти?',
         text:
           'Покупцеві повернеться ' + fmt(left) + ' грн за замовленням №' + (o.num || '') +
-          (row && row.refunded ? ' (раніше вже повернуто ' + fmt(row.refunded) + ' грн)' : '') +
+          (row.refunded ? ' (раніше вже повернуто ' + fmt(row.refunded) + ' грн)' : '') +
+          (rows.length > 1 || row.invoiceId !== o.payInvoiceId ? '. Оплата: ' + payLine(row) : '') +
           '. Щоб повернути частину — впишіть суму; порожнє поле означає повне повернення.' +
           /* Гроші за сертифікат, яким уже розрахувались, повернути
              вдруге легко: товар поїхав за іншим замовленням, і
              звідси його не видно. */
           (isGiftBuy(o)
             ? '\n\n' + refundWarning(buyView(o, giftsRef.current))
-            : ''),
+            : '') +
+          justRefunded(String(o.num || '')) +
+          alarms.map((a) => '\n\nУВАГА: ' + a.text).join(''),
         okText: 'Повернути',
         input: '',
         label: 'Сума повернення, грн',
@@ -888,19 +1090,15 @@ export default function OrdersAdmin() {
       const part = Math.max(0, Math.round(Number(String(answer).replace(',', '.')) || 0));
       if (part > left) return toast('Повернути можна не більше ніж ' + fmt(left) + ' грн');
 
-      const { payRefund } = await import('@/lib/pay');
-      const r = await payRefund(String(settings.workerUrl || ''), workerKey, invoice, part);
-      // стан міняється тієї ж миті — питаємо банк одразу, не чекаючи черги
-      if (r.ok) {
-        void askPays([invoice]);
-        void lookMoney.current();
-      }
-      toast(
-        r.ok ? 'Кошти повертаються — банк опрацює за кілька хвилин' : 'Не вдалося: ' + r.error,
-        r.ok ? 'success' : 'plain'
+      const r = await sendRefund(
+        { invoiceId: row.invoiceId, orderNum: o.num || '', amount: part },
+        part || left
       );
+      // стан міняється тієї ж миті — питаємо банк одразу, не чекаючи черги
+      if (r?.ok) void askPays([row.invoiceId]);
+      await refundSaid(r, 'Кошти повертаються — банк опрацює за кілька хвилин');
     },
-    [askDialog, askPays, settings.workerUrl, toast, workerKey]
+    [askDialog, askPays, pickPay, refundRows, refundSaid, sendRefund, toast, twins, withMoneyLock]
   );
 
   /* ---------- Сертифікат ---------- */
@@ -919,7 +1117,8 @@ export default function OrdersAdmin() {
                   off: x.amount,
                   returned: x.returned,
                   due: x.due,
-                  state: x.state
+                  state: x.state,
+                  tail: g.spends[num]?.tail ?? ''
                 }
               }
             }
@@ -929,34 +1128,21 @@ export default function OrdersAdmin() {
     void lookMoney.current();
   }, []);
 
-  /* Друге натискання повернуло б ту саму частину ще раз: для
-     реєстру це два різні повернення. Сторож у ref, бо стан до
-     другого натискання може не встигнути дійти до кнопки. */
-  const giftLock = useRef(false);
-  const [giftBusy, setGiftBusy] = useState(false);
-  const withGiftLock = useCallback(async <T,>(idle: T, run: () => Promise<T>): Promise<T> => {
-    if (giftLock.current) return idle;
-    giftLock.current = true;
-    setGiftBusy(true);
-    try {
-      return await run();
-    } finally {
-      giftLock.current = false;
-      setGiftBusy(false);
-    }
-  }, []);
-
   /** Повернути без питань: спитали вже раніше. */
   const doGiftBack = useCallback(
-    (o: AdminOrder, amount: number, whole: boolean): Promise<boolean> => withGiftLock(false, async () => {
+    /* returned — скільки було повернуто НА ЕКРАНІ, коли питали:
+       інакше два менеджери повернули б ту саму частину двічі. */
+    (o: AdminOrder, amount: number, whole: boolean, returned: number): Promise<boolean> => withMoneyLock(false, async () => {
       const num = String(o.num || '');
       const r = await giftSet(String(settings.workerUrl || ''), workerKey, {
         op: 'back',
         orderNum: num,
+        returned,
         ...(whole ? {} : { amount })
       });
       if (!r.ok) {
-        toast('На сертифікат не повернуто. ' + r.error);
+        toast(r.lost ? LOST_GIFT : 'На сертифікат не повернуто. ' + r.error);
+        if (r.lost || r.reason === 'stale') void lookMoney.current();
         return false;
       }
       const d = db();
@@ -969,25 +1155,28 @@ export default function OrdersAdmin() {
       toast(fmt(amount) + ' грн повернуто на сертифікат ✓', 'success');
       return true;
     }),
-    [settings.workerUrl, showSpend, toast, user.email, withGiftLock, workerKey]
+    [settings.workerUrl, showSpend, toast, user.email, withMoneyLock, workerKey]
   );
 
   const giftBack = useCallback(
     async (o: AdminOrder, amount?: number) => {
-      const q = backQuestion(o, orderMoney(o, giftsRef.current, sumOf(o)));
+      const m = orderMoney(o, giftsRef.current, sumOf(o));
+      const q = backQuestion(o, m);
       if (!q) return toast('За цим замовленням на сертифікат повертати нічого');
       const part = amount && amount < q.amount ? amount : 0;
       const yes = await askDialog({
         title: part ? q.title.replace(fmt(q.amount), fmt(part)) : q.title,
-        text: part
-          ? 'Замовлення здешевшало: ' + fmt(part) + ' грн із ' + fmt(q.amount) + ' списано зайве.'
-          : q.text,
+        text:
+          (part
+            ? 'Замовлення здешевшало: ' + fmt(part) + ' грн із ' + fmt(q.amount) + ' списано зайве.'
+            : q.text) +
+          giftAlarms(o, giftsRef.current, twins).map((a) => '\n\nУВАГА: ' + a.text).join(''),
         okText: 'Повернути ' + fmt(part || q.amount) + ' грн',
         danger: true
       });
-      if (yes === true) await doGiftBack(o, part || q.amount, !part);
+      if (yes === true) await doGiftBack(o, part || q.amount, !part, m.returned);
     },
-    [askDialog, doGiftBack, sumOf, toast]
+    [askDialog, doGiftBack, sumOf, toast, twins]
   );
 
   /* Списати за кодом: замовлення з дзвінка чи Direct, де покупець
@@ -1012,7 +1201,8 @@ export default function OrdersAdmin() {
       const code = giftNormalize(raw);
       if (!code) return toast('Код набрано не повністю: після RG має бути десять знаків');
 
-      const seen = await giftCheck(url, code);
+      const seen = await withMoneyLock(null, () => giftCheck(url, code));
+      if (!seen) return;
       if (!seen.valid) return toast(seen.error);
 
       const m = orderMoney(o, giftsRef.current, sumOf(o));
@@ -1034,9 +1224,21 @@ export default function OrdersAdmin() {
       });
       if (yes !== true) return;
 
-      await withGiftLock<void>(undefined, async () => {
-        const r = await giftSet(url, workerKey, { op: 'apply', orderNum: o.num || '', code, want });
-        if (!r.ok) return toast('Не списано. ' + r.error);
+      await withMoneyLock<void>(undefined, async () => {
+        const r = await giftSet(url, workerKey, {
+          op: 'apply',
+          orderNum: o.num || '',
+          code,
+          want,
+          shipping: Math.max(0, Math.round((Number(o.total) || 0) - goods)),
+          previousInvoiceId: String(o.payInvoiceId || '')
+        });
+        if (!r.ok) {
+          if (r.lost) void lookMoney.current();
+          return toast(r.lost ? LOST_GIFT : r.error);
+        }
+        // попередній рахунок воркер погасив — стан у картці вже інший
+        if (o.payInvoiceId) void askPays([String(o.payInvoiceId)]);
         const off = r.spend ? r.spend.amount - r.spend.returned : take;
         const d = db();
         if (d) {
@@ -1051,13 +1253,31 @@ export default function OrdersAdmin() {
         toast('Списано ' + fmt(off) + ' грн із сертифіката ✓', 'success');
       });
     },
-    [askDialog, settings.workerUrl, showSpend, sumOf, toast, user.email, withGiftLock, workerKey]
+    [askDialog, askPays, settings.workerUrl, showSpend, sumOf, toast, user.email, withMoneyLock, workerKey]
   );
 
   /* Замовлення скасували: гроші із сертифіката самі не вернуться,
      і покупець дізнався б про це аж на наступній покупці. */
   async function afterCancel(o: AdminOrder) {
     const map = giftsRef.current;
+    /* Невідомо, чиї це гроші: повернувши їх звідси, забрали б у
+       того, хто справді платив. */
+    const alarms = giftAlarms(o, map, twins);
+    const touched = isGiftBuy(o)
+      ? buyView(o, map)?.state === 'active' || netPaid(o) > 0
+      : orderMoney(o, map).state !== 'none';
+    if (alarms.length) {
+      if (!touched) return;
+      await askDialog({
+        title: 'Гроші самі не повернулись',
+        text:
+          alarms.map((a) => a.text).join('\n\n') +
+          '\n\nЯкщо гроші таки треба повернути — зробіть це у «Промокоди → Сертифікати» ' +
+          'або в картці справжнього замовлення.',
+        okText: 'Зрозуміло'
+      });
+      return;
+    }
     if (isGiftBuy(o)) {
       const buy = buyView(o, map);
       const got = netPaid(o) || (payOf(o)?.state === 'success' ? payOf(o)?.amount ?? 0 : 0);
@@ -1070,7 +1290,7 @@ export default function OrdersAdmin() {
         okText: 'Повернути кошти',
         cancelText: 'Пізніше'
       });
-      if (yes === true) await refund(o, got || o.total || 0);
+      if (yes === true) await refund(o);
       return;
     }
     const m = orderMoney(o, map, sumOf(o));
@@ -1093,7 +1313,7 @@ export default function OrdersAdmin() {
       okText: 'Повернути ' + fmt(q.amount) + ' грн',
       cancelText: 'Не повертати'
     });
-    if (yes === true) await doGiftBack(o, q.amount, true);
+    if (yes === true) await doGiftBack(o, q.amount, true, m.returned);
   }
 
   /** Мітка оплати в рядку: спершу те, що каже реєстр. */
@@ -1237,7 +1457,7 @@ export default function OrdersAdmin() {
         toast('ТТН збережено, але надіслати нема куди — покупець не лишив пошти');
         return;
       }
-      const res = await sendTtn({ workerUrl: settings.workerUrl }, {
+      const res = await sendTtn({ workerUrl: settings.workerUrl }, workerKey, {
         to: mail,
         name: o.customer?.name || '',
         orderNum: o.num || '',
@@ -1255,7 +1475,7 @@ export default function OrdersAdmin() {
         toast('ТТН збережено, але лист не пішов: ' + res.error);
       }
     },
-    [toast, settings.workerUrl]
+    [toast, settings.workerUrl, workerKey]
   );
 
 
@@ -1345,10 +1565,19 @@ export default function OrdersAdmin() {
 
   const copyOrder = useCallback(
     async (o: AdminOrder) => {
-      const done = await copyText(o.message || buildOrderMessage(o as never, c));
+      /* Збережений текст склав браузер. Для купівлі складаємо свій:
+         людина й контакт — з реєстру. */
+      const map = giftsRef.current;
+      const doubts = giftAlarms(o, map, twins).map((a) => '⚠️ ' + a.text);
+      const known = buyVerified(o, map);
+      if (isGiftBuy(o) && !known) doubts.push('⚠️ Не звірено з реєстром сертифікатів');
+      const text = known
+        ? buildOrderMessage(trustedOrder(o, map) as never, c)
+        : o.message || buildOrderMessage(o as never, c);
+      const done = await copyText([text, ...doubts].join('\n'));
       toast(done ? 'Скопійовано ✓' : 'Не вдалося скопіювати', done ? 'success' : 'plain');
     },
-    [c, toast]
+    [c, toast, twins]
   );
 
   const removeOrder = useCallback(
@@ -1372,6 +1601,7 @@ export default function OrdersAdmin() {
 
       const money = orderMoney(o, giftsRef.current, sumOf(o));
       const buy = buyView(o, giftsRef.current);
+      const alarms = giftAlarms(o, giftsRef.current, twins);
       const yes = await askDialog({
         title: 'Видалити замовлення?',
         text:
@@ -1382,6 +1612,10 @@ export default function OrdersAdmin() {
           (buy?.state === 'active'
             ? '\n\nСертифікат ' + buy.code + ' діятиме й далі, на ньому ' + fmt(buy.left) +
               ' грн. Щоб він перестав діяти, спершу поверніть кошти або заблокуйте його.'
+            : '') +
+          (alarms.length
+            ? '\n\n' + alarms.map((a) => a.text).join('\n\n') +
+              '\n\nГрошей на сертифікат видалення не поверне.'
             : ''),
         okText: 'Видалити',
         danger: true
@@ -1390,7 +1624,7 @@ export default function OrdersAdmin() {
       /* Гроші на сертифікат — ДО видалення. Навпаки не можна: не
          вдалось би повернути, а замовлення, де це видно, вже
          зникло б. */
-      const q = backQuestion(o, money);
+      const q = alarms.length ? null : backQuestion(o, money);
       if (q) {
         const back = await askDialog({
           title: q.title,
@@ -1399,7 +1633,7 @@ export default function OrdersAdmin() {
           altText: 'Видалити без повернення'
         });
         if (back !== true && back !== 'alt') return;
-        if (back === true && !(await doGiftBack(o, q.amount, true))) return;
+        if (back === true && !(await doGiftBack(o, q.amount, true, money.returned))) return;
       }
       const d = db();
       if (!d) return;
@@ -1436,7 +1670,7 @@ export default function OrdersAdmin() {
         );
       }
     },
-    [askDialog, doGiftBack, sumOf, toast]
+    [askDialog, doGiftBack, sumOf, toast, twins]
   );
 
   /* Скільки справ у черзі — тим самим кодом, що й сама черга.
@@ -1606,6 +1840,18 @@ export default function OrdersAdmin() {
   async function onStatus(o: AdminOrder, next: string) {
     const dd = deps(false, o);
     if (!dd) return;
+    const alarms = giftAlarms(o, giftsRef.current, twins);
+    if (alarms.length && (next === 'shipped' || next === 'done')) {
+      const yes = await askDialog({
+        title: 'Це замовлення під питанням',
+        text:
+          alarms.map((a) => a.text).join('\n\n') +
+          '\n\nПеревели в «' + statusInfo(next).title + '» — отже, товар або код уже віддано. Продовжити?',
+        okText: 'Продовжити',
+        danger: true
+      });
+      if (yes !== true) return;
+    }
     /* Електронний закривається одним дотиком — тож саме тут
        ловимо єдину помилку: надсилати ще нічого. */
     if (next === 'done' && noParcel(o) && buyView(o, giftsRef.current)?.state !== 'active') {
@@ -1637,6 +1883,13 @@ export default function OrdersAdmin() {
     const dd = deps(true);
     if (!dd) return;
     const live = list.filter((o) => selection.has(o._id) && o.status !== 'cancelled');
+    const doubt = live.filter((o) => giftAlarms(o, giftsRef.current, twins).length);
+    if (doubt.length && next !== 'cancelled') {
+      return toast(
+        'Під питанням: ' + doubt.map((o) => '№' + o.num).join(', ') +
+          ' — червона мітка в рядку. Такі замовлення ведіть по одному'
+      );
+    }
     const res = await bulkStatus(list, [...selection], next as OrderStatus, dd);
     if ('toast' in res) toast(res.toast.text, res.toast.success ? 'success' : 'plain');
     if (res.kind === 'done' || res.kind === 'already') setSelection(new Set());
@@ -1650,8 +1903,21 @@ export default function OrdersAdmin() {
       }
       return;
     }
-    const back = live
-      .map((o) => ({ o, q: backQuestion(o, orderMoney(o, giftsRef.current, sumOf(o))) }))
+    if (doubt.length) {
+      await askDialog({
+        title: 'Гроші самі не повернулись',
+        text:
+          'Під питанням: ' + doubt.map((o) => '№' + o.num).join(', ') +
+          '. Подивіться кожне окремо — у картці написано, що не збіглось.',
+        okText: 'Зрозуміло'
+      });
+    }
+    const sure = live.filter((o) => !doubt.includes(o));
+    const back = sure
+      .map((o) => {
+        const m = orderMoney(o, giftsRef.current, sumOf(o));
+        return { o, q: backQuestion(o, m), returned: m.returned };
+      })
       .filter((x) => x.q);
     if (back.length) {
       const sum = back.reduce((n, x) => n + x.q!.amount, 0);
@@ -1661,9 +1927,9 @@ export default function OrdersAdmin() {
         okText: 'Повернути ' + fmt(sum) + ' грн',
         cancelText: 'Не повертати'
       });
-      if (yes === true) for (const x of back) await doGiftBack(x.o, x.q!.amount, true);
+      if (yes === true) for (const x of back) await doGiftBack(x.o, x.q!.amount, true, x.returned);
     }
-    const buys = live.filter((o) => buyView(o, giftsRef.current)?.state === 'active' || (isGiftBuy(o) && netPaid(o) > 0));
+    const buys = sure.filter((o) => buyView(o, giftsRef.current)?.state === 'active' || (isGiftBuy(o) && netPaid(o) > 0));
     if (buys.length) {
       await askDialog({
         title: 'Поверніть гроші за сертифікати',
@@ -1825,16 +2091,17 @@ export default function OrdersAdmin() {
               parcels={tracked}
               payOf={(o) => payOf(o as never)}
               onPayLink={(o) => void sendPayLink(o as never)}
-              onPayBack={(o, paid) => void refund(o as never, paid)}
+              onPayBack={(o) => void refund(o as never)}
               onReceipt={(o) => void showReceipt(o as never)}
               onSendReceipt={(o) => void mailReceipt(o as never)}
-              payTwice={(o) => doubleOf(o as never).length}
+              payTwice={(o) => doubleOf(o as never)}
               onRefundDouble={(o) => void refundDouble(o as never)}
               payMoney={(o) => sumOf(o as never)}
               onRefundExtra={(o) => void refundExtra(o as never)}
               onFindPay={(o) => void findPayment(o as never)}
               gifts={gifts}
-              giftBusy={giftBusy}
+              twins={twins}
+              moneyBusy={moneyBusy}
               onGiftBack={(o, n) => void giftBack(o as never, n)}
               onGiftApply={(o) => void giftApply(o as never)}
               onStatus={(o, next) => void onStatus(o as never, next)}
@@ -1915,13 +2182,14 @@ export default function OrdersAdmin() {
               >
                 <OrderRow
                   num={o.num || ''}
-                  name={String((o.customer as Record<string, unknown>)?.name ?? '')}
+                  name={String((trustedOrder(o, gifts).customer as Record<string, unknown>)?.name ?? '')}
                   place={placeOf(o)}
                   badge={{ id: o.status || 'new', title: statusInfo(o.status || 'new').title }}
                   parcel={
                     o.pickup ? { text: 'Самовиніс', tone: 0 as const } : parcelForRow(o)
                   }
                   pay={payBadge(o)}
+                  alarms={giftAlarms(o, gifts, twins)}
                   meta={shortWhen(o)}
                   sum={o.total || 0}
                   picked={selection.has(o._id)}
@@ -1949,16 +2217,17 @@ export default function OrdersAdmin() {
                       onField={(field, value) => void saveField(o, field, value)}
                       pay={payOf(o)}
                       onPayLink={() => void sendPayLink(o)}
-                      onPayBack={() => void refund(o, payOf(o)?.amount ?? o.total ?? 0)}
+                      onPayBack={() => void refund(o)}
                       onReceipt={() => void showReceipt(o)}
                       onSendReceipt={() => void mailReceipt(o)}
-                      payTwice={doubleOf(o).length}
+                      payTwice={doubleOf(o)}
                       onRefundDouble={() => void refundDouble(o)}
                       payMoney={sumOf(o)}
                       onRefundExtra={() => void refundExtra(o)}
                       onFindPay={() => void findPayment(o)}
                       gifts={gifts}
-                      giftBusy={giftBusy}
+                      twins={twins}
+                      moneyBusy={moneyBusy}
                       onGiftBack={(n) => void giftBack(o, n)}
                       onGiftApply={() => void giftApply(o)}
                       onSendTtn={() => void sendTtnLetter(o, String(o.ttn || '').trim())}
@@ -2013,7 +2282,16 @@ export default function OrdersAdmin() {
       </div>
       {ttnFor ? (
         <TtnCreate
-          order={ttnFor}
+          /* Отримувача вікно бере один раз, коли відкрилось. Реєстр
+             відповів пізніше — відкриваємо його наново. */
+          key={ttnFor._id + (buyVerified(ttnFor, gifts) ? ':ok' : '')}
+          order={trustedOrder(ttnFor, gifts)}
+          warnings={[
+            ...giftAlarms(ttnFor, gifts, twins).map((a) => a.text),
+            ...(isGiftBuy(ttnFor) && !buyVerified(ttnFor, gifts)
+              ? ['Отримувача не звірено з реєстром — він узятий із замовлення.']
+              : [])
+          ]}
           catalogue={c}
           cabinet={{ workerUrl: settings.workerUrl, adminKey: workerKey }}
           sender={{

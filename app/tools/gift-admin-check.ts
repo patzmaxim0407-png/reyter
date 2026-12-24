@@ -38,22 +38,31 @@ import {
   buyView,
   cashOf,
   certGroup,
+  buyMismatch,
   contactLink,
   findCerts,
+  giftAlarms,
   giftBadge,
   giftNote,
   listTrouble,
+  lostSpends,
   patchCerts,
   noParcel,
   orderMoney,
   readyToConfirm,
   receiverOf,
-  refundWarning
+  refundGiftText,
+  refundSaidText,
+  refundWarning,
+  spendsToCheck,
+  trustedOrder,
+  twinNums
 } from '../lib/admin/gifts.ts';
 import { planPromoSave } from '../lib/admin/promos.ts';
 import { giftItems } from '../lib/gift.ts';
-import type { GiftCert } from '../lib/gift-api.ts';
-import type { GiftMap, GiftMapCert, GiftMapSpend, PaySum } from '../lib/pay.ts';
+import { giftSet, type GiftCert } from '../lib/gift-api.ts';
+import { sendPromoLetter, sendTtn } from '../lib/notify.ts';
+import { payMap, payRefund, refundable, type FoundPay, type GiftMap, type GiftMapCert, type GiftMapSpend, type PaySum } from '../lib/pay.ts';
 
 let failed = 0;
 function ok(what: string, pass: boolean, got: unknown = '') {
@@ -120,7 +129,7 @@ part('Редагування замовлення');
 const CODE = 'RG-23456-789AC';
 const now = new Date('2026-12-24T12:00:00Z');
 const spend = (o: Partial<GiftMapSpend> = {}): GiftMapSpend => ({
-  code: CODE, off: 700, returned: 0, due: 300, state: 'spent', ...o
+  code: CODE, off: 700, returned: 0, due: 300, state: 'spent', tail: '', ...o
 });
 const cert = (o: Partial<GiftMapCert> = {}): GiftMapCert => ({
   code: CODE, nominal: 1000, left: 1000, state: 'active', kind: 'print', toName: 'Олена', note: '', ...o
@@ -163,6 +172,7 @@ const buying = (kind: 'print' | 'online', o: Record<string, unknown> = {}, b: Re
     ...o
   });
 const N = 'R-10000';
+const G = 'G-261224-48213';
 
 part('Гроші — за реєстром, а не за браузером');
 {
@@ -225,11 +235,13 @@ part('Автопідтвердження');
   ok('рахунок виставлено на 1 грн замість 300 — ні', !readyToConfirm(withGift(), map({ [N]: spend({ due: 1 }) }), 'success'));
   ok('повне: підтверджуємо без рахунку', readyToConfirm(withGift(1000, { payInvoiceId: '' }), map({ [N]: spend({ off: 1000, due: 0 }) }), undefined));
   ok('повне, але непідтверджене, — ні', !readyToConfirm(withGift(1000, { payInvoiceId: '' }), map(), undefined));
-  ok('купівля: як звичайне, за рахунком', readyToConfirm(buying('print'), null, 'success') && !readyToConfirm(buying('print'), null, 'created'));
+  ok('купівля: як звичайне, за рахунком', readyToConfirm(buying('print'), map({}, { [G]: cert() }), 'success') && !readyToConfirm(buying('print'), map({}, { [G]: cert() }), 'created'));
+  ok('купівля: реєстр мовчить чи коду ще немає — чекаємо',
+     !readyToConfirm(buying('print'), null, 'success') && !readyToConfirm(buying('print'), map({}, { [G]: cert({ state: 'waiting' }) }), 'success'));
 
   const screen = readFileSync(new URL('../components/admin/OrdersAdmin.tsx', import.meta.url), 'utf8');
   ok('екран питає саме цю функцію й перепитує з новими даними реєстру',
-     screen.includes('if (!readyToConfirm(o, gifts, pays.get(invoice)?.state)) continue;') && screen.includes('[pays, orders, gifts]'));
+     screen.includes('if (!readyToConfirm(o, gifts, pays.get(invoice)?.state, twins)) continue;') && screen.includes('[pays, orders, gifts]'));
 }
 
 part('Купівля: картка, черга, статуси');
@@ -243,7 +255,7 @@ part('Купівля: картка, черга, статуси');
   ok('реєстр мовчить — коду немає, стан невідомий', view(null)?.code === '' && view(null)?.state === 'unknown');
   ok('номінал беремо з реєстру, а розбіжність називаємо',
      buyView(buying('print', {}, { nominal: 5000 }), paid)?.nominal === 1000 &&
-       /5\s000/.test(buyView(buying('print', {}, { nominal: 5000 }), paid)?.mismatch || ''));
+       /5\s000/.test(buyMismatch(buying('print', {}, { nominal: 5000 }), paid).join()));
 
   const at = (o: AdminOrder) => nextTask(o, null, now);
   for (const st of ['confirmed', 'packing', 'shipped']) {
@@ -393,6 +405,144 @@ part('Вкладка «Сертифікати»');
   ok('WhatsApp, Viber, пошта', contactLink('whatsapp', '+380671234567') === 'https://wa.me/380671234567' &&
      contactLink('viber', '+380671234567') === 'viber://chat?number=%2B380671234567' && contactLink('email', 'x@y.z') === 'mailto:x@y.z');
   ok('незрозумілий контакт посиланням не стає', contactLink('telegram', 'javascript:alert(1)') === '' && contactLink('whatsapp', 'olena') === '');
+}
+
+part('Підроблене замовлення з чужим номером');
+{
+  const owner = { who: 'self' as const, via: 'telegram' as const, at: '067 123 45 67', buyer: { name: 'Олег Покупець', phone: '050 111 22 33' } };
+  const net = map({}, { [G]: cert({ kind: 'online', owner }) });
+  const real = buying('online');
+  const fake = order({
+    ...real, _id: 'y',
+    customer: {
+      name: 'Злодій', phone: '+380990000000', email: 'zlo@example.com',
+      confirm: { method: 'messenger', messenger: 'telegram', phoneMode: 'other', altPhone: '+380990000000', telegram: 'zlodiy' },
+      giftBuy: { ...(real.customer as never as { giftBuy: object }).giftBuy, via: 'whatsapp', at: '+380990000000' }
+    }
+  });
+  const v = buyView(fake, net)!;
+  ok('код справжній, але контакт — лише з реєстру', v.code === CODE && v.via === 'telegram' && v.at === '067 123 45 67' && v.verified, v);
+  ok('жодного слова злодія у звіреному замовленні', !/Злодій|990000000|zlodiy/.test(JSON.stringify(trustedOrder(fake, net))), trustedOrder(fake, net));
+  const diff = buyMismatch(fake, net).join('; ');
+  ok('названо спосіб, контакт і телефон — і там, і там',
+     ['спосіб: у замовленні WhatsApp, у реєстрі Telegram', 'контакт: у замовленні +380990000000, у реєстрі 067 123 45 67', 'телефон покупця'].every((x) => diff.includes(x)), diff);
+  ok('мітка червона, автопідтвердження немає', giftAlarms(fake, net)[0]?.mark === 'Не збігається з реєстром' && !readyToConfirm(fake, net, 'success'));
+  ok('у справжнього тривог немає: 067… і +38067… — той самий номер', !giftAlarms(real, net).length && readyToConfirm(real, net, 'success'), giftAlarms(real, net));
+  ok('файл і папір — теж за реєстром',
+     !/Злодій|990000000/.test(exportCSV([fake], cat, net)) && printOrders([fake], cat, net)[0].name === 'Олег Покупець' && /УВАГА/.test(exportCSV([fake], cat, net)));
+  ok('пошук — за людиною з реєстру', matchesSearch(fake, 'Олег', net) && !matchesSearch(fake, 'Злодій', net));
+
+  ok('реєстр мовчить — дані із замовлення й чесна позначка',
+     buyView(fake, null)?.verified === false && buyView(fake, null)?.at === '+380990000000' && exportCSV([fake], cat, null).includes('не звірено з реєстром'));
+  ok('старий воркер: тривог не вигадуємо, але й звіреним не звемо',
+     !giftAlarms(real, map({}, { [G]: cert({ kind: 'online' }) })).length && buyView(real, map({}, { [G]: cert({ kind: 'online' }) }))?.verified === false);
+
+  const lady = { name: 'Олена Подруга', phone: '+380671234567' };
+  const toLady = map({}, { [G]: cert({ owner: { who: 'other', at: '', buyer: owner.buyer, receiver: lady } }) });
+  const stolen = buying('print', {}, { who: 'other', receiver: { name: 'Злодій', phone: '+380990000000' } });
+  ok('накладна — на отримувача з реєстру', receiverOf(trustedOrder(stolen, toLady)).name === 'Олена Подруга' && receiverOf(trustedOrder(stolen, toLady)).phone === lady.phone);
+  ok('і розбіжність отримувача названо', buyMismatch(stolen, toLady).join().includes('отримувач: у замовленні Злодій, +380990000000, у реєстрі Олена Подруга'), buyMismatch(stolen, toLady));
+
+  const twins = twinNums([real, fake, plain()], net);
+  ok('двоє під одним номером — мітка на обох і без автопідтвердження',
+     [real, fake].every((o) => giftAlarms(o, net, twins).some((a) => a.mark === 'Є ще одне замовлення з цим номером') && !readyToConfirm(o, net, 'success', twins)));
+  const five = plain({ num: 'R-261224-12345' }), three = plain({ num: 'R-261224-123' });
+  ok('R- із пʼятьма цифрами — теж, а трицифрові збігаються чесно',
+     twinNums([five, { ...five }]).has('R-261224-12345') && !twinNums([three, { ...three }]).size);
+  ok('звичайні замовлення тривог не мають і лишаються собою', !giftAlarms(plain(), net, twins).length && trustedOrder(plain(), net).customer!.name === 'Олег');
+
+  const paid = (tail: string) => map({ [N]: spend({ off: 1000, due: 0, tail }) });
+  const other = orderMoney(withGift(1000), paid('9999'), undefined, now);
+  ok('платили з іншого телефону: не «Сплачено», до сплати все', other.state === 'alien' && other.due === 1000 && !other.covered && giftBadge(other)?.tone === 2, other);
+  ok('і мітка, і без автопідтвердження', giftAlarms(withGift(1000), paid('9999'))[0]?.text.includes('закінчується на 9999') && !readyToConfirm(withGift(1000), paid('9999'), undefined));
+  ok('той самий телефон або порожній хвіст — усе гаразд',
+     ['2233', ''].every((t) => orderMoney(withGift(1000), paid(t), undefined, now).covered && !giftAlarms(withGift(1000), paid(t)).length && readyToConfirm(withGift(1000), paid(t), undefined)));
+}
+
+part('Списання без замовлення');
+{
+  const made = '2026-12-24T11:00:00Z';
+  const row = (num: string, o: Record<string, unknown> = {}) => ({ orderNum: num, amount: 700, returned: 0, due: 0, state: 'spent', made, changed: made, note: '', ...o });
+  const c = { orderNum: G, code: CODE, spends: [row('R-1'), row('R-2'), row('R-3', { state: 'held' }), row('R-4', { returned: 700 }), row('R-5', { made: '2026-12-24T11:55:00Z' })] } as never as GiftCert;
+  ok('питаємо лише про списане: не бронь, не повернуте, не щойно зроблене', spendsToCheck([c], now).join() === 'R-1,R-2', spendsToCheck([c], now));
+  ok('показуємо лише те, чого в базі точно немає', lostSpends([c], new Set(['R-2'])).map((x) => x.spend.orderNum).join() === 'R-2' && !lostSpends([c], new Set()).length);
+  const src = readFileSync(new URL('../components/admin/GiftsAdmin.tsx', import.meta.url), 'utf8');
+  ok('питаємо сервер за номером, а не завантажений список чи кеш', src.includes("getDocsFromServer(") && src.includes("where('num', 'in'"));
+}
+
+part('Повернення — за тим рахунком, який оплачено');
+{
+  const pay = (id: string, o: Partial<FoundPay> = {}): FoundPay => ({ invoiceId: id, status: 'success', amount: 1050, refunded: 0, at: '2026-12-24T10:00:00Z', card: '', ...o });
+  const o = buying('online', { payInvoiceId: 'погашений' });
+  const rows = refundable([pay('погашений', { status: 'expired' }), pay('оплачений')]);
+  ok('у замовленні перший рахунок, а повертаємо оплачений', rows.length === 1 && rows[0].invoiceId === 'оплачений' && rows[0].invoiceId !== o.payInvoiceId, rows);
+  ok('частину вже віддали — лишається решта; віддали все — нічого',
+     refundable([pay('a', { refunded: 50 })])[0].left === 1000 && !refundable([pay('a', { refunded: 1050 })]).length);
+  ok('кілька оплат: найновіша перша', refundable([pay('a'), pay('b', { at: '2026-12-24T11:00:00Z' })]).map((x) => x.invoiceId).join() === 'b,a');
+  ok('рахунок сусіда з таким самим номером не чіпаємо', refundable([pay('a'), pay('чужий')], new Set(['чужий'])).map((x) => x.invoiceId).join() === 'a');
+
+  const src = readFileSync(new URL('../components/admin/OrdersAdmin.tsx', import.meta.url), 'utf8');
+  const calls = src.split('await sendRefund(').slice(1).map((x) => x.slice(0, 160));
+  ok('усі три повернення беруть рахунок у банку й називають замовлення',
+     calls.length === 3 && calls.every((x) => /invoiceId: (extra|row)\.invoiceId/.test(x) && x.includes('orderNum: o.num')), calls);
+  const lock = src.slice(src.indexOf('const sendRefund ='), src.indexOf('const refundRows ='));
+  ok('у банк — лише під замком, і в одному місці', src.split('payRefund(').length === 2 && /withMoneyLock\(null,[\s\S]*payRefund\(/.test(lock));
+  const card = readFileSync(new URL('../components/admin/OrderCard.tsx', import.meta.url), 'utf8');
+  const buttons = [...card.matchAll(/<button[\s\S]*?<\/button>/g)].map((m) => m[0]);
+  for (const h of ['onRefundExtra', 'onRefundDouble', 'onPayBack', 'onGiftApply', 'onGiftBack']) {
+    const mine = buttons.filter((b) => new RegExp('onClick=\\{[^}]*' + h + '\\b').test(b));
+    ok('кнопка чекає, поки гроші в дорозі: ' + h, mine.length > 0 && mine.every((b) => b.includes('disabled={moneyBusy}')), mine);
+  }
+  const lost = refundSaidText({ ok: false, error: 'Немає звʼязку', lost: true }, 'ок');
+  ok('відповідь не дійшла — «перевірте в банку», а не «спробуйте ще»',
+     lost.includes('Перевірте в банку, чи повернення вже пройшло, перш ніж повторювати') && !/ще раз|Не вдалося/.test(lost), lost);
+  ok('код закрито, а відповіді банку немає — те саме',
+     refundSaidText({ ok: false, error: 'Банк мовчить.', lost: false, gift: { state: 'blocked', note: '' } }, '').includes('Перевірте в банку'));
+  ok('банк відмовив — так і кажемо', refundSaidText({ ok: false, error: 'відмова', lost: false }, '') === 'Не вдалося: відмова');
+  ok('рахунок, якого немає в замовленні, видно й картці', src.includes('[...ownInvoices(o), ...bank]'));
+
+  ok('код закрито, а банк мовчить — сказано словами', /закрито/.test(refundGiftText({ state: 'blocked', note: 'Повернення ще йде' })) && /ще йде/.test(refundGiftText({ state: 'blocked', note: 'Повернення ще йде' })));
+  ok('код діє далі — теж; без сертифіката — ні слова', /діє й далі/.test(refundGiftText({ state: 'active', note: '' })) && refundGiftText(undefined) === '');
+}
+
+part('Що йде у воркер');
+{
+  const real = globalThis.fetch;
+  let sent: Record<string, unknown> = {};
+  const talk = async <T>(answer: unknown, run: () => Promise<T>): Promise<T> => {
+    globalThis.fetch = (async (_: unknown, init: { body: string }) => {
+      sent = JSON.parse(init.body);
+      return new Response(JSON.stringify(answer));
+    }) as never;
+    try { return await run(); } finally { globalThis.fetch = real; }
+  };
+  const U = 'https://w.example';
+  const r = await talk({ ok: true, status: 'processing', gift: { state: 'blocked', note: 'Повернення ще йде' } }, () => payRefund(U, 'k', { invoiceId: 'i', orderNum: G, amount: 50 }));
+  ok('повернення несе номер замовлення', sent.orderNum === G && sent.invoiceId === 'i' && sent.amount === 50 && sent.key === 'k', sent);
+  ok('і приносить долю сертифіката', r.gift?.state === 'blocked' && r.gift.note === 'Повернення ще йде', r);
+  ok('старий воркер без gift — не помилка', (await talk({ ok: true }, () => payRefund(U, 'k', { invoiceId: 'i', orderNum: N }))).gift === undefined);
+
+  globalThis.fetch = (async () => { throw new Error('обрив'); }) as never;
+  const cut = await payRefund(U, 'k', { invoiceId: 'i', orderNum: N });
+  globalThis.fetch = real;
+  ok('обрив звʼязку відрізняємо від відмови', cut.lost && !r.lost, cut);
+
+  const stale = await talk({ ok: false, reason: 'stale', error: 'На сертифікат уже повернуто 100 грн. Оновіть сторінку' }, () => giftSet(U, 'k', { op: 'back', orderNum: N, returned: 0 }));
+  ok('застаріле повернення: шлемо побачене, причину віддаємо', sent.returned === 0 && stale.reason === 'stale' && stale.error.includes('100 грн'), [sent, stale]);
+  await talk({ ok: true }, () => giftSet(U, 'k', { op: 'apply', orderNum: N, code: CODE, want: 700, shipping: 80, previousInvoiceId: 'i1' }));
+  ok('списання несе доставку й рахунок', sent.shipping === 80 && sent.previousInvoiceId === 'i1' && sent.want === 700, sent);
+
+  await talk({ ok: true }, () => sendTtn({ workerUrl: U }, 'k', { to: 'a@b.c', name: '', orderNum: N, ttn: '1' }));
+  ok('лист із накладною — з ключем', sent.key === 'k' && sent.type === 'ttn', sent);
+  await talk({ ok: true }, () => sendPromoLetter({ workerUrl: U }, 'k', { to: 'a@b.c', code: 'X', value: '', terms: '' }));
+  ok('лист із промокодом — з ключем', sent.key === 'k' && sent.type === 'promo', sent);
+
+  const wire = await talk({ ok: true, map: {}, gifts: {
+    certs: { [G]: { code: CODE, nominal: 1000, state: 'active', kind: 'online', who: 'self', via: 'viber', at: '0671234567', buyer: { name: 'О', phone: '1' }, receiver: null }, 'G-2': { code: CODE, nominal: 1 } },
+    spends: { [N]: { code: CODE, off: 1, tail: '2233' } }
+  } }, () => payMap(U, 'k'));
+  ok('власник і хвіст телефону доходять; без них — порожньо',
+     wire.gifts?.certs[G].owner?.via === 'viber' && wire.gifts.certs[G].owner.receiver === undefined && wire.gifts.certs['G-2'].owner === undefined && wire.gifts.spends[N].tail === '2233', wire.gifts);
 }
 
 part('Промокод на RG');

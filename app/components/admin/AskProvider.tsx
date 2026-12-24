@@ -172,7 +172,7 @@ export default function AskProvider({ children }: { children: ReactNode }) {
               </select>
             </div>
 
-            <div className="field" hidden={!wantsInput && !wantsSelect}>
+            <div className="field" hidden={!wantsInput}>
               <label htmlFor="askInput">{opts?.label ?? ''}</label>
               <input
                 id="askInput"
