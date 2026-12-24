@@ -990,7 +990,7 @@ export default function OrdersAdmin() {
   /* Списати за кодом: замовлення з дзвінка чи Direct, де покупець
      диктує код голосом. Суму показуємо ДО списання. */
   const giftApply = useCallback(
-    (o: AdminOrder, given = '') => withGiftLock<void>(undefined, async () => {
+    async (o: AdminOrder, given = '') => {
       const url = String(settings.workerUrl || '');
       if (!workerKey) return toast('Впишіть ключ адміністратора в налаштуваннях — без нього списати не можна');
       let raw = given;
@@ -1031,21 +1031,23 @@ export default function OrdersAdmin() {
       });
       if (yes !== true) return;
 
-      const r = await giftSet(url, workerKey, { op: 'apply', orderNum: o.num || '', code, want });
-      if (!r.ok) return toast('Не списано. ' + r.error);
-      const off = r.spend ? r.spend.amount - r.spend.returned : take;
-      const d = db();
-      if (d) {
-        try {
-          await updateDoc(doc(d, 'orders', o._id), { 'customer.gift': { code, off } });
-          await logGift(d, o.num || '', { op: 'apply', amount: off, by: user.email ?? '' });
-        } catch {
-          toast('Із сертифіката списано, але в замовлення це не записалось — оновіть сторінку');
+      await withGiftLock<void>(undefined, async () => {
+        const r = await giftSet(url, workerKey, { op: 'apply', orderNum: o.num || '', code, want });
+        if (!r.ok) return toast('Не списано. ' + r.error);
+        const off = r.spend ? r.spend.amount - r.spend.returned : take;
+        const d = db();
+        if (d) {
+          try {
+            await updateDoc(doc(d, 'orders', o._id), { 'customer.gift': { code, off } });
+            await logGift(d, o.num || '', { op: 'apply', amount: off, by: user.email ?? '' });
+          } catch {
+            toast('Із сертифіката списано, але в замовлення це не записалось — оновіть сторінку');
+          }
         }
-      }
-      showSpend(o.num || '', r.spend, code);
-      toast('Списано ' + fmt(off) + ' грн із сертифіката ✓', 'success');
-    }),
+        showSpend(o.num || '', r.spend, code);
+        toast('Списано ' + fmt(off) + ' грн із сертифіката ✓', 'success');
+      });
+    },
     [askDialog, settings.workerUrl, showSpend, sumOf, toast, user.email, withGiftLock, workerKey]
   );
 
