@@ -78,7 +78,7 @@ export default function SiteHeader() {
         >
           <Link href={`${base}/#about`}>{t('nav.about')}</Link>
           <Link href={`${base}/#catalog`}>{t('nav.catalog')}</Link>
-          <Link href={`${base}/gift`}>{t('nav.gift')}</Link>
+          <Link href={`${base}/gift`} prefetch={false}>{t('nav.gift')}</Link>
           <Link href={`${base}/#size-guide`}>{t('nav.size')}</Link>
           <Link href={`${base}/#delivery`}>{t('nav.delivery')}</Link>
           <Link href={`${base}/#contacts`}>{t('nav.contacts')}</Link>

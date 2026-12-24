@@ -19,6 +19,7 @@ import {
   EMPTY_GIFT,
   GIFT_NAME_MAX,
   giftAddress,
+  giftAmountDelete,
   giftAmountLeft,
   giftAmountTyped,
   giftAt,
@@ -30,6 +31,7 @@ import {
   giftProblems,
   giftRefusedAt,
   giftRequest,
+  giftSame,
   giftShipNow,
   giftStamp,
   giftSum,
@@ -41,7 +43,7 @@ import { t as ui } from '@/lib/i18n';
 import { metaBrowserContext } from '@/lib/meta';
 import { orderPlaced } from '@/lib/notify';
 import { MESSENGERS, orderNumber, type Order } from '@/lib/order';
-import { orderPaid, rememberInvoice } from '@/lib/pay';
+import { orderPaid, payStatus, rememberInvoice } from '@/lib/pay';
 import { trackCreate, trackKey } from '@/lib/track';
 
 /* ============================================================
@@ -211,7 +213,7 @@ export default function GiftForm() {
     // саме оформлюють — про сплачене скаже сам воркер
     if (!r.ok || !r.paid || lock.current || lastBuy()?.num !== last.num) return;
     saveLast(null);
-    setForm((v) => giftForget(v, was));
+    setForm((v) => giftForget(v, last.form ?? was));
     setTried(false);
     setLeft({});
     toast(t('gift.fresh'));
@@ -358,7 +360,7 @@ export default function GiftForm() {
   function paid(orderNum: string, stamp: string) {
     num.current = '';
     const last = lastBuy();
-    if (last?.num !== orderNum) saveLast({ stamp, num: orderNum, invoiceId: '', pageUrl: '', at: Date.now() });
+    if (last?.num !== orderNum) saveLast({ stamp, num: orderNum, invoiceId: '', pageUrl: '', at: Date.now(), form: f });
     toast(t('gift.already'));
     router.push((lang === 'en' ? '/en' : '') + '/thanks?num=' + encodeURIComponent(orderNum));
   }
@@ -369,11 +371,12 @@ export default function GiftForm() {
   async function record(url: string, order: Order) {
     const key = await trackKey(order.num, order.customer.phone).catch(() => '');
     /* Без звʼязку Firestore не відмовляє, а чекає вічно — тому з
-       межею. */
-    const id = await within(8000, fb.createOrder(order, { trackKey: key, lang }), null);
+       межею. undefined — не встигла: замовлення дійде, щойно
+       зʼявиться звʼязок. null — відмовила. */
+    const id = await within<string | null | undefined>(8000, fb.createOrder(order, { trackKey: key, lang }), undefined);
 
     const mine = cart.getOrders();
-    mine.unshift({ ...order, _id: id, trackKey: key } as never);
+    mine.unshift({ ...order, _id: id ?? null, trackKey: key } as never);
     cart.saveOrders(mine.slice(0, 50));
 
     /* У профіль — лише про самого покупця. Адресу тільки свою й
@@ -388,10 +391,13 @@ export default function GiftForm() {
     };
     cart.saveProfile(profile);
 
+    /* База мовчить — відстеження стає в ту саму чергу, що й замовлення,
+       але людину заради нього вже не тримаємо. */
+    const track = id !== null && key ? trackCreate({ ...order, status: 'new', trackKey: key }) : null;
     await within(
       1500,
       Promise.allSettled([
-        id && key ? trackCreate({ ...order, status: 'new', trackKey: key }) : null,
+        id ? track : null,
         orderPlaced({ workerUrl: url }, order, lang, uk),
         user ? fb.saveCloudProfile(user.uid, user.email ?? '', profile) : null
       ]).then(() => true),
@@ -419,7 +425,8 @@ export default function GiftForm() {
       const stamp = giftStamp(ask);
 
       const last = lastBuy();
-      if (last && last.stamp === stamp) {
+      const same = !!last && (last.stamp === stamp || (!!last.form && giftSame(last.form, f)));
+      if (last && (last.stamp === stamp || (last.told && same))) {
         const how = await payLast(url, last);
         if (how === 'gone') {
           leaving = true;
@@ -431,9 +438,17 @@ export default function GiftForm() {
 
       /* Форму змінили після рахунку: попередній гасне, інакше живі
          обидва, і зі старої вкладки банку легко заплатити вдруге. */
+      /* Купує собі, увійшовши, — сертифікат одразу ляже в кабінет. Не
+         дали токена за дві секунди — продаємо без нього. */
+      const idToken = user && f.who === 'self' ? await within(2000, user.getIdToken().catch(() => ''), '') : '';
+      /* Сказали «уже платили», а платіж тим часом не пройшов — старий
+         рахунок живий, і його треба погасити, як завжди. */
+      const paying = last?.told ? await within(4000, payStatus(url, last.invoiceId), null) : null;
+      const dead = !last?.told || (!!paying?.ok && ['failure', 'created'].includes(paying.state));
       const more = {
         meta: metaBrowserContext(),
-        ...(last?.invoiceId ? { replaces: { orderNum: last.num, invoiceId: last.invoiceId } } : {})
+        ...(idToken ? { idToken } : {}),
+        ...(last?.invoiceId && dead ? { replaces: { orderNum: last.num, invoiceId: last.invoiceId } } : {})
       };
       const create = () => within(BILL_WAIT, giftCreate(url, { ...ask, ...more }), null);
       let bill = await create();
@@ -443,7 +458,16 @@ export default function GiftForm() {
         bill = await create();
       }
       if (!bill) return refuse({ reason: '', error: '' });
-      if (bill.paidAlready) return paid(bill.orderNum, stamp);
+      if (bill.paidAlready) {
+        if (!last || same || bill.orderNum !== last.num) return paid(bill.orderNum, stamp);
+        /* Заплатили за попередню, а форма вже інша: на її подяці
+           людина вирішила б, що правку враховано або куплено й другий.
+           Вписаного не чіпаємо. last теж: повернуть форму, як була, —
+           другого рахунку за той самий подарунок не буде. */
+        saveLast({ ...last, told: true });
+        setRefused({ field: '', text: t('gift.paidBefore').replace('{num}', last.num) });
+        return;
+      }
       if (!bill.ok) {
         if (bill.reason === 'num') num.current = '';
         refuse(bill);
@@ -462,7 +486,7 @@ export default function GiftForm() {
       });
       num.current = '';
       if (bill.invoiceId) rememberInvoice(order.num, bill.invoiceId);
-      saveLast({ stamp, num: order.num, invoiceId: bill.invoiceId, pageUrl: bill.pageUrl, at: Date.now() });
+      saveLast({ stamp, num: order.num, invoiceId: bill.invoiceId, pageUrl: bill.pageUrl, at: Date.now(), form: f });
       await record(url, order).catch(() => {});
 
       leaving = true;
@@ -548,8 +572,11 @@ export default function GiftForm() {
                     value={f.amount}
                     onChange={(e) => {
                       const el = e.target;
-                      caret.current = giftCaretMark(el.value, el.selectionStart ?? 0);
-                      set({ amount: giftAmountTyped(f.amount, el.value) });
+                      const at = el.selectionStart ?? 0;
+                      const ahead = (e.nativeEvent as InputEvent).inputType === 'deleteContentForward';
+                      const raw = ahead ? giftAmountDelete(f.amount, el.value, at) : el.value;
+                      caret.current = giftCaretMark(raw, at);
+                      set({ amount: giftAmountTyped(f.amount, raw) });
                     }}
                     onBlur={() => {
                       set({ amount: giftAmountLeft(f.amount) });

@@ -14,7 +14,7 @@
 
 import { loadCatalog, loadStock } from '../lib/firestore.ts';
 import { isSet, setParts, availability, ALL_SIZES, type Catalogue } from '../lib/catalog.ts';
-import { repeatOrder, statusInfo, trackerHint, trackerSteps, ORDER_STATUSES } from '../lib/account.ts';
+import { orderSums, repeatOrder, statusInfo, trackerHint, trackerSteps, ORDER_STATUSES } from '../lib/account.ts';
 import { phoneTail, trackData, trackKey } from '../lib/track.ts';
 import { t } from '../lib/i18n.ts';
 import type { OrderItem } from '../lib/types.ts';
@@ -47,6 +47,25 @@ ok('статистика замовлень доступна лише після
    accountPanel.includes('{signedIn && (stats.orders || stats.live)'));
 ok('лічильник замовлень доступний лише після входу',
    accountPanel.includes('orders: signedIn ? stats.orders || null : null'));
+
+/* ---------- Рядки над «Разом» ---------- */
+
+const sums = (name: string, o: Record<string, unknown>, want: number[]) => {
+  const r = orderSums(o);
+  const is = [r.goods, r.promo, r.loyalty, r.shipping];
+  ok('суми: ' + name, is.join() === want.join(), is.join(' / '));
+};
+const TWO = [{ price: 300, qty: 1 }, { price: 125, qty: 2 }];
+sums('звичайне', { subtotal: 1000, discount: 100, shipping: 94, total: 994 }, [1000, 100, 0, 94]);
+sums('ручне без subtotal — рахуємо за товарами', { items: TWO, shipping: 94, total: 644 }, [550, 0, 0, 94]);
+sums('ручне зі знижкою', { items: TWO, discount: 50, total: 500 }, [550, 50, 0, 0]);
+sums('доставка поза сумою — лише «Разом»', { subtotal: 2190, shipping: 540, total: 2190 }, [0, 0, 0, 0]);
+sums('ні товарів, ні subtotal', { shipping: 94, total: 644 }, [0, 0, 0, 0]);
+sums('знижка рівня окремо від промокоду', { subtotal: 3900, discount: 1099, promoOff: 780, loyaltyOff: 319, total: 2801 }, [3900, 780, 319, 0]);
+sums('лише знижка рівня', { subtotal: 1000, discount: 40, loyaltyOff: 40, total: 960 }, [1000, 0, 40, 0]);
+sums('зіпсовані поля', { subtotal: 'x', items: [null, { price: 'a', qty: 1 }], total: 5 }, [0, 0, 0, 0]);
+for (const f of ['SiteHeader', 'SiteFooter'])
+  ok(`${f}: сторінку сертифіката наперед не вантажимо`, readFileSync(new URL(`../components/${f}.tsx`, import.meta.url), 'utf8').includes('/gift`} prefetch={false}'));
 
 /* ---------- Крокомір ---------- */
 

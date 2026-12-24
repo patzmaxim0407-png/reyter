@@ -8,7 +8,7 @@
 
 import { EMPTY_FORM, addressLine, checkAddress, fromForm, type AddressForm } from './address';
 import { fmt } from './catalog';
-import { GIFT_FEE, giftNominal, type GiftBuy, type GiftKind, type GiftVia, type GiftWho } from './gift';
+import { GIFT_FEE, giftBuyOf, giftNominal, isGiftBuy, type GiftBuy, type GiftKind, type GiftVia, type GiftWho } from './gift';
 import type { GiftCreateInput, GiftCreateReason } from './gift-api';
 import { EMAIL_RE, buildGiftOrder, checkCustomer, type Customer, type Order } from './order';
 import type { Lang } from './types';
@@ -125,6 +125,14 @@ export function giftAmountTyped(prev: string, raw: string): string {
   // вставили «1000 грн» — зрозуміло, а «5e3» вгадувати не беремось
   const pasted = giftNominal(raw);
   return pasted.error === 'empty' || !pasted.value ? prev : fmt(pasted.value);
+}
+
+/** Delete перед пробілом тисяч: браузер стер лише пробіл, а він одразу
+ *  повернувся б — і сума не мінялась би, скільки не тисни. Стираємо
+ *  цифру, що за ним. at — де курсор після натискання. */
+export function giftAmountDelete(prev: string, raw: string, at: number): string {
+  const bare = (s: string) => s.replace(/\s/g, '');
+  return raw.length < prev.length && bare(raw) === bare(prev) ? raw.slice(0, at) + raw.slice(at + 1) : raw;
 }
 
 /** Пішли з поля: «1.000» і «1000,00» стають «1 000». */
@@ -310,6 +318,13 @@ export function giftStamp(r: GiftCreateInput): string {
   return JSON.stringify({ ...r, orderNum: '', meta: undefined, lang: '' });
 }
 
+/** Чи той самий це подарунок. Ціна доставки не рахується: її міняє
+ *  Нова Пошта, а не людина. */
+export function giftSame(a: GiftForm, b: GiftForm): boolean {
+  const key = (f: GiftForm) => giftStamp(giftRequest(f, '', { state: 'none' }, 'uk'));
+  return key(a) === key(b);
+}
+
 export function giftOrder(input: {
   f: GiftForm;
   num: string;
@@ -336,8 +351,9 @@ export function giftOrder(input: {
   });
   if (input.invoiceId) order.payInvoiceId = input.invoiceId;
   /* Доставку людина платитиме у відділенні: скільки приблизно —
-     скажуть лист, сторінка подяки й кабінет. */
-  if (f.kind === 'print' && !giftShipNow(f) && input.tariff.state === 'ok') order.customer.shipLater = input.tariff.cost;
+     скажуть лист, сторінка подяки й кабінет. true — ціни ще не
+     знаємо, але платити однаково доведеться. */
+  if (f.kind === 'print' && !giftShipNow(f)) order.customer.shipLater = input.tariff.state === 'ok' ? input.tariff.cost : true;
   return order;
 }
 
@@ -392,4 +408,15 @@ export function giftForget(f: GiftForm, was: GiftForm = f): GiftForm {
     out.via = EMPTY_GIFT.via;
   }
   return out;
+}
+
+/** Що сказати про кабінет після оплаченої купівлі. here — людина вже
+ *  в ньому, інакше просимо увійти саме з тією поштою, на яку купували.
+ *  Подарунок іншому не лягає в кабінет покупця, а про купівлю, якої
+ *  цей браузер не памʼятає, не вигадуємо, — тоді null. */
+export function giftCabinet(order: Record<string, unknown> | null, signedIn: string): { here: boolean; mail: string } | null {
+  if (!order || !isGiftBuy(order) || giftBuyOf(order)?.who !== 'self') return null;
+  const mail = String((order.customer as { email?: unknown }).email || '').trim();
+  if (!mail) return null;
+  return { here: signedIn.trim().toLowerCase() === mail.toLowerCase(), mail };
 }

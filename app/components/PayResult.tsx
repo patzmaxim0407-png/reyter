@@ -176,7 +176,7 @@ export default function PayResult({ num, lang }: { num?: string; lang: Lang }) {
       {buy && state !== 'reversed' ? (
         <p>{t(state === 'success' ? 'giftpay.buyPaid' : 'giftpay.buyWait', lang)}</p>
       ) : null}
-      {buy && state === 'success' ? <GiftThanks num={num} lang={lang} /> : null}
+      {buy && state === 'success' ? <GiftThanks num={num} order={order} lang={lang} /> : null}
     </>
   );
 }

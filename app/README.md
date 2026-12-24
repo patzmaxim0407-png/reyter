@@ -58,6 +58,7 @@ node --experimental-strip-types --import ./tools/ts-resolve-register.mjs tools/a
 node --experimental-strip-types --import ./tools/ts-resolve-register.mjs tools/stock-check.ts
 node --experimental-strip-types --import ./tools/ts-resolve-register.mjs tools/telegram-check.ts
 node --experimental-strip-types --import ./tools/ts-resolve-register.mjs tools/gift-page-check.ts
+node --experimental-strip-types --import ./tools/ts-resolve-register.mjs tools/wallet-check.ts
 ```
 
 `tools/telegram-check.ts` стежить, щоб посилання на Telegram-канал

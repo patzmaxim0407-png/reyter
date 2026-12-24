@@ -12,7 +12,7 @@ import { copyText } from '@/lib/copy';
 import { useCart } from './CartProvider';
 import * as cart from '@/lib/cart';
 import * as fb from '@/lib/firebase';
-import { repeatOrder } from '@/lib/account';
+import { orderSums, repeatOrder } from '@/lib/account';
 import { giftBuyOf } from '@/lib/gift';
 import { payAgainOrder, shipLaterLine, type PayAgainOrder } from '@/lib/gift-checkout';
 import type { Catalogue } from '@/lib/catalog';
@@ -80,10 +80,8 @@ export function toRow(o: Record<string, unknown>): Row {
     due: pay.due,
     shipLater: { uk: shipLaterLine(o, 'uk'), en: shipLaterLine(o, 'en') },
     money: {
-      goods: Number(o.subtotal) || 0,
-      discount: Number(o.discount) || 0,
+      ...orderSums(o),
       promoCode: pay.promo,
-      shipping: pay.shipping,
       gift: pay.gift,
       due: pay.due
     },

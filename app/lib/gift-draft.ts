@@ -18,6 +18,12 @@ export interface GiftLast {
   invoiceId: string;
   pageUrl: string;
   at: number;
+  /** Форма, з якою пішли в банк: після оплати стираємо саме її, а
+   *  наступний подарунок, який уже почали писати, лишаємо. */
+  form?: GiftForm;
+  /** Людині вже сказали, що за цю купівлю платили й правок вона не
+   *  прийме: далі — нова купівля, а не заміна цієї. */
+  told?: true;
 }
 
 function read(key: string): string | null {
@@ -43,7 +49,8 @@ export const saveDraft = (f: GiftForm) => write(DRAFT, f);
 export function lastBuy(): GiftLast | null {
   try {
     const v = JSON.parse(read(LAST) || 'null') as GiftLast | null;
-    return v && v.num && v.stamp ? v : null;
+    if (!v || !v.num || !v.stamp) return null;
+    return { ...v, form: v.form ? giftDraft(JSON.stringify(v.form)) : undefined };
   } catch {
     return null;
   }
@@ -54,7 +61,8 @@ export const saveLast = (v: GiftLast | null) => write(LAST, v);
 /** Купівлю оплачено. Лише ту, з якої ця чернетка: сторінку подяки
  *  за давню купівлю відкривають і тоді, коли вже пишуть нову. */
 export function giftBought(num: string) {
-  if (!num || lastBuy()?.num !== num) return;
-  if (read(DRAFT)) saveDraft(giftForget(readDraft()));
+  const last = lastBuy();
+  if (!num || last?.num !== num) return;
+  if (read(DRAFT)) saveDraft(giftForget(readDraft(), last.form));
   saveLast(null);
 }
