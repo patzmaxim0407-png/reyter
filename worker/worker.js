@@ -1074,16 +1074,19 @@ async function priceOrder(d, idToken, agreed = null) {
 
 /* Виписка банку. Вікно не довше за 31 день — це межа самого
    Monobank, і за неї він відповідає помилкою замість даних.
-   Тому питаємо місяцями й склеюємо. */
-async function monoStatement(env, days = 30) {
+   Тому питаємо місяцями й склеюємо.
+
+   silent — банк не відповів зовсім. Це не «оплат немає»: хто виставляє
+   рахунок, мусить на цьому спинитись. */
+async function monoStatement(env, days = 30, ms) {
   const now = Math.floor(Date.now() / 1000);
   const window = 30 * 24 * 3600;
   const out = [];
   for (let back = 0; back < days * 24 * 3600; back += window) {
     const to = now - back;
     const from = Math.max(now - days * 24 * 3600, to - window);
-    const r = await monoCall(env, '/statement?from=' + from + '&to=' + to, { method: 'GET' });
-    if (!r.ok) return { ok: false, error: (r.data && r.data.errText) || 'Виписка недоступна', list: out };
+    const r = await monoCall(env, '/statement?from=' + from + '&to=' + to, { method: 'GET' }, ms);
+    if (!r.ok) return { ok: false, silent: !r.status, error: (r.data && r.data.errText) || 'Виписка недоступна', list: out };
     out.push(...((r.data && r.data.list) || []));
     if (from <= now - days * 24 * 3600) break;
   }
@@ -1102,7 +1105,12 @@ async function monoCall(env, path, init, ms = 10_000) {
       headers: { 'X-Token': env.MONO_TOKEN, 'Content-Type': 'application/json', ...(init && init.headers) },
       ...(reads ? { signal: AbortSignal.timeout(ms) } : {})
     });
-    const data = await res.json().catch(() => ({}));
+    const data = await res.json().catch((e) => {
+      /* Обірвалось посеред відповіді — теж мовчанка. Інакше половина
+         виписки стала б порожньою, тобто «за цим не платили». */
+      if (reads && !(e instanceof SyntaxError)) throw e;
+      return {};
+    });
     return { ok: res.ok, status: res.status, data: data || {} };
   } catch (e) {
     return { ok: false, status: 0, data: { errText: 'Monobank не відповів' } };
@@ -2206,6 +2214,13 @@ const GIFT_OFF = 'Сертифікати зараз недоступні. Спр
 const LATER = 'Спробуйте за кілька хвилин';
 const TRY_AGAIN = 'Замовлення щойно змінилось. Спробуйте ще раз';
 const BANK_SILENT = 'Банк не відповів, що з попереднім рахунком. Спробуйте за хвилину';
+const NO_STATEMENT = 'Банк не відповів, тож рахунку поки немає. Спробуйте за хвилину';
+/** Стільки чекаємо на виписку перед рахунком: сайт терпить довше. */
+const BILL_MS = 25_000;
+const GIFT_STOPPED = 'Сертифікати тимчасово недоступні. Спробуйте трохи згодом';
+/** Вимикач власника на випадок біди з реєстром: спиняє покупців, а
+ *  адмінка, новини й звичайні замовлення працюють далі. */
+const giftStopped = (env) => !!String(env.GIFT_STOP || '').trim();
 /** Стани, у яких гроші вже в дорозі: такий рахунок не чіпаємо. */
 const PAYING = ['success', 'hold', 'processing'];
 /** Бронь без рахунку, старша за це, — покинута. */
@@ -2425,6 +2440,7 @@ function giftBill(cert, lang) {
 
 async function giftBuyNow(env, ctx, request, d) {
   const fail = (reason, error) => ({ ok: false, reason, error });
+  if (giftStopped(env)) return fail('off', GIFT_STOPPED);
   if (!env.MONO_TOKEN) return fail('bank', 'Оплата зараз недоступна. Напишіть нам');
   const num = clip(d.orderNum, 40).trim();
   // межа — ДО реєстру: немає рахунку — не треба й рядка
@@ -3643,6 +3659,7 @@ export default {
     }
 
     if (type === 'gift-check') {
+      if (giftStopped(env)) return reply({ ok: false, reason: 'off', error: GIFT_STOPPED }, 200, cors);
       const r = await giftLedger(env, ctx, 'look', { code: clip(d.code, 60) }, { tries: 2 });
       /* Лічимо й спиняємо лише промахи: за адресою мобільного оператора
          сидять сотні людей, і справжній код має відповідати завжди. */
@@ -3659,6 +3676,7 @@ export default {
        той, хто оформлював. Лічимо й спиняємо лише промахи: без
        правильного коду відповідь однакова, вгадувати тут нема чого. */
     if (type === 'gift-take') {
+      if (giftStopped(env)) return reply({ ok: false, reason: 'off', left: 0, error: GIFT_STOPPED }, 200, cors);
       const num = clip(d.orderNum, 40).trim();
       const r = await giftLedger(env, ctx, 'take', { orderNum: num, code: clip(d.code, 60), from: fromOf(request) }, { tries: 2 });
       if (r.reason === 'often' || (r.reason === 'missing' && tooMany('num', request))) {
@@ -4090,6 +4108,7 @@ export default {
       const already = () => refuse({
         paidAlready: true, status: 'success', error: 'Замовлення №' + num + ' уже оплачене. Новий рахунок не виставлено.'
       });
+      if (wantsGift && !fromShop && giftStopped(env)) return refuse({ reason: 'off', error: GIFT_STOPPED });
       if (wantsGift && !num) return refuse({ reason: 'num', error: 'Немає номера замовлення' }, 400);
       /* Менеджер вписує номер руками, і в нього бувають різні. */
       if (!fromShop && num && !NUM_RE.test(num)) return refuse({ reason: 'num', error: 'Хибний номер замовлення' }, 400);
@@ -4104,7 +4123,7 @@ export default {
       };
       const careful = mayGift(num) || wantsGift;
       const [seen, own] = await Promise.all([
-        num ? monoStatement(env, 30) : { ok: true, list: [] },
+        num ? monoStatement(env, 30, BILL_MS) : { ok: true, list: [] },
         num ? giftLedger(env, ctx, 'order', { orderNum: num, code, ...(isBuy && !fromShop ? { from: fromOf(request) } : {}) }, careful ? { tries: 2 } : { ms: 1200 }) : { kind: '' }
       ]);
       if (own.reason === 'often') return refuse({ reason: 'often', error: own.error }, 429);
@@ -4165,6 +4184,11 @@ export default {
         return refuse({ reason: 'blocked', error: 'Це замовлення закрито. Напишіть нам — розберемось.' });
       }
       if ((isBuy && own.cert.state !== 'waiting') || (book && book.state === 'spent' && book.got >= book.due && !dearer)) return already();
+      /* Виписка не прийшла. За цим номером могли вже заплатити за
+         посиланням, про яке браузер не знає, — і другий рахунок узяв би
+         гроші вдруге. Відмову банку сюди не рахуємо: він живий, просто
+         зайнятий, і спиняти через це всі оплати не можна. */
+      if (seen.silent) return refuse({ ...(careful ? { giftError: true, reason: 'off' } : {}), error: NO_STATEMENT });
 
       const older = [
         clip(d.previousInvoiceId, 60),

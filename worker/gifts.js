@@ -56,7 +56,8 @@ const MISS_MS = 60_000;
 const IDLE_DAYS = 60;
 /* Що бачить адмінка: за скільки днів і скільки рядків. */
 const SHOW_DAYS = 120;
-const SHOW_ROWS = 500;
+const SHOW_CERTS = 1000;
+const SHOW_SPENDS = 2000;
 /* Незавершене повернення допитуємо стільки: далі це вже не «банк
    обробляє», а щось, із чим розбирається людина. */
 const ASK_DAYS = 14;
@@ -576,7 +577,8 @@ export class GiftLedger {
     /* Дивимось на СПЛАЧЕНЕ, а не на залишок: доставку могли повернути
        ще до того, як ми почули про саму оплату. */
     if (born) {
-      do code = giftCode(); while (this.certByCode(code));
+      // код уже є — його вписали руками, відновлюючи реєстр: він надрукований
+      if (!code) do code = giftCode(); while (this.certByCode(code));
       state = 'active';
       paid = this.now();
       // заплатили більше — лише коли суму змінили, поки йшла оплата
@@ -1014,7 +1016,7 @@ export class GiftLedger {
    *  хто завгодно, і сміття не має їх заступати. */
   recent(since, waiting) {
     const q = 'SELECT * FROM certs WHERE state = ? AND made > ? ORDER BY made DESC LIMIT ?';
-    const live = [...this.rows(q, 'active', since, SHOW_ROWS), ...this.rows(q, 'blocked', since, SHOW_ROWS)]
+    const live = [...this.rows(q, 'active', since, SHOW_CERTS), ...this.rows(q, 'blocked', since, SHOW_CERTS)]
       .sort((a, b) => b.made - a.made);
     return [...live, ...this.rows(q, 'waiting', since, waiting)];
   }
@@ -1038,7 +1040,7 @@ export class GiftLedger {
     const old = now - SHOW_DAYS * DAY;
     const sums = this.allSums();
     const certs = {};
-    for (const row of this.recent(old, SHOW_ROWS).slice(0, SHOW_ROWS)) {
+    for (const row of this.recent(old, SHOW_CERTS).slice(0, SHOW_CERTS)) {
       const c = this.certView(row, sums.get(row.code) || { used: 0, held: 0 });
       const i = c.info;
       certs[c.orderNum] = {
@@ -1052,7 +1054,7 @@ export class GiftLedger {
     // порожні відпущені броні — у кінці: справжніх списань вони не витісняють
     for (const r of this.rows(
       `SELECT * FROM spends WHERE made > ?
-        ORDER BY (state = 'back' AND returned = 0 AND took = 0), made DESC LIMIT ?`, old, SHOW_ROWS
+        ORDER BY (state = 'back' AND returned = 0 AND took = 0), made DESC LIMIT ?`, old, SHOW_SPENDS
     )) {
       spends[r.order_num] = { code: r.code, off: r.amount, returned: r.returned, due: r.due, state: r.state, tail: r.tail };
     }

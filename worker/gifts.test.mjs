@@ -230,6 +230,28 @@ check('повернення з кабінету банку ще йде: закр
   assert.equal(evs(bank(t, num, 1180, 1180)), 'refunded');
 });
 
+check('вписаний руками код під час оплати не затираємо', () => {
+  const t = ledger();
+  t.run('create', BUY);
+  t.all("UPDATE certs SET code = 'RG-22222-33333' WHERE order_num = ?", BUY.orderNum);
+  const r = bank(t, BUY.orderNum, 1180);
+  assert.deepEqual([r.cert.state, r.cert.code, evs(r)], ['active', 'RG-22222-33333', 'active']);
+  assert.equal(t.run('look', { code: 'RG-22222-33333' }).left, 1000);
+  assert.equal(t.all('SELECT SUM(amount) AS n FROM moves')[0].n, 1000);
+});
+
+check('адмінка бачить 1 000 купівель і 2 000 списань', () => {
+  const t = ledger();
+  t.run('create', BUY);
+  const { cert: c } = bank(t, BUY.orderNum, 1180);
+  t.all(`INSERT INTO certs SELECT 'G-x' || n.value, 'x' || n.value, nominal, fee, shipping, kind, to_name, info, state, note, auto, refunds, '', '',
+    took, got, made, paid, changed FROM certs, (WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value + 1 FROM n WHERE value < 1200) SELECT value FROM n) n`);
+  t.all(`WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 2500)
+    INSERT INTO spends (order_num, code, amount, due, state, made, changed) SELECT 'R-' || v, ?, 0, 0, 'spent', ?, 0 FROM n`, c.code, clock);
+  const r = t.run('sync', { orders: [] });
+  assert.deepEqual([Object.keys(r.certs).length, Object.keys(r.spends).length], [1000, 2000]);
+});
+
 check('повернули зайву оплату — сертифікат живий', () => {
   const t = ledger();
   const { num } = born(t);
@@ -645,16 +667,16 @@ check('сміття справжніх не витісняє', () => {
   const { code, num } = born(t);
   t.run('hold', { orderNum: 'R-1', code, want: 100, shipping: 0, phone: '+380 97 111 22 33' });
   t.run('take', { orderNum: 'R-1', code });
-  for (let i = 0; i < 600; i++) {
+  for (let i = 0; i < 2100; i++) {
     clock++;
     t.run('create', { ...BUY, orderNum: 'G-261224-' + (10000 + i) });
     t.run('hold', { orderNum: 'R-9' + i, code, want: 100, shipping: 5 });
     t.run('release', { orderNum: 'R-9' + i });
   }
   const v = t.run('sync', {});
-  assert.deepEqual([Object.keys(v.certs).length, Object.keys(v.spends).length], [500, 500]);
+  assert.deepEqual([Object.keys(v.certs).length, Object.keys(v.spends).length], [1000, 2000]);
   assert.deepEqual(v.spends['R-1'], { code, off: 100, returned: 0, due: 0, state: 'spent', tail: '971112233' });
-  assert.ok(v.spends['R-9599'], 'відпущені приходять теж');
+  assert.ok(v.spends['R-92099'], 'відпущені приходять теж');
   assert.deepEqual(v.certs[num], {
     code, nominal: 1000, left: 900, state: 'active', kind: 'print', toName: 'Олена', note: '', who: 'other', via: '', at: '',
     buyer: { name: buyer.name, phone: buyer.phone }, receiver: { name: 'Олена Пчілка', phone: '0501112233' },

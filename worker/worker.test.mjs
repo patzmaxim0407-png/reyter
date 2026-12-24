@@ -532,6 +532,48 @@ try {
   }
 }
 
+/* Виписка обірвалась посеред відповіді. Порожній перелік тут означав
+   би «за замовленням не платили», і людина заплатила б удруге. */
+{
+  const real = { fetch: globalThis.fetch, timeout: AbortSignal.timeout };
+  const waits = [];
+  let made = 0;
+  let cut = true;
+  AbortSignal.timeout = (ms) => { waits.push(ms); return real.timeout.call(AbortSignal, ms); };
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/statement')) {
+      if (!cut) return new Response('{}', { status: 500 });
+      return new Response(new ReadableStream({
+        start(c) { c.enqueue(new TextEncoder().encode('{"list":[')); },
+        pull(c) { c.error(new Error('обрив')); }
+      }));
+    }
+    if (String(url).includes('/invoice/create')) { made++; return Response.json({ invoiceId: 'i', pageUrl: 'https://p.test/i' }); }
+    return Response.json({ fields: { products: { arrayValue: { values: [{ mapValue: { fields: {
+      id: { stringValue: 'A' }, name: { stringValue: 'А' }, price: { integerValue: '1000' }
+    } } }] } } } });
+  };
+  const err = console.error;
+  console.error = () => {};
+  try {
+    const worker = await freshWorker();
+    const ask = async () => (await worker.fetch(new Request('https://w.test/', {
+      method: 'POST', body: JSON.stringify({ type: 'pay-create', orderNum: 'R-261224-101', items: [{ id: 'A', qty: 1 }] })
+    }), { MONO_TOKEN: 'x' }, { waitUntil() {} })).json();
+    const r = await ask();
+    assert.deepEqual([r.ok, made], [false, 0]);
+    assert.match(r.error, /Банк не відповів/);
+    assert.ok(waits.includes(25_000), 'повільної виписки чекаємо, а не кидаємо');
+    cut = false;
+    assert.deepEqual([(await ask()).ok, made], [true, 1], 'банк відповів помилкою — як досі');
+  } finally {
+    Object.assign(globalThis, { fetch: real.fetch });
+    AbortSignal.timeout = real.timeout;
+    console.error = err;
+  }
+  console.log('✓ Виписка банку мовчить: рахунку не даємо');
+}
+
 /* Чистка рядка — двічі: worker.js живе без import. Розійдуться —
    знак, який прибирає один, домалює рядок у повідомленні другого. */
 {
