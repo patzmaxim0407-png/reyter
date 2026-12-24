@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 
 import { onlineStatus, trackerHint, trackerSteps } from '../lib/account.ts';
 import { getOrders, setStorage } from '../lib/cart.ts';
+import { uah } from '../lib/catalog.ts';
 import * as C from '../lib/gift-checkout.ts';
 import { giftItems } from '../lib/gift.ts';
 import { giftCheck, giftTake } from '../lib/gift-api.ts';
@@ -28,8 +29,9 @@ function ok(name: string, cond: boolean, extra = '') {
   console.log(`${cond ? '✓' : '✗'} ${name}${extra ? ' — ' + extra : ''}`);
 }
 function same(name: string, got: unknown, want: unknown) {
-  const a = JSON.stringify(got);
-  const b = JSON.stringify(want);
+  // нерозривний пробіл у сумах — вигляд, а не зміст
+  const a = JSON.stringify(got)?.replace(/\u00a0/g, ' ');
+  const b = JSON.stringify(want)?.replace(/\u00a0/g, ' ');
   ok(name, a === b, a === b ? '' : `маємо ${a}, а мало бути ${b}`);
 }
 const t = (k: string) => ui(k, 'uk');
@@ -492,6 +494,12 @@ same('повтор: усе закрив сертифікат', again({ paid: tru
 same('повтор: списав менеджер — суму спершу показуємо', again({ amount: 300, gift: { code: '', off: 700, left: 0 } }, 1000, false), 'ask');
 same('повтор: немає звʼязку', again({ ok: false, pageUrl: '' }), 'fail');
 same('повтор без сертифіката на повну суму', again({ amount: 1000 }, 1000, false), 'go');
+
+/* ---------- Суми й коди не рвуться між рядками ---------- */
+ok('сума: пробіл перед валютою нерозривний', uah(820, 'uk') === '820\u00a0грн' && uah(820, 'en') === 'UAH\u00a0820');
+ok('сума: звичайних пробілів немає й у тисячах', !/ /.test(uah(12500, 'uk') + uah(12500, 'en')), JSON.stringify(uah(12500, 'uk')));
+for (const k of ['giftpay.shape', 'gift.codeShape']) for (const l of ['uk', 'en'] as const)
+  ok(`${k}, ${l}: зразок коду не рветься після дефіса`, ui(k, l).includes('RG-\u2060XXXXX-\u2060XXXXX'));
 
 /* ---------- Доставка у відділенні ---------- */
 {

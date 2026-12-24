@@ -1377,6 +1377,23 @@
   outline-offset: -3px;
 }
 
+/* Код, сума й хрестик в один рядок тут не вміщаються, а рватись не
+   можуть: сума йде під код. */
+@media (max-width: 380px) {
+  .checkout .promo--on {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.2rem 0.5rem;
+  }
+
+  .checkout .promo__sum {
+    grid-row: 2;
+    margin-left: 0;
+  }
+
+  .checkout .promo__remove { grid-column: 2; }
+}
+
 /* «Разом» перед сертифікатом — уже не підсумок, але ще й не
    рядок товару. */
 .checkout-summary .checkout-total {
@@ -1386,7 +1403,20 @@
 /* Лише вимикає поля: розкладку тримає сама форма. */
 .checkout-lock { display: contents; }
 
+/* Лише для читача екрана. */
+.only-heard {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Увесь екран без шапки: підвал не заходить на нього замість цього рядка. */
 .checkout-leaving {
+  min-height: calc(100vh - 100px);
   padding-block: clamp(36px, 8vh, 88px);
   text-align: center;
   color: var(--c-muted);

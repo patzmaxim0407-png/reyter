@@ -1,5 +1,6 @@
 'use client';
 
+import { flushSync } from 'react-dom';
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLang } from './LangProvider';
 import Link from 'next/link';
@@ -7,6 +8,7 @@ import { useRouter } from 'next/navigation';
 import { useCart } from './CartProvider';
 import { useToast } from './Toasts';
 import AddressFields, { focusAddressField } from './AddressFields';
+import PageTop from './PageTop';
 import PromoField from './PromoField';
 import GiftOffer from './GiftOffer';
 import { useWallet } from './useWallet';
@@ -102,6 +104,9 @@ const WRITE_MS = 12_000;
 const TELL_MS = 15_000;
 const TAKE_MS = 12_000;
 
+/** Крапка наприкінці, якщо речення її не має: далі йде ще одне. */
+const sentence = (text: string) => (/[.!?…]$/.test(text) ? text : text + '.');
+
 /** Поки замовлення надсилається, числа й кнопки на екрані ті, на які
  *  людина погодилась: вхід у сусідній вкладці чи нова ціна доставки
  *  зʼявляться після відповіді. */
@@ -149,7 +154,7 @@ export default function CheckoutForm() {
   const [promo, setPromo] = useState<Promo | null>(null);
   const [discount, setDiscount] = useState(0);
   const [partial, setPartial] = useState(false);
-  const [promoMsg, setPromoMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [promoMsg, setPromoMsg] = useState<{ ok: boolean; text: string; quiet?: boolean } | null>(null);
   const [promoBusy, setPromoBusy] = useState(false);
 
   /* Сертифікат — окремо від промокоду: це не знижка, а гроші, і
@@ -162,6 +167,8 @@ export default function CheckoutForm() {
   /* Промокод з опискою спиняє один раз: друге натискання з тим самим
      текстом — свідоме. */
   const passed = useRef('');
+  /* Код перевіряє сама кнопка замовлення: відмову скаже текст біля неї. */
+  const quiet = useRef(false);
   /* Код стерли чи виправили — на відповідь про старий не чекаємо. */
   const stopCheck = useRef<(() => void) | null>(null);
   /* Є і промокод, і сертифікат — поле сховалось. Вписане в ньому вже не
@@ -183,14 +190,17 @@ export default function CheckoutForm() {
      показується одразу. */
   const [pickedAddr, setPickedAddr] = useState<string | null>(null);
 
-  /* sum — ключ тексту із сумою: її беремо з екрана, а не з миті
-     помилки. bill — числа воркера, з якими екран не зійшовся. */
+  /* field: імʼя поля з помилкою; 'code' — про код чи промокод; 'gift' —
+     що сталось зі спробою. sum — ключ тексту із сумою: її беремо з
+     екрана, а не з миті помилки. bill — числа воркера, з якими екран не зійшовся. */
   const [bad, setBad] = useState<{
     field: string;
     text: string;
-    sum?: 'giftpay.typed' | 'giftpay.prices' | 'giftpay.changed';
+    sum?: 'giftpay.typed' | 'giftpay.prices' | 'giftpay.changed' | 'dlv.changed';
     bill?: BillSums;
   } | null>(null);
+  /* Що щойно зняли — для читача екрана: видно це й так. */
+  const [heard, setHeard] = useState<'' | 'offGift' | 'offPromo'>('');
   const [sending, setSending] = useState(false);
   /* Замовлення прийняте, відкривається банк чи /thanks: кошик уже порожній, але
      «у кошику порожньо» — не те, що людина має зараз побачити. */
@@ -218,6 +228,7 @@ export default function CheckoutForm() {
   const nameRef = useRef<HTMLInputElement>(null);
   const phoneRef = useRef<HTMLInputElement>(null);
   const emailRef = useRef<HTMLInputElement>(null);
+  const orderRef = useRef<HTMLButtonElement>(null);
   const checkoutTracked = useRef(false);
 
   /* Checkout рахуємо тоді, коли кошик уже відновився з
@@ -301,11 +312,33 @@ export default function CheckoutForm() {
     if (def) setAddr(toForm(book.get(def)));
   }, [book]);
 
+  /** Людина сама змінила те, про що повідомлення біля кнопки, — воно вже
+   *  неправда. Кличемо лише з її дій: повідомлення, які сайт ставить
+   *  разом зі своєю зміною, мають лишитись. */
+  function changed(what: 'code' | 'sum' | 'address', fields: string[] = []) {
+    setHeard('');
+    setBad((b) => (b && (b.sum || (what === 'code' && ['code', 'gift'].includes(b.field)) || fields.includes(b.field)) ? null : b));
+  }
+
+  /* Кошик міняють деінде — у шухляді чи в сусідній вкладці. Сирий, зі
+     сховища: перечитані ціни його не чіпають. */
+  useEffect(() => {
+    let was = JSON.stringify(cart.snapshot());
+    return cart.subscribe((now) => {
+      const next = JSON.stringify(now);
+      if (next === was) return;
+      was = next;
+      setPromoMsg(null);
+      changed('sum');
+    });
+  }, []);
+
   function pickAddr(id: string) {
     setPickedAddr(id);
     setAddrOpen(!id);
     setAddr(id ? toForm(book.get(id)) : EMPTY_FORM);
     setBad(null);
+    setHeard('');
   }
 
   /* Умови промокоду перевіряємо заново на кожну зміну кошика:
@@ -370,7 +403,7 @@ export default function CheckoutForm() {
     /* Мовчки — коли код підтягнувся зі сховища сам: покупець
        щойно нічого не вводив, і докір йому ні за що */
     const text = promoMessage(res, found, promoDeps(!who));
-    if (!silent) setPromoMsg({ ok: false, text });
+    if (!silent) setPromoMsg({ ok: false, text, quiet: quiet.current });
     return text;
   }
 
@@ -408,6 +441,7 @@ export default function CheckoutForm() {
 
   function takeOffer(code: string) {
     if (sending || promoBusy || giftBusy || gift) return;
+    changed('code');
     setTaking(code);
     void applyGift(code).finally(() => setTaking(''));
   }
@@ -420,7 +454,7 @@ export default function CheckoutForm() {
   /* null — код у полі змінили, не дочекавшись відповіді. */
   async function applyGift(code: string, saved = false): Promise<string | null> {
     const refuse = (text: string) => {
-      setPromoMsg({ ok: false, text });
+      setPromoMsg({ ok: false, text, quiet: quiet.current });
       return text;
     };
     if (!code) return refuse(t('giftpay.shape'));
@@ -472,7 +506,7 @@ export default function CheckoutForm() {
     let why: string | null;
     if (kind === 'gift' ? gift : promo) {
       why = t(kind === 'gift' ? 'giftpay.second' : 'giftpay.secondPromo');
-      setPromoMsg({ ok: false, text: why });
+      setPromoMsg({ ok: false, text: why, quiet: quiet.current });
     } else {
       why = await (kind === 'gift' ? applyGift(input.code) : applyPromo(input.code, false, input.maybe));
     }
@@ -656,10 +690,25 @@ export default function CheckoutForm() {
     if (!agreed || shipWait || giftBusy) return;
     setAgreed(null);
     if (agreed.total === total && agreed.toPay === toPay) void submit();
-    else setBad({ field: 'ship', text: t('dlv.changed').replace('{sum}', uah(toPay, lang)) });
+    else setBad({ field: 'ship', text: '', sum: 'dlv.changed' });
     // решта чисел — із того самого кадру
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agreed, shipWait, giftBusy]);
+
+  /* Поки надсилали, кнопка була вимкнена й фокус загубила: після відмови
+     він вертається, щоб «натисніть ще раз» спрацювало й з клавіатури. */
+  const working = sending || giftBusy || !!agreed;
+  const worked = useRef(false);
+  useEffect(() => {
+    if (sending || agreed) worked.current = true;
+    if (working || !worked.current) return;
+    worked.current = false;
+    // хибне поле адреси забере фокус саме
+    if (bad && bad.field in EMPTY_FORM) return;
+    if (document.activeElement === document.body) orderRef.current?.focus({ preventScroll: true });
+    // bad — із того самого кадру, що й кінець надсилання
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [working, sending, agreed]);
 
   /* Ціни перечитали з бази, а з рахунком вони однаково не зійшлись:
      тоді погоджуємо числа воркера. */
@@ -692,15 +741,19 @@ export default function CheckoutForm() {
       setPromoMsg(null);
     } else if (raw && raw !== passed.current) {
       setSending(true);
-      const res = await applyTyped().finally(() => setSending(false));
+      quiet.current = true;
+      const res = await applyTyped().finally(() => {
+        quiet.current = false;
+        setSending(false);
+      });
       if (res?.why === null) return;
       if (res) {
         const skip = res.kind === 'promo' && !!res.why;
         if (skip) passed.current = raw;
         setBad(
           res.why
-            ? { field: 'gift', text: skip ? res.why + ' ' + t('giftpay.typedSkip') : res.why }
-            : { field: 'gift', text: '', sum: 'giftpay.typed' }
+            ? { field: 'code', text: skip ? sentence(res.why) + ' ' + t('giftpay.typedSkip') : res.why }
+            : { field: 'code', text: '', sum: 'giftpay.typed' }
         );
         return;
       }
@@ -714,6 +767,17 @@ export default function CheckoutForm() {
 
     setSending(true);
     const unlock = gift ? await giftLock() : null;
+    /* Сума й право записати замовлення залежать від акаунта, а його міняє
+       й сусідня вкладка. Сертифікат списав би погоджене раніше, а база
+       замовлення відхилила б. true — акаунт уже не той, що на екрані.
+       Сесію, яку Firebase відновлює сам, за вхід не беремо: поки її
+       немає, база мовчить, і сертифікат на екран не потрапляє. */
+    const seen = user?.uid ?? '';
+    const moved = () => {
+      if (!gift || (fb.auth()?.currentUser?.uid ?? '') === seen) return false;
+      setBad({ field: 'gift', text: t('giftpay.account') });
+      return true;
+    };
     try {
       if (gift && cart.emptied()) {
         doneElsewhere();
@@ -737,7 +801,7 @@ export default function CheckoutForm() {
           setPartial(false);
           promoSaveCode('');
           setPromoMsg({ ok: false, text: promoMessage(res, fresh, promoDeps(!who)) });
-          setBad({ field: 'promo', text: t('promo.dropped') });
+          setBad({ field: 'code', text: t('promo.dropped') });
           return;
         }
         code = promo.code ?? '';
@@ -866,6 +930,7 @@ export default function CheckoutForm() {
           replaces
         });
 
+      if (moved()) return;
       let bill: PayInvoice;
       if (gift) {
         const done = await giftBill({
@@ -924,7 +989,10 @@ export default function CheckoutForm() {
         // undefined — база мовчить: запис стоїть у черзі браузера
         return gift ? within(saved, WRITE_MS) : saved;
       };
+      if (moved()) return;
       let id = await write(order);
+      // база відмовила саме через це — обхідний запис нижче не потрібен
+      if (id === null && moved()) return;
       const instead = giftTryWritten();
 
       /* Сертифікат спише рівно те, на що людина погодилась. Записати
@@ -1047,6 +1115,9 @@ export default function CheckoutForm() {
          банку — чужа, і повертатись «назад» покупець має на
          подяку, а не на форму оформлення. */
       if (bill.ok && bill.pageUrl) {
+        /* На телефоні посилання може забрати застосунок банку: вкладка
+           лишиться тут і має казати «чекає на оплату». */
+        setLeaving(false);
         window.location.assign(bill.pageUrl);
         return;
       }
@@ -1131,16 +1202,12 @@ export default function CheckoutForm() {
     if (v.do === 'drop') {
       dropGift();
       setPromoMsg({ ok: false, text: giftRefusal(bill, lang) });
-      setBad({ field: 'gift', text: t('giftpay.dropped') });
+      setBad({ field: 'code', text: t('giftpay.dropped') });
       return;
     }
     if (v.do === 'ask') {
       setGift(v.gift);
-      const next = giftSplit(goods, shipInTotal, v.gift);
-      const text = t('giftpay.changed')
-        .replace('{off}', uah(next.off, lang))
-        .replace('{due}', uah(next.due, lang));
-      setBad({ field: 'gift', text });
+      setBad({ field: 'gift', text: '', sum: 'giftpay.changed' });
       return;
     }
     setBad({ field: 'gift', text: v.do === 'old' ? t('giftpay.old') : stopText(bill) });
@@ -1164,9 +1231,10 @@ export default function CheckoutForm() {
     const last = (cart.getOrders() || [])[0] as (Record<string, unknown> & { trackKey?: string }) | undefined;
     const again = payAgainOrder(last || {});
     if (!last || !again.num || !again.items.length) return;
-    /* Замовлення із сертифікатом могли закрити, не дописавши
-       відстеження: перший день його відсутність нічого не означає. */
-    const fresh = !!again.gift && Date.now() - Date.parse(String(last.date)) < 24 * 3600_000;
+    /* Відстеження могло ще не дописатись, а замовлення із сертифікатом —
+       закритись і без нього. Його відсутність нічого не означає: для
+       сертифіката — перший день, для решти — перші 10 хвилин. */
+    const fresh = Date.now() - Date.parse(String(last.date)) < (again.gift ? 24 * 60 : 10) * 60_000;
 
     /* Памʼять браузера — не джерело правди про замовлення.
        Магазин міг його вже скасувати чи видалити, а тут і далі
@@ -1230,7 +1298,16 @@ export default function CheckoutForm() {
           .replace('{off}', uah(split?.off ?? 0, lang))
           .replace('{due}', uah(toPay, lang));
 
-  if (leaving) return <p className="checkout-leaving" role="status">{t('cart.sending')}</p>;
+  if (leaving) {
+    /* Замість довгої форми — один рядок: сторінка коротшає, і телефон
+       показав би її низ, тобто підвал. */
+    return (
+      <>
+        <PageTop />
+        <p className="checkout-leaving" role="status">{t('cart.sending')}</p>
+      </>
+    );
+  }
 
   if (!lines.length) {
     /* Кошик порожній не завжди означає «нічого не купував».
@@ -1427,7 +1504,10 @@ export default function CheckoutForm() {
             <div hidden={!!(addrList.length && pickedAddr && !addrOpen)}>
               <AddressFields
                 v={addr}
-                set={(patch) => setAddr((a) => ({ ...a, ...patch }))}
+                set={(patch) => {
+                  setAddr((a) => ({ ...a, ...patch }));
+                  changed('address', Object.keys(patch));
+                }}
                 invalid={bad && bad.field in EMPTY_FORM ? (bad.field as keyof AddressForm) : null}
               />
             </div>
@@ -1455,7 +1535,10 @@ export default function CheckoutForm() {
                     type="radio"
                     name="ship-pay"
                     checked={payShip === 'branch'}
-                    onChange={() => setPayShip('branch')}
+                    onChange={() => {
+                      setPayShip('branch');
+                      changed('sum');
+                    }}
                   />{' '}
                   {t('dlv.branch')}
                 </label>
@@ -1464,7 +1547,10 @@ export default function CheckoutForm() {
                     type="radio"
                     name="ship-pay"
                     checked={payShip === 'order'}
-                    onChange={() => setPayShip('order')}
+                    onChange={() => {
+                      setPayShip('order');
+                      changed('sum');
+                    }}
                   />{' '}
                   {t('dlv.order')}
                 </label>
@@ -1520,7 +1606,10 @@ export default function CheckoutForm() {
                     <input
                       type="checkbox"
                       checked={loyaltyOn}
-                      onChange={(e) => setLoyaltyOn(e.target.checked)}
+                      onChange={(e) => {
+                        setLoyaltyOn(e.target.checked);
+                        changed('sum');
+                      }}
                     />
                     <span>
                       {t('cart.loyalty')} · −{percentOf(member.level)}%
@@ -1611,12 +1700,19 @@ export default function CheckoutForm() {
               onCode={(text) => {
                 stopCheck.current?.();
                 setTyped(text);
+                changed('code');
               }}
-              onApply={async () => (await applyTyped())?.why ?? null}
+              onApply={async () => {
+                changed('code');
+                // та сама відмова вдруге має зʼявитись наново, інакше її не озвучать
+                flushSync(() => setPromoMsg(null));
+                return (await applyTyped())?.why ?? null;
+              }}
               onDropGift={() => {
                 dropGift();
                 setPromoMsg(null);
-                setBad(null);
+                changed('code');
+                setHeard('offGift');
               }}
               onDropPromo={() => {
                 setPromo(null);
@@ -1624,6 +1720,8 @@ export default function CheckoutForm() {
                 setPartial(false);
                 setPromoMsg(null);
                 promoSaveCode('');
+                changed('code');
+                setHeard('offPromo');
               }}
             />
             </Hold>
@@ -1736,6 +1834,9 @@ export default function CheckoutForm() {
           </div>
         </section>
 
+        <p className="only-heard" role="status">
+          {heard ? t('giftpay.' + heard).replace('{sum}', uah(toPay, lang)) : ''}
+        </p>
         {bad ? (
           <p className="promo__hint is-err" role="alert">
             {badText}
@@ -1743,7 +1844,7 @@ export default function CheckoutForm() {
         ) : null}
 
         <div className="checkout-go">
-          <button className="btn btn--primary btn--order" type="submit" disabled={!canSubmit || !!agreed}>
+          <button ref={orderRef} className="btn btn--primary btn--order" type="submit" disabled={!canSubmit || !!agreed}>
             {agreed ? t('dlv.wait') : giftBusy ? t('giftpay.checking') : sending ? t('cart.sending') : t(covered ? 'giftpay.confirm' : 'cart.submit')}
           </button>
           <p className="pinfo__order-note">

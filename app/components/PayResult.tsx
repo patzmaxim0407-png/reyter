@@ -42,6 +42,8 @@ export default function PayResult({ num, lang }: { num?: string; lang: Lang }) {
   /* Замовлення з памʼяті браузера: на сервері його немає, тож
      читаємо після монтування. */
   const [order, setOrder] = useState<Record<string, unknown> | null>(null);
+  /* Реєстр відповів, що із сертифіката за цим замовленням не списано. */
+  const [safe, setSafe] = useState(false);
   const [buy, setBuy] = useState(() => isGiftBuy({ num }));
 
   useEffect(() => {
@@ -128,6 +130,7 @@ export default function PayResult({ num, lang }: { num?: string; lang: Lang }) {
           setState('reversed');
           return;
         }
+        setSafe(byOrder.ok && !!card && !byOrder.gift);
         // не відповіло — чи сплачено, невідомо: спитає PayAgain
         if (covered) return byOrder.ok ? settle(url) : setState('again');
       }
@@ -173,7 +176,7 @@ export default function PayResult({ num, lang }: { num?: string; lang: Lang }) {
       {state === 'again' && order ? (
         <PayAgain order={payAgainOrder(order)} lang={lang} />
       ) : (
-        <Box state={state} why={why} sum={sum} gift={gift} lang={lang} />
+        <Box state={state} why={why} sum={sum} gift={gift} safe={safe} lang={lang} />
       )}
       {later && state !== 'reversed' && state !== 'none' && state !== 'gone' ? <p className="checkout-later">{later}</p> : null}
       {/* Купівля сертифіката: менеджер нічого не підтверджує,
@@ -191,12 +194,14 @@ function Box({
   why,
   sum,
   gift,
+  safe,
   lang
 }: {
   state: PayState | 'wait' | 'none' | 'again' | 'gone';
   why: string;
   sum: number;
   gift: { off: number; left: number | null } | null;
+  safe: boolean;
   lang: Lang;
 }) {
   if (state === 'none' || state === 'again') return null;
@@ -253,7 +258,7 @@ function Box({
     <p className="paybox paybox--fail">
       <b>{t('pay.failed', lang)}</b>
       {why ? <span className="paybox__why">{why}</span> : null}
-      <span>{t('pay.failedNext', lang)}</span>
+      <span>{t('pay.failedNext', lang)}{safe ? ' ' + t('giftpay.safe', lang) : ''}</span>
     </p>
   );
 }

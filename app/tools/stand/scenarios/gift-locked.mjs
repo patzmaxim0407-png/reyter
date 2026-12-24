@@ -1,4 +1,4 @@
-import { buyCard, enterCode, flat } from './steps.mjs';
+import { buyCard, enterCode, flat, settled } from './steps.mjs';
 import { books, press, ready, sleep } from '../gift-steps.mjs';
 
 /* Поки «Надсилаємо…», на екрані те, на що людина погодилась. */
@@ -30,10 +30,17 @@ export default {
     await sleep(3500);
     t.eq('поки надсилаємо, на екрані те саме', await summary(), agreed);
     await page.shotBoth('надсилаємо');
+    await page.waitText('Відбувся вхід', 30_000);
+    await settled(s, { shipNow: false });
+    const b = await books(s, code);
+    t.eq('акаунт змінився: нічого не списано й не записано', [b.spent, b.orders].join(), '0,0');
+    const due = await page.eval(`Number([...document.querySelectorAll('.checkout-summary .is-off')].at(-1).lastElementChild.innerText.replace(/\\D/g, ''))`);
+    t.ok('акаунт змінився: на екрані вже ціна зі знижкою рівня', due < price, String(due));
+    await press(page);
     await page.waitUrl('/thanks', 30_000);
     await page.waitText('Сплачено сертифікатом');
-    const b = await books(s, code);
-    t.eq('списано погоджене', [b.spent, b.sum, b.orders].join(), [1, price, 1].join());
+    const after = await books(s, code);
+    t.eq('після згоди: списано те, що на екрані', [after.spent, after.sum, after.orders, after.order.total].join(), [1, due, 1, due].join());
     await two.kill();
     await fresh();
 
