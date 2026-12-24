@@ -355,8 +355,10 @@ export function fmt(n: number): string {
   return HRYVNIA.format(Number(n) || 0);
 }
 
+/** Сума з валютою. Пробіл між ними нерозривний: «820» в одному рядку й
+ *  «грн» у наступному не читаються як одне число. */
 export function uah(n: number, lang: 'uk' | 'en' = 'uk'): string {
-  return lang === 'en' ? `UAH ${fmt(n)}` : `${fmt(n)} грн`;
+  return lang === 'en' ? `UAH\u00a0${fmt(n)}` : `${fmt(n)}\u00a0грн`;
 }
 
 /* ---------- Налаштування магазину ----------

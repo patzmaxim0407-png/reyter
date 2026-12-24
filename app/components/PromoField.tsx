@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useRef } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { useLang } from './LangProvider';
 import type { Promo } from '@/lib/promo';
 import { uah } from '@/lib/catalog';
@@ -25,7 +25,8 @@ function Badge({
   /** Готовий рядок суми. */
   sum: string;
   remove: string;
-  onDrop(): void;
+  /** byKeys — натиснули з клавіатури. */
+  onDrop(byKeys: boolean): void;
 }) {
   return (
     <div className="promo promo--on">
@@ -34,7 +35,7 @@ function Badge({
         <span>{note}</span>
       </div>
       <span className="promo__sum">−{sum}</span>
-      <button className="promo__remove" type="button" aria-label={remove} onClick={onDrop}>
+      <button className="promo__remove" type="button" aria-label={remove} onClick={(e) => onDrop(e.detail === 0)}>
         ✕
       </button>
     </div>
@@ -62,7 +63,8 @@ export default function PromoField({
   /** Вписане в поле. Його тримає сторінка: про код, забутий без
    *  «Застосувати», вона мусить знати перед оплатою. */
   code: string;
-  message: { ok: boolean; text: string } | null;
+  /** quiet — те саме вже сказано біля кнопки: вдруге не озвучуємо. */
+  message: { ok: boolean; text: string; quiet?: boolean } | null;
   busy: boolean;
   onCode(raw: string): void;
   /** Чому код не підійшов; '' — діє. */
@@ -74,6 +76,19 @@ export default function PromoField({
   const input = useRef<HTMLInputElement>(null);
   const hint = useId();
   const label = t(promo ? 'giftpay.field' : gift ? 'promo.placeholder' : 'giftpay.placeholder');
+
+  /* Хрестик зник разом із бейджем — разом із ним зник би й фокус.
+     Лише для клавіатури: після дотику поле відкрило б свою. */
+  const back = useRef(false);
+  useEffect(() => {
+    if (!back.current || (promo && gift)) return;
+    back.current = false;
+    input.current?.focus();
+  }, [promo, gift]);
+  const dropped = (drop: () => void) => (byKeys: boolean) => {
+    back.current = byKeys;
+    drop();
+  };
 
   async function apply() {
     if (busy || !code.trim()) return;
@@ -91,7 +106,7 @@ export default function PromoField({
           note={t('promo.applied')}
           sum={uah(discount, lang)}
           remove={t('promo.remove')}
-          onDrop={onDropPromo}
+          onDrop={dropped(onDropPromo)}
         />
       ) : null}
       {promo && partial ? <p className="promo__hint is-ok">{t('promo.partial')}</p> : null}
@@ -99,11 +114,10 @@ export default function PromoField({
       {gift ? (
         <Badge
           code={gift.code}
-          // нерозривний пробіл: інакше «грн» лишається саме в рядку
-          note={t('giftpay.applied').replace('{sum}', uah(gift.left, lang).replace(/ /g, '\u00a0'))}
+          note={t('giftpay.applied').replace('{sum}', uah(gift.left, lang))}
           sum={uah(gift.off, lang)}
           remove={t('giftpay.remove')}
-          onDrop={onDropGift}
+          onDrop={dropped(onDropGift)}
         />
       ) : null}
 
@@ -137,7 +151,7 @@ export default function PromoField({
         </div>
       )}
       {message ? (
-        <p id={hint} role="status" className={'promo__hint' + (message.ok ? ' is-ok' : ' is-err')}>
+        <p id={hint} role={message.quiet ? undefined : 'status'} className={'promo__hint' + (message.ok ? ' is-ok' : ' is-err')}>
           {message.text}
         </p>
       ) : null}

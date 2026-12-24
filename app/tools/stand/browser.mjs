@@ -224,8 +224,8 @@ async function newPage(opts) {
       await send('Emulation.setDeviceMetricsOverride', SIZES[name]);
       page.sizeName = name;
     },
-    /** Ширина в пікселях — коли двох розмірів замало. */
-    width: (px) => send('Emulation.setDeviceMetricsOverride', { ...SIZES[px < 700 ? 'phone' : 'wide'], width: px }),
+    /** Ширина (і висота) в пікселях — коли двох розмірів замало. */
+    width: (px, height) => send('Emulation.setDeviceMetricsOverride', { ...SIZES[px < 700 ? 'phone' : 'wide'], width: px, ...(height ? { height } : {}) }),
     /** Відкрити шлях сайту (або повну адресу) й дочекатись, поки оживе. */
     open: async (to) => {
       const url = to.startsWith('http') ? to : site + to;
@@ -255,6 +255,10 @@ async function newPage(opts) {
       if (String(value)) await send('Input.insertText', { text: String(value) });
       else for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
       await wait(`поле «${key}» прийме значення`, () => inPage(`return (field(${JSON.stringify(key)})?.value ?? '') !== '' || ${JSON.stringify(!String(value))}`));
+    },
+    /** Натиснути Enter там, де зараз фокус. */
+    enter: async () => {
+      for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) });
     },
     /** Поле з підказками: набрати й вибрати пункт. */
     pick: async (key, query, option) => {
