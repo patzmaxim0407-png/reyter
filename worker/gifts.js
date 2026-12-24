@@ -49,6 +49,9 @@ export const GIFT_FEE = { print: 100, online: 50 };
 const SHIPPING_MAX = 5000;
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
+// стільки невідомих номерів за хвилину з однієї адреси
+const MISS_TOP = 20;
+const MISS_MS = 60_000;
 /* Стільки лежить купівля, за яку так і не заплатили. */
 const IDLE_DAYS = 60;
 /* Що бачить адмінка: за скільки днів і скільки рядків. */
@@ -212,6 +215,7 @@ export class GiftLedger {
   constructor(ctx) {
     this.ctx = ctx;
     this.sql = ctx.storage.sql;
+    this.misses = new Map();
     ctx.blockConcurrencyWhile(async () => this.migrate());
   }
 
@@ -230,11 +234,25 @@ export class GiftLedger {
     const d = await request.json().catch(() => null);
     if (!d || !OPS.has(d.op)) return Response.json({ ok: false, error: 'Невідома операція' }, { status: 400 });
     try {
-      return Response.json(this.run(d));
+      if (d.from && this.guessing(d.from)) return Response.json(no('often', 'Забагато спроб. Зачекайте хвилину.'));
+      const r = this.run(d);
+      if (d.from && (r.kind === '' || r.reason === 'missing')) this.misses.get(d.from).push(this.now());
+      return Response.json(r);
     } catch (e) {
       console.error('gift_ledger_failed', { op: d.op, message: String((e && e.message) || e).slice(0, 180) });
       return Response.json({ ok: false, error: 'Збій реєстру' }, { status: 500 });
     }
+  }
+
+  /** Хто перебирає номери. Ізолятів воркера багато, і кожен лічить лише
+   *  своє, а реєстр один — від нього перебір не розсіяти. Рахуємо
+   *  самі промахи: власний номер питають скільки треба. */
+  guessing(from) {
+    const now = this.now();
+    if (this.misses.size > 5000) this.misses.clear();
+    const live = (this.misses.get(from) || []).filter((t) => now - t < MISS_MS);
+    this.misses.set(from, live);
+    return live.length >= MISS_TOP;
   }
 
   /** Одна операція = одна транзакція. Await тут не буває. */
@@ -886,7 +904,6 @@ export class GiftLedger {
       if (was.due === 0) return no('held', 'Гроші за цим замовленням уже відкладено — підтвердьте списання');
       return no('held', 'Покупець саме оплачує це замовлення. Спершу поверніть гроші на сертифікат');
     }
-    if (was && was.invoice && was.invoice !== d.dead) return no('busy', 'Є живий рахунок', { invoice: was.invoice });
     const found = this.look(d);
     if (!found.ok) return found;
     /* Рівно стільки, скільки бачив менеджер, або нічого: узяти мовчки
@@ -904,6 +921,11 @@ export class GiftLedger {
     const total = whole(d.total);
     const due = total >= 0 ? Math.max(0, total - amount) : want - amount + shipping;
     if (was && was.got > due) return no('paid', 'Замовлення вже оплачено карткою');
+    /* Рахунок покупця гасять лише тоді, коли списання справді буде:
+       відмова не має лишати людину без сторінки оплати. dry — лише
+       перевірка. */
+    if (d.dry) return { ok: true, changed: false };
+    if (was && was.invoice && was.invoice !== d.dead) return no('busy', 'Є живий рахунок', { invoice: was.invoice });
     this.sql.exec(
       `INSERT INTO spends (order_num, code, amount, due, state, made, changed) VALUES (?, ?, ?, ?, 'spent', ?, ?)
        ON CONFLICT (order_num) DO UPDATE SET code = excluded.code, amount = excluded.amount, returned = 0,

@@ -198,7 +198,7 @@ function letterHTML(d) {
         (buy
           ? '<tr><td style="padding:18px 26px 0">' +
               '<div style="background:#fcf8f0;border-radius:12px;padding:14px 16px;font-size:14px;color:#171b26">' +
-                giftBox(T.giftNominal, buy.nominal) + giftBox(T.giftName, buy.toName) + giftBox(T.giftTo, buy.to) +
+                giftBox(T.giftNominal, buy.nominal) + giftBox(T.giftName, buy.toName) + giftBox(T.giftTo, buy.toBuyer || buy.to) +
               '</div></td></tr>'
           : '') +
 
@@ -2229,7 +2229,8 @@ function whose(ip) {
   return all.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, '')).join(':');
 }
 
-const askedBy = (kind, request) => kind + ':' + whose(request.headers.get('CF-Connecting-IP') || '');
+const fromOf = (request) => whose(request.headers.get('CF-Connecting-IP') || '');
+const askedBy = (kind, request) => kind + ':' + fromOf(request);
 /** Лічильник за адресою, запитів на хвилину. Той самий розмін, що й
  *  у tooOften: памʼять ізолята, а не сховище. */
 function tooMany(kind, request, top = 20) {
@@ -2642,6 +2643,7 @@ async function giftTruth(env, ctx, d) {
 }
 
 function giftShow(book, buy, d) {
+  const digits = (v) => clip(v, 60).replace(/\D/g, '');
   const en = d.lang === 'en';
   const bad = book.down
     ? '⚠️ Сертифікат не звірено: реєстр не відповів. Перевірте в адмінці, перш ніж відправляти'
@@ -2664,6 +2666,10 @@ function giftShow(book, buy, d) {
     const i = c.info;
     const bill = giftBill(c, d.lang);
     const via = { telegram: 'Telegram', whatsapp: 'WhatsApp', viber: 'Viber' }[i.via];
+    /* Адресу мовою покупця знає лише сайт. Та цей запит публічний, а лист
+       іде від магазину: слова беремо в того, хто назвав і пошту, і
+       телефон покупця, а не вгадав номер. */
+    const hers = clip(d.to, 200).trim().toLowerCase() === i.buyer.email.toLowerCase() && digits(d.phone).slice(-9) === digits(i.buyer.phone).slice(-9);
     const got = i.receiver && i.receiver.name + ', ' + i.receiver.phone;
     return {
       warn: c.state === 'waiting' ? '' : c.state === 'active' ? 'ℹ️ Уже оплачено' : bad,
@@ -2675,6 +2681,7 @@ function giftShow(book, buy, d) {
         shipping: c.shipping ? uah(c.shipping, d.lang) : '', gift: null,
         giftBuy: {
           nominal: uah(c.nominal, d.lang), kind: c.kind, toName: c.toName,
+          toBuyer: hers && d.giftBuy ? clip(d.giftBuy.toBuyer, 300) : '',
           to: c.kind === 'print'
             ? [i.delivery, got && (en ? 'Recipient: ' : 'Отримувач: ') + got].filter(Boolean).join(' · ')
             : (via ? (en ? 'via ' : 'у ') + via : en ? 'by email to' : 'на пошту') + ' ' + i.at,
@@ -2685,7 +2692,6 @@ function giftShow(book, buy, d) {
   }
 
   const s = book.spend;
-  const digits = (v) => clip(v, 60).replace(/\D/g, '');
   const off = s ? s.amount - s.returned : 0;
   const tail = digits(d.phone).slice(-4);
   /* Номер чужого замовлення можна вгадати. Тому сходитись має все:
@@ -2748,8 +2754,8 @@ async function giftSetNow(env, ctx, d) {
     const book = await giftLedger(env, ctx, 'order', { orderNum: num }, { tries: 2 });
     if (book.down) return book;
     if (!book.spend || book.spend.state === 'back') {
-      const found = await giftLedger(env, ctx, 'look', { code: ask.code }, { tries: 2 });
-      if (!found.ok) return found;
+      const may = await giftApply(env, ctx, { ...ask, dry: true });
+      if (!may.ok) return may.down ? may : giftNoApply(may);
       const state = await killInvoice(env, prev);
       if (state === 'hold' || state === 'processing') {
         return { ok: false, error: 'Покупець саме оплачує це замовлення. Зачекайте хвилину' };
@@ -2767,7 +2773,8 @@ async function giftSetNow(env, ctx, d) {
     }
   }
 
-  let r = await giftLedger(env, ctx, op, ask);
+  const run = () => (op === 'apply' ? giftApply(env, ctx, ask) : giftLedger(env, ctx, op, ask));
+  let r = await run();
   for (let i = 0; i < 3 && r.reason === 'busy'; i++) {
     /* Рахунок на доплату ще живий: гасимо, інакше її внесуть за
        сертифікат, з якого вже нічого не списано. */
@@ -2777,21 +2784,26 @@ async function giftSetNow(env, ctx, d) {
     }
     if (state === '?') return { ok: false, error: BANK_SILENT };
     ask.dead = r.invoice;
-    r = await giftLedger(env, ctx, op, ask);
-  }
-  // решту можуть тримати покинуті замовлення — звільняємо їх, як і на сайті
-  if (r.reason === 'less' && r.others.length && await giftFree(env, ctx, r.others, new Map())) {
-    r = await giftLedger(env, ctx, op, ask);
+    r = await run();
   }
   if (r.down) return r;
   return r.ok
     ? { ok: true, cert: r.cert, ...(r.spend ? { spend: r.spend } : {}) }
-    : {
-        ok: false, ...(r.reason === 'stale' && op === 'back' ? { reason: 'stale' } : {}),
-        ...(r.reason === 'less' ? { reason: 'less', left: r.left, holder: r.holder } : {}),
-        error: r.reason === 'busy' ? TRY_AGAIN : r.error
-      };
+    : { ...giftNoApply(r), ...(r.reason === 'stale' && op === 'back' ? { reason: 'stale' } : {}) };
 }
+
+/** Списати руками. Решту грошей можуть тримати покинуті замовлення —
+ *  звільняємо їх так само, як на сайті. */
+async function giftApply(env, ctx, ask) {
+  const r = await giftLedger(env, ctx, 'apply', ask);
+  if (r.reason !== 'less' || !r.others.length || !(await giftFree(env, ctx, r.others, new Map()))) return r;
+  return giftLedger(env, ctx, 'apply', ask);
+}
+
+const giftNoApply = (r) => ({
+  ok: false, ...(r.reason === 'less' ? { reason: 'less', left: r.left, holder: r.holder } : {}),
+  error: r.reason === 'busy' ? TRY_AGAIN : r.error
+});
 
 export default {
   async fetch(request, env, ctx) {
@@ -3507,7 +3519,8 @@ export default {
       if (tooMany('num', request)) {
         return reply({ ok: false, reason: 'off', left: 0, error: 'Забагато спроб. Зачекайте хвилину.' }, 429, cors);
       }
-      const r = await giftLedger(env, ctx, 'take', { orderNum: num, code: clip(d.code, 60) }, { tries: 2 });
+      const r = await giftLedger(env, ctx, 'take', { orderNum: num, code: clip(d.code, 60), from: fromOf(request) }, { tries: 2 });
+      if (r.reason === 'often') return reply({ ok: false, reason: 'off', left: 0, error: r.error }, 429, cors);
       if (r.reason !== 'missing') known('num', request);
       if (r.ok) return reply({ ok: true, gift: giftShare(r) }, 200, cors);
       return reply({
@@ -3593,7 +3606,10 @@ export default {
         if (mayGift(want) && tooMany('num', request)) {
           return reply({ ok: false, error: 'Забагато спроб. Зачекайте хвилину.' }, 429, cors);
         }
-        let book = await giftLedger(env, ctx, 'order', { orderNum: want }, mayGift(want) ? { tries: 2 } : { ms: 1200 });
+        let book = mayGift(want)
+          ? await giftLedger(env, ctx, 'order', { orderNum: want, from: fromOf(request) }, { tries: 2 })
+          : await giftLedger(env, ctx, 'order', { orderNum: want }, { ms: 1200 });
+        if (book.reason === 'often') return reply({ ok: false, error: book.error }, 429, cors);
         if (mayGift(want) && (book.kind || book.down)) known('num', request);
         const answer = () => reply({
           ok: true,
@@ -3940,8 +3956,9 @@ export default {
       const careful = mayGift(num) || wantsGift;
       const [seen, own] = await Promise.all([
         num ? monoStatement(env, 30) : { ok: true, list: [] },
-        num ? giftLedger(env, ctx, 'order', { orderNum: num, code }, careful ? { tries: 2 } : { ms: 1200 }) : { kind: '' }
+        num ? giftLedger(env, ctx, 'order', { orderNum: num, code, ...(isBuy && !fromShop ? { from: fromOf(request) } : {}) }, careful ? { tries: 2 } : { ms: 1200 }) : { kind: '' }
       ]);
+      if (own.reason === 'often') return refuse({ reason: 'often', error: own.error }, 429);
       let book = own.spend || null;
       const pays = paysByNum(seen.list);
       if (!fromShop && isBuy && (own.kind || own.down)) known('num', request);

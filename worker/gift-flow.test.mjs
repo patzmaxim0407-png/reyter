@@ -1407,6 +1407,35 @@ test('чужі номери не перебрати, а свої кабінет 
   await news();
 });
 
+test('перебір номерів: скільки ізолятів, стільки не дізнаєшся', async () => {
+  const c = await born();
+  const at = Number(c.orderNum.slice(-5));
+  // «ізоляти»: пʼять воркерів зі своєю памʼяттю й один реєстр на всіх
+  const src = swap(workerSrc, 'function tooMany(kind, request, top = 20) {', 'function tooMany(kind, request, top = 20) {\n  if (kind === "num") return false;');
+  const wide = start({}, true, src);
+  try {
+    const mine = 'G-261224-' + at;
+    const other = await wide.getDurableObjectNamespace('GIFTS');
+    const reg = (op, data) => other.get(other.idFromName('main')).fetch('https://gifts/', { method: 'POST', body: JSON.stringify({ op, ...data }) });
+    await reg('create', { ...BUY, orderNum: mine });
+    const from = async (address, orderNum) => {
+      const res = await wide.dispatchFetch('https://w.test/', {
+        method: 'POST', body: JSON.stringify({ type: 'pay-paid', orderNum }), headers: { 'CF-Connecting-IP': address }
+      });
+      await res.text();
+      return res.status;
+    };
+    const seen = { 200: 0, 429: 0 };
+    for (let i = 0; i < 800; i += 40) {
+      const part = await Promise.all(Array.from({ length: 40 }, (_, k) => from('8.8.7.1', 'G-261224-' + (20000 + i + k))));
+      for (const s of part) seen[s]++;
+    }
+    assert.deepEqual(seen, { 200: 20, 429: 780 });
+    assert.equal(await from('8.8.7.1', mine), 429, 'і справжнього номера вже не видно');
+    for (let i = 0; i < 30; i++) assert.equal(await from('8.8.7.2', mine), 200, 'свій номер — скільки треба');
+  } finally { await wide.dispose(); }
+});
+
 test('купа хибних gift-create звичайних оплат не замикає', async () => {
   const few = start({}, true, swap(workerSrc, 'const PER_MINUTE = 9999;', 'const PER_MINUTE = 5;'));
   try {
@@ -1718,6 +1747,11 @@ test('ручне списання: рівно стільки або нічого
   const less = await admin('gift-set', { op: 'apply', orderNum: 'M-61', code: c.code, want: 500, total: 500, card: 0 });
   assert.deepEqual([less.ok, less.reason, less.left, less.holder, !!less.error, less.others], [false, 'less', 300, idle, true, undefined]);
   assert.equal(await spendOf('M-61'), undefined);
+  // відмова не лишає покупця без його рахунку
+  const o = num('R');
+  const live = await order(o, [T(1000), T(500)]);
+  const no = await admin('gift-set', { op: 'apply', orderNum: o, code: c.code, want: 1500, total: 1500, card: 0, previousInvoiceId: live.invoiceId });
+  assert.deepEqual([no.reason, bank.inv.get(live.invoiceId).status], ['less', 'created']);
   await wait(800); // покинуте звільняємо самі
   const r = await admin('gift-set', { op: 'apply', orderNum: 'M-61', code: c.code, want: 500, total: 500, card: 0 });
   assert.deepEqual([r.ok, r.spend.amount, (await spendOf(idle)).state], [true, 500, 'back'], r.error);
@@ -1781,9 +1815,17 @@ test('доставка при отриманні в листі; Telegram — з�
   const g = num('G');
   await ask('gift-create', { ...BUY, orderNum: g, who: 'self', shipping: 0, lang: 'en' });
   mails.length = 0;
-  await ask('order', { ...body, orderNum: g, gift: undefined, giftBuy: { nominal: 'x' } });
+  const toBuyer = 'Kyiv, branch <5>' + 'z'.repeat(500);
+  await ask('order', { ...body, orderNum: g, gift: undefined, giftBuy: { nominal: 'x', to: 'чуже', toBuyer } });
   assert.match(mails[0].html, /is paid at the branch/);
+  assert.match(mails[0].html, /Kyiv, branch &lt;5&gt;/);
+  assert.ok(!mails[0].html.includes('z'.repeat(300)));
   const [t] = await news();
+  assert.ok(!t.includes('Kyiv') && !t.includes('чуже'), t);
+  // номер угадали, а пошту й телефон — ні: своїх слів у наш лист не вписати
+  await ask('order', { ...body, phone: '+380630000001', orderNum: g, gift: undefined, giftBuy: { toBuyer } });
+  assert.ok(!mails[1].html.includes('Kyiv'));
+  await news();
   assert.match(t, /1 000 грн/);
   assert.ok(!/UAH|Recipient|by email/.test(t), t);
 
