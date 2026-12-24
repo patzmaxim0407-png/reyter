@@ -1321,6 +1321,24 @@
   min-height: 44px;
 }
 
+/* Власна ширина поля (≈220 px) розпирала картку, і на телефоні
+   сторінка їздила вбік. На вузькому кнопка йде під поле: поруч із
+   нею підпис «Промокод або сертифікат» не вміщається. */
+.checkout .promo input {
+  width: 0;
+}
+
+@media (max-width: 480px) {
+  .checkout .promo:not(.promo--on) {
+    flex-wrap: wrap;
+  }
+
+  .checkout .promo:not(.promo--on) input,
+  .checkout .promo:not(.promo--on) .btn {
+    flex: 1 0 100%;
+  }
+}
+
 .checkout .promo--on {
   align-items: center;
 }
