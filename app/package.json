@@ -6,13 +6,20 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "cf:build": "opennextjs-cloudflare build && node tools/assets-guard.mjs && node tools/check-chunks.mjs",
-    "cf:preview": "opennextjs-cloudflare build && node tools/assets-guard.mjs && node tools/check-chunks.mjs && opennextjs-cloudflare preview",
-    "cf:deploy": "opennextjs-cloudflare build && node tools/assets-guard.mjs && node tools/check-chunks.mjs && opennextjs-cloudflare deploy",
+    "cf:build": "opennextjs-cloudflare build && node tools/assets-guard.mjs && node tools/check-chunks.mjs && node tools/check-browsers.mjs",
+    "cf:preview": "opennextjs-cloudflare build && node tools/assets-guard.mjs && node tools/check-chunks.mjs && node tools/check-browsers.mjs && opennextjs-cloudflare preview",
+    "cf:deploy": "opennextjs-cloudflare build && node tools/assets-guard.mjs && node tools/check-chunks.mjs && node tools/check-browsers.mjs && opennextjs-cloudflare deploy",
     "cf:ship": "npm run cf:build && node tools/deploy-guard.mjs && OPEN_NEXT_DEPLOY=true wrangler deploy && node tools/deploy-check.mjs",
-    "check:build": "node tools/check-chunks.mjs",
+    "check:build": "node tools/check-chunks.mjs && node tools/check-browsers.mjs",
     "check:deploy": "node tools/deploy-check.mjs"
   },
+  "browserslist": [
+    "chrome 111",
+    "edge 111",
+    "firefox 111",
+    "safari 15",
+    "ios_saf 15"
+  ],
   "dependencies": {
     "firebase": "^12.17.1",
     "next": "16.3.0",

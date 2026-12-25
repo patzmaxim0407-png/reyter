@@ -1,0 +1,80 @@
+/* ============================================================
+   Старі iPhone: iOS 15.0 – 16.1
+   ------------------------------------------------------------
+   Тут лише те, без чого на них щось пропадає з очей. Нові браузери
+   ці блоки пропускають. Перестанемо підтримувати iOS 15 — файл
+   можна просто прибрати, разом із рядком у app/layout.tsx.
+
+   Чому не звичайний запасний рядок перед сучасним: значення з
+   var() усередині браузер приймає не читаючи, запасний рядок ним
+   затирається, а вже потім виходить порожньо. Тому — @supports.
+
+   Кольори пораховані з base.css; tools/check-browsers.mjs стежить,
+   щоб кожне правило з color-mix() мало тут свою заміну.
+   ============================================================ */
+
+/* color-mix() — з iOS 16.2. Без цього стрічка категорій прозора,
+   і товари їдуть просто крізь напис. */
+@supports not (color: color-mix(in srgb, red, blue)) {
+  .cat-chips {
+    background: rgba(252, 248, 240, 0.97);
+  }
+
+  .dlv-card--note p {
+    color: #8D4510;
+  }
+
+  .checkout-empty__icon {
+    background: #E8EFF8;
+  }
+
+  .checkout-auth {
+    border-color: rgba(6, 64, 143, 0.33);
+    background: linear-gradient(135deg, #EDF2F9, var(--c-paper) 68%);
+    box-shadow: 0 8px 24px -20px rgba(1, 74, 173, 0.55);
+  }
+
+  .checkout-empty__action:focus-visible,
+  .checkout-auth__button:focus-visible,
+  .checkout .promo__remove:focus-visible {
+    outline-color: rgba(1, 74, 173, 0.45);
+  }
+}
+
+/* :has() — з iOS 15.4. Без цього не видно, що саме вибрано: рамку
+   міняє підпис, а сам перемикач схований. Малюємо її від
+   сусіднього з ним тексту. */
+@supports not selector(:has(a)) {
+  .ochip {
+    position: relative;
+  }
+
+  .ochip input:checked + span {
+    color: var(--c-blue-ink);
+  }
+
+  .ochip input:checked + span::before,
+  .gift-pick input:checked + span::before {
+    content: '';
+    position: absolute;
+    inset: -1.5px;
+    border: 1.5px solid var(--c-blue);
+    border-radius: 999px;
+    background: rgba(1, 74, 173, 0.08);
+    pointer-events: none;
+  }
+
+  .gift-pick input:checked + span::before {
+    border-radius: 14px;
+  }
+}
+
+/* dvh — з iOS 15.4. Меню телефона не мало б межі й на низькому
+   екрані ховало б останні пункти. */
+@supports not (height: 1dvh) {
+  @media (max-width: 980px) {
+    .site-nav {
+      max-height: calc(100vh - var(--header-h) - env(safe-area-inset-top));
+    }
+  }
+}

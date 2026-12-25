@@ -7,6 +7,7 @@ import '../styles/modal.css';
 import '../styles/app.css';
 import '../styles/gift.css';
 import '../styles/wallet.css';
+import '../styles/old-ios.css';
 import Toasts from '@/components/Toasts';
 
 const inter = Inter({ subsets: ['latin', 'cyrillic'], variable: '--font-inter', display: 'swap' });
