@@ -502,7 +502,10 @@ test('повернення купівлі: доставка — живий, ус
   let { cert } = await ledger('order', { orderNum: c.orderNum });
   assert.equal(cert.state, 'blocked');
   assert.match(cert.note, /700\sгрн/);
-  assert.match((await news()).at(-1), /ПОВЕРНЕНО[\s\S]*заблоковано[\s\S]*700 грн/);
+  const said = (await news()).at(-1);
+  assert.match(said, /ПОВЕРНЕНО[\s\S]*заблоковано[\s\S]*700 грн/);
+  // котре саме спинити — інакше довелось би шукати його за кодом
+  assert.match(said, /\nНим платили: №R-\S+ — 700 грн\. Перевірте, перш ніж відправляти$/);
   // банк повторить те саме своїм листом — двічі не кажемо
   await hook(c.invoiceId, { status: 'reversed' });
   assert.deepEqual(await news(), []);
