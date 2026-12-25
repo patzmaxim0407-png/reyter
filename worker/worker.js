@@ -4414,7 +4414,7 @@ const routes = {
       }
       /* Виписка сягає 30 днів, реєстр памʼятає довше. */
       if (isBuy && own.cert.state === 'blocked') {
-        return refuse({ reason: 'blocked', error: 'Це замовлення закрито. Напишіть нам — розберемось.' });
+        return refuse({ reason: 'blocked', error: 'Це замовлення закрито. Напишіть нам — розберемося.' });
       }
       if ((isBuy && own.cert.state !== 'waiting') || (book && book.state === 'spent' && book.got >= book.due && !changed)) return already();
       /* Виписка не прийшла. За цим номером могли вже заплатити за
