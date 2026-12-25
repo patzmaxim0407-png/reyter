@@ -853,6 +853,151 @@ export function contactLink(via: GiftVia | undefined, at: string | undefined): s
 
 const uah = (v: number) => v.toLocaleString('uk-UA') + ' грн';
 
+/** Чому код купівлі не діє. Порожньо — діє або реєстр мовчить. */
+type BuyTrouble = '' | 'waiting' | 'hand' | 'going' | 'part' | 'money';
+
+function buyTrouble(b: BuyView | null): BuyTrouble {
+  if (b?.state === 'waiting') return 'waiting';
+  if (b?.state !== 'blocked') return '';
+  // примітки пише реєстр (worker/gifts.js); чи збігаються слова, звіряє gift-admin-check
+  if (/^Повернення ще йде/.test(b.note)) return 'going';
+  if (/^Кошти за сертифікат повернуто частково/.test(b.note)) return 'part';
+  return /^Кошти за сертифікат повернуто/.test(b.note) ? 'money' : 'hand';
+}
+
+const BUY_HINT: Record<Exclude<BuyTrouble, ''>, string> = {
+  waiting: 'чекає оплати — нічого не надсилайте',
+  hand: 'сертифікат заблоковано — нічого не надсилайте',
+  going: 'гроші повертаються — нічого не надсилайте',
+  part: 'гроші повернуто частково, код закрито — нічого не надсилайте',
+  money: 'гроші повернуто — скасуйте замовлення'
+};
+
+/** Підказка черги замість «надішліть» і «надрукувати». Порожньо — код
+ *  діє, реєстр мовчить або це не купівля. */
+export function buyHint(o: GiftOrder, gifts: GiftMap | null | undefined): string {
+  const why = buyTrouble(buyView(o, gifts));
+  return why && BUY_HINT[why];
+}
+
+/** Чи можна вести купівлю далі головною кнопкою. Неоплачену — лише
+ *  підтвердити, і то після питання. */
+export function buyStuck(o: GiftOrder, gifts: GiftMap | null | undefined): boolean {
+  const why = buyTrouble(buyView(o, gifts));
+  return !!why && !(why === 'waiting' && (o.status || 'new') === 'new');
+}
+
+/** Чи обіцяє цей перехід покупцеві сертифікат: підтверджене він бачить
+ *  як «готуємо», відправлене — як надіслане. Друкований, що вже поїхав,
+ *  закривають без питань. */
+export function buyAsks(o: GiftOrder, next: string): '' | 'confirm' | 'send' {
+  const st = o.status || 'new';
+  if (!isGiftBuy(o) || st === next) return '';
+  if (next === 'shipped' || next === 'done') return st === 'shipped' && !noParcel(o) ? '' : 'send';
+  // накладну вже створено — статус лише наздоганяє її
+  return st === 'new' && (next === 'confirmed' || (next === 'packing' && !String((o as { ttn?: string }).ttn || '').trim())) ? 'confirm' : '';
+}
+
+const BUY_SAYS: Record<Exclude<BuyTrouble, ''>, string> = {
+  waiting: 'Сертифікат ще не оплачено.',
+  hand: 'Сертифікат заблоковано: код не діє.',
+  going: 'Сертифікат закрито: гроші за нього повертаються, код не діє.',
+  part: 'Сертифікат закрито: гроші за нього повернуто частково, код не діє.',
+  money: 'Сертифікат закрито: гроші за нього повернуто, код не діє.'
+};
+
+/** Застереження там, де сертифікат от-от відправлять. Порожньо — код
+ *  діє, реєстр мовчить або це не купівля. */
+export function buyWarning(o: GiftOrder, gifts: GiftMap | null | undefined): string {
+  const why = buyTrouble(buyView(o, gifts));
+  return why && BUY_SAYS[why] + ' Надсилати покупцеві нічого.';
+}
+
+/** Питання перед таким переходом. null — питати нема про що. */
+export function buyQuestion(
+  o: GiftOrder,
+  gifts: GiftMap | null | undefined,
+  next: string
+): { title: string; text: string; okText: string; cancelText: string; danger: boolean } | null {
+  const asks = buyAsks(o, next);
+  const b = asks ? buyView(o, gifts) : null;
+  if (!asks || b?.state === 'active') return null;
+  const why = buyTrouble(b);
+  // мовчання реєстру підтвердити не заважає — як і досі
+  if (asks === 'confirm' && !why) return null;
+  const num = 'Замовлення №' + (o.num || '') + '. ';
+  const shut = why && why !== 'waiting' ? BUY_SAYS[why] : '';
+  if (asks === 'confirm') {
+    return {
+      title: shut ? 'Сертифікат закрито' : 'Сертифікат ще не оплачено',
+      text: num + (shut
+        ? shut + ' Покупець побачить «Готуємо сертифікат».'
+        : BUY_SAYS.waiting + ' Після оплати замовлення підтвердиться саме.'),
+      okText: 'Усе одно підтвердити',
+      cancelText: 'Не підтверджувати',
+      danger: !!shut
+    };
+  }
+  return {
+    title: shut ? 'Сертифікат закрито' : 'Код ще не діє',
+    text:
+      num +
+      (buyWarning(o, gifts) || 'Реєстр сертифікатів не відповів: чи діє код, невідомо. Надсилати покупцеві нічого.') +
+      '\n\nПозначити замовлення ' + (next === 'done' ? 'виконаним' : 'відправленим') + ' однаково?',
+    okText: 'Позначити ' + (next === 'done' ? 'виконаним' : 'відправленим'),
+    cancelText: 'Скасувати',
+    danger: true
+  };
+}
+
+/** Чому за купівлю вже не взяти оплати. */
+export function shutBuyText(o: GiftOrder, gifts: GiftMap | null | undefined): string {
+  return buyTrouble(buyView(o, gifts)) === 'hand'
+    ? 'Сертифікат заблоковано — оплатити його не можна. Причина — у «Промокоди → Сертифікати»'
+    : 'Гроші повернуто, код закрито. Потрібен сертифікат — хай покупець оформить новий';
+}
+
+const BULK_WHY: Record<Exclude<BuyTrouble, ''>, string> = {
+  waiting: 'не оплачено',
+  hand: 'заблоковано',
+  going: 'гроші повертаються',
+  part: 'гроші повернуто частково',
+  money: 'гроші повернуто'
+};
+
+/** Те саме гуртом: одне вікно, кожне замовлення — зі своєю причиною. */
+export function bulkBuyQuestion(
+  rows: { o: GiftOrder; map: GiftMap | null | undefined }[],
+  next: string
+): { title: string; text: string; okText: string; cancelText: string; danger: boolean } | null {
+  const bad = rows.filter((x) => buyQuestion(x.o, x.map, next));
+  if (!bad.length) return null;
+  const confirm = buyAsks(bad[0].o, next) === 'confirm';
+  const list = bad
+    .map(({ o, map }) => {
+      const why = buyTrouble(buyView(o, map));
+      const name = String((trustedOrder(o, map).customer as { name?: string } | undefined)?.name || 'без імені');
+      return '№' + (o.num || '') + ' — ' + name + ': ' + (why ? BULK_WHY[why] : 'реєстр не відповів');
+    })
+    .join('\n');
+  const mark = next === 'done' ? 'виконаними' : 'відправленими';
+  return confirm
+    ? {
+        title: 'Сертифікати не діють',
+        text: list + '\n\nНеоплачені після оплати підтвердяться самі.',
+        okText: 'Усе одно підтвердити',
+        cancelText: 'Не підтверджувати',
+        danger: false
+      }
+    : {
+        title: 'Коди не діють',
+        text: 'Надсилати покупцям нічого:\n' + list + '\n\nПозначити й ці замовлення ' + mark + '?',
+        okText: 'Позначити ' + mark,
+        cancelText: 'Скасувати',
+        danger: true
+      };
+}
+
 /** Скасовують або видаляють замовлення, сплачене сертифікатом.
  *  null — повертати нічого. */
 export function backQuestion(o: GiftOrder, m: OrderMoney): { title: string; text: string; amount: number } | null {
@@ -1344,8 +1489,26 @@ export function lostSpends(
  *  Витрачений чи відкладений код — отже, він дійшов до людини. */
 export function buysToCheck(list: GiftCert[], now: Date): string[] {
   return list
-    .filter((c) => c.state === 'active' && !c.spends.length && now.getTime() - Date.parse(c.paid) >= LOST_AFTER)
+    .filter((c) => c.state === 'active' && !c.handed && !c.spends.length && now.getTime() - Date.parse(c.paid) >= LOST_AFTER)
     .map((c) => c.orderNum);
+}
+
+/** Чи назвала відкладене вже сама примітка реєстру — із номером. */
+export const noteTellsHeld = (note: string): boolean => /грн\s(із нього\s)?відкладено під/.test(note);
+
+/** Оплачено, замовлення немає, і про «Уже надіслано» ніхто не сказав. */
+export function unsentBuys(list: GiftCert[], missing: ReadonlySet<string>): GiftCert[] {
+  return list.filter((c) => c.state === 'active' && !c.handed && !c.spends.length && missing.has(c.orderNum));
+}
+
+/** Хто платив сертифікатом і хто його купував: часто різні люди. */
+export function lostPhones(cert: GiftCert, spend: GiftSpend): string {
+  const { phone } = cert.info.buyer;
+  if (spend.tail && phone.replace(/\D/g, '').endsWith(spend.tail)) return 'купував і платив ' + phone;
+  return [
+    spend.tail ? 'платили з номера …' + spend.tail : '',
+    phone ? 'сертифікат купували з ' + phone : ''
+  ].filter(Boolean).join(' · ');
 }
 
 /** Чому список не прийшов — із порадою, що зробити. */

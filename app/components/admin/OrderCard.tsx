@@ -20,6 +20,8 @@ import {
 import { label, parcelState, alarm, whenText, type Parcel, type ParcelStep, type SavedParcel } from '@/lib/admin/np';
 import { isPaid, payLabel, payTone, type PaySum, type PayStatus } from '@/lib/pay';
 import {
+  buyHint,
+  buyStuck,
   buyView,
   giftAlarms,
   giftBadge,
@@ -643,7 +645,7 @@ export default function OrderCard({
                   Списати {fmt(cash.held)} грн
                 </button>
               ) : null}
-              {onPayLink && !cash.gone && !(pay && isPaid(pay.state)) && !cash.covered && cash.state !== 'pending' ? (
+              {onPayLink && !cash.gone && buy?.state !== 'blocked' && !(pay && isPaid(pay.state)) && !cash.covered && cash.state !== 'pending' ? (
                 <button className="btn btn--ghost btn--sm" type="button" disabled={moneyBusy} onClick={onPayLink}>
                   Надіслати посилання на оплату
                 </button>
@@ -926,7 +928,8 @@ export default function OrderCard({
 
             {!hasTtn && !o.pickup && !isIntl && onMakeTtn && !cash.gone && st !== 'cancelled' ? (
               <button
-                className="btn btn--primary btn--sm ao-ttn__make"
+                /* код не діє — відправляти нічого, і головною вона не є */
+                className={'btn btn--sm ao-ttn__make ' + (buyHint(o, gifts) ? 'btn--ghost' : 'btn--primary')}
                 type="button"
                 onClick={onMakeTtn}
               >
@@ -1013,7 +1016,7 @@ export default function OrderCard({
         {/* Статус міняється значками вище — тут його дублювати не
             треба. Одна дія, запропонована чотири рази, змушує
             щоразу вибирати, якими з однакових дверей увійти. */}
-        {next && !embedded && !cash.gone ? (
+        {next && !embedded && !cash.gone && !buyStuck(o, gifts) ? (
           <button className="btn btn--primary btn--sm" type="button" onClick={() => onStatus(next.id)}>
             {next.label}
           </button>

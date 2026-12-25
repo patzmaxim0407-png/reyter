@@ -79,7 +79,11 @@ import {
   usesGift,
   type CertSale,
   buyVerified,
+  bulkBuyQuestion,
+  buyAsks,
+  buyQuestion,
   buyView,
+  buyWarning,
   giftAlarms,
   giftBadge,
   goneLock,
@@ -92,6 +96,7 @@ import {
   refundGiftText,
   refundSaidText,
   refundWarning,
+  shutBuyText,
   trustedOrder,
   twinNums
 } from '@/lib/admin/gifts';
@@ -108,6 +113,8 @@ import {
   type RefundGift
 } from '@/lib/pay';
 import type { OrderStatus, Stock } from '@/lib/types';
+
+const BUSY_MONEY = 'Попередня дія з грошима ще триває — зачекайте';
 
 /** Екрани всередині вкладки «Замовлення». Окремим типом — щоб
  *  додати новий і забути про нього в одному з чотирьох місць
@@ -675,7 +682,7 @@ export default function OrdersAdmin() {
   const withMoneyLock = useCallback(
     async <T,>(idle: T, run: () => Promise<T>): Promise<T> => {
       if (moneyLock.current) {
-        toast('Попередня дія з грошима ще триває — зачекайте');
+        toast(BUSY_MONEY);
         return idle;
       }
       moneyLock.current = true;
@@ -756,7 +763,8 @@ export default function OrdersAdmin() {
       await askDialog({
         title: r.ok ? 'Кошти повертаються' : 'Повернення не підтверджено',
         text: [said, gift].filter(Boolean).join('\n\n'),
-        okText: 'Зрозуміло'
+        okText: 'Зрозуміло',
+        notice: true
       });
     },
     [askDialog, toast]
@@ -795,6 +803,7 @@ export default function OrdersAdmin() {
       const buying = isGiftBuy(o);
       const gone = goneOf(o, giftsRef.current);
       if (gone) return toast('Замовлення замінено на №' + gone + ' — посилання на оплату за ним не надсилаємо');
+      if (buying && buyView(o, giftsRef.current)?.state === 'blocked') return toast(shutBuyText(o, giftsRef.current));
       const m = orderMoney(o, giftsRef.current);
       if (m.state === 'alien') {
         return toast('Спершу зʼясуйте, хто платив сертифікатом: телефон у замовленні інший');
@@ -868,7 +877,9 @@ export default function OrdersAdmin() {
         /* Найважливіший випадок: за замовлення вже платили.
            Нового рахунку немає й не буде — інакше з людини
            візьмуть удруге. */
-        toast(r.error || 'Рахунок не виставлено');
+        // «Напишіть нам» — слова для покупця, а читає їх власник
+        const shut = buying && r.reason === 'blocked';
+        toast(shut ? shutBuyText(o, giftsRef.current) : r.error || 'Рахунок не виставлено');
         if (r.paidAlready) void askPays([previous]);
         return;
       }
@@ -1488,38 +1499,29 @@ export default function OrdersAdmin() {
 
   /* Списати за кодом: замовлення з дзвінка чи Direct, де покупець
      диктує код голосом. Суму показуємо ДО списання. */
-  const giftApply = useCallback(
-    async (o: AdminOrder, given = '') => {
+  const giftTry = useCallback(
+    /** null — списано або людина передумала; інакше — чому не вийшло.
+     *  trace.doubt — відповідь на списання загубилась: гроші, може, й узято. */
+    async (
+      o: AdminOrder,
+      raw: string,
+      trace: { doubt: boolean }
+    ): Promise<{ why: string; title?: string } | null> => {
+      const no = (why: string, title?: string) => ({ why, title });
       const url = String(settings.workerUrl || '');
-      if (!workerKey) return toast('Впишіть ключ адміністратора в налаштуваннях — без нього списати не можна');
-      let raw = given;
-      if (!raw) {
-        const answer = await askDialog({
-          title: 'Списати з сертифіката',
-          text: 'Замовлення №' + (o.num || '') + '. Впишіть код — великі й малі літери однакові, риски не обовʼязкові.',
-          input: '',
-          label: 'Код сертифіката',
-          placeholder: 'RG-XXXXX-XXXXX',
-          okText: 'Перевірити'
-        });
-        if (typeof answer !== 'string') return;
-        raw = answer;
-      }
+      if (!workerKey) return no('Впишіть ключ адміністратора в налаштуваннях — без нього списати не можна');
       const code = giftNormalize(raw);
-      if (!code) return toast('Код набрано не повністю: після RG має бути десять знаків');
+      if (!code) return no('Код набрано не повністю: після RG має бути десять знаків');
 
       const num = String(o.num || '');
       /* Реєстр тримає списання за номером. Спільний номер — і гроші
          лягли б невідомо на чиє замовлення. */
       if ((perNum.get(num) ?? 0) > 1) {
-        await askDialog({
-          title: 'Спільний номер',
-          text:
-            'Під №' + num + ' у базі ще одне замовлення, а реєстр сертифікатів розрізняє їх лише за номером. ' +
+        return no(
+          'Під №' + num + ' у базі ще одне замовлення, а реєстр сертифікатів розрізняє їх лише за номером. ' +
             'Створіть це замовлення наново й впишіть код одразу у форму — номер буде довший і ні з ким не збіжиться.',
-          okText: 'Зрозуміло'
-        });
-        return;
+          'Спільний номер'
+        );
       }
 
       const look = await withMoneyLock(null, async () => {
@@ -1527,19 +1529,39 @@ export default function OrdersAdmin() {
         // хто ще тримає гроші цього коду, каже лише повний список
         return { seen, list: seen.valid ? await giftList(url, workerKey) : null };
       });
-      if (!look) return;
+      if (!look) return no(BUSY_MONEY);
       const { seen, list } = look;
-      if (!seen.valid) return toast(seen.error);
+      if (!seen.valid) return no(seen.error);
       /* Вільне — лише з повного списку: перевірка коду лічить і те,
          що відкладено під інших. */
       const room = list?.ok ? certRoom(list.certs, code, num) : null;
-      if (!room || !list) return toast('Реєстр не відповів — скільки вільно, невідомо. Спробуйте за хвилину');
+      if (!room || !list) return no('Реєстр не відповів — скільки вільно, невідомо. Спробуйте за хвилину');
+      const taken = async (off: number, spend?: GiftSpend, from = code) => {
+        trace.doubt = false;
+        const d = db();
+        if (d) {
+          try {
+            await updateDoc(doc(d, 'orders', o._id), { 'customer.gift': { code: from, off } });
+            await note(o, 'apply', off);
+          } catch {
+            toast('Із сертифіката списано, але в замовлення це не записалось — оновіть сторінку');
+          }
+        }
+        showSpend(num, spend, from);
+        toast('Списано ' + fmt(off) + ' грн із сертифіката ✓', 'success');
+        return null;
+      };
       const own = list.certs.flatMap((x) => x.spends.map((s) => ({ ...s, code: x.code }))).find((s) => s.orderNum === num);
+      // загубилась лише відповідь: гроші вже взято, вдруге не списуємо
+      if (trace.doubt && own?.state === 'spent' && own.amount > own.returned) {
+        return taken(own.amount - own.returned, own, own.code);
+      }
+      trace.doubt = false;
       if (own?.state === 'spent' && own.code !== code) {
-        return toast('За цим замовленням уже списано із сертифіката ' + own.code + ' — спершу поверніть ті гроші');
+        return no('За цим замовленням уже списано із сертифіката ' + own.code + ' — спершу поверніть ті гроші');
       }
       if (own?.state === 'held') {
-        return toast(
+        return no(
           own.due
             ? 'Гроші вже відкладено, і покупець має доплатити карткою. Не платитиме — спершу звільніть їх'
             : 'Гроші вже відкладено під це замовлення — натисніть «Списати»'
@@ -1554,16 +1576,11 @@ export default function OrdersAdmin() {
         const m = orderMoney(cur, giftsRef.current, sumOf(cur));
         const { take, rest, ...sums } = applyPlan(cur, m, left);
         const most = applyPlan(cur, m, left + held);
-        if (!sums.want) return toast('Замовлення вже оплачене — списувати нічого');
+        if (!sums.want) return no('Замовлення вже оплачене — списувати нічого');
         const who = holders.map((x) => '№' + x.num + ' (' + fmt(x.sum) + ' грн)').join(', ');
         const more = most.take > take;
         if (!take && !more) {
-          await askDialog({
-            title: 'Списати нічого',
-            text: changed || 'Вільних грошей на ' + code + ' немає.',
-            okText: 'Зрозуміло'
-          });
-          return;
+          return no(changed || 'Вільних грошей на ' + code + ' немає.', 'Списати нічого');
         }
         const main = take || most.take;
         const card = sums.card ? ' (карткою вже сплачено ' + fmt(sums.card) + ' грн)' : '';
@@ -1585,7 +1602,7 @@ export default function OrdersAdmin() {
           ...(take && more ? { altText: 'Звільнити й списати ' + fmt(most.take) + ' грн' } : {}),
           danger: true
         });
-        if (yes !== true && yes !== 'alt') return;
+        if (yes !== true && yes !== 'alt') return null;
         const want = yes === 'alt' ? most.take : main;
 
         /* Поки вікно було відкрите, покупець міг узяти новий рахунок, а
@@ -1595,12 +1612,12 @@ export default function OrdersAdmin() {
         try {
           const base = db();
           const snap = base ? await getDocFromServer(doc(base, 'orders', o._id)) : null;
-          if (!snap?.exists()) return toast('Замовлення вже немає в базі — нічого не списано');
+          if (!snap?.exists()) return no('Замовлення вже немає в базі — нічого не списано');
           live = { ...(snap.data() as AdminOrder), _id: o._id };
         } catch {
-          return toast('База не відповіла — нічого не списано. Спробуйте ще раз');
+          return no('База не відповіла — нічого не списано. Спробуйте ще раз');
         }
-        if (live.status === 'cancelled') return toast('Замовлення вже скасовано — нічого не списано');
+        if (live.status === 'cancelled') return no('Замовлення вже скасовано — нічого не списано');
         const sumsOf = (x: AdminOrder) => [x.total, x.shipping].map((v) => Math.round(Number(v) || 0)).join();
         if (sumsOf(live) !== sumsOf(cur)) {
           changed = 'Замовлення щойно змінили — ось нові числа.';
@@ -1617,7 +1634,7 @@ export default function OrdersAdmin() {
           want,
           previousInvoiceId: String(live.payInvoiceId || '')
         }));
-        if (!r) return;
+        if (!r) return no(BUSY_MONEY);
         // рахунок воркер міг погасити — стан у картці вже інший
         if (live.payInvoiceId) void askPays([String(live.payInvoiceId)]);
         if (!r.ok && r.reason === 'less') {
@@ -1632,24 +1649,57 @@ export default function OrdersAdmin() {
         if (!r.ok) {
           // «щойно оплатили карткою» — на екрані старі числа
           void lookMoney.current();
-          return toast(r.lost ? LOST_GIFT : r.error);
+          trace.doubt = r.lost;
+          return no(r.lost ? LOST_GIFT : r.error);
         }
-        const off = r.spend ? r.spend.amount - r.spend.returned : want;
-        const d = db();
-        if (d) {
-          try {
-            await updateDoc(doc(d, 'orders', o._id), { 'customer.gift': { code, off } });
-            await note(o, 'apply', off);
-          } catch {
-            toast('Із сертифіката списано, але в замовлення це не записалось — оновіть сторінку');
-          }
-        }
-        showSpend(num, r.spend, code);
-        toast('Списано ' + fmt(off) + ' грн із сертифіката ✓', 'success');
-        return;
+        return taken(r.spend ? r.spend.amount - r.spend.returned : want, r.spend);
       }
     },
     [askDialog, askPays, note, perNum, settings.workerUrl, showSpend, sumOf, toast, withMoneyLock, workerKey]
+  );
+
+  const giftApply = useCallback(
+    async (o: AdminOrder, given = '') => {
+      const trace = { doubt: false };
+      if (!given) {
+        const answer = await askDialog({
+          title: 'Списати з сертифіката',
+          text: 'Замовлення №' + (o.num || '') + '. Впишіть код — великі й малі літери однакові, риски не обовʼязкові.',
+          input: '',
+          label: 'Код сертифіката',
+          placeholder: 'RG-XXXXX-XXXXX',
+          okText: 'Перевірити'
+        });
+        if (typeof answer !== 'string') return;
+        const no = await giftTry(o, answer, trace);
+        // про замок грошей плашка вже сказала
+        if (!no || no.why === BUSY_MONEY) return;
+        if (!no.title) return toast(no.why);
+        await askDialog({ title: no.title, text: no.why, okText: 'Зрозуміло', notice: true });
+        return;
+      }
+      /* Код із форми нового замовлення: людина ще на лінії, а форму вже
+         закрито. Плашку тут легко прогавити — і посилка поїхала б із
+         накладеним платежем за оплачене. */
+      for (let raw = given; ; ) {
+        const no = await giftTry(o, raw, trace);
+        if (!no) return;
+        const again = await askDialog({
+          title: trace.doubt
+            ? 'Замовлення №' + (o.num || '') + ' створено, а чи списано із сертифіката — невідомо'
+            : 'Замовлення №' + (o.num || '') + ' створено, але БЕЗ сертифіката',
+          text: no.why,
+          input: raw,
+          label: 'Код сертифіката',
+          placeholder: 'RG-XXXXX-XXXXX',
+          okText: 'Спробувати ще раз',
+          cancelText: trace.doubt ? 'Перевірю сам' : 'Лишити без сертифіката'
+        });
+        if (typeof again !== 'string') return;
+        raw = again;
+      }
+    },
+    [askDialog, giftTry, toast]
   );
 
   /* Замовлення скасували: гроші із сертифіката самі не вернуться,
@@ -1669,7 +1719,8 @@ export default function OrdersAdmin() {
           alarms.map((a) => a.text).join('\n\n') +
           '\n\nЯкщо гроші таки треба повернути — зробіть це у «Промокоди → Сертифікати» ' +
           'або в картці справжнього замовлення.',
-        okText: 'Зрозуміло'
+        okText: 'Зрозуміло',
+        notice: true
       });
       return;
     }
@@ -1990,6 +2041,7 @@ export default function OrdersAdmin() {
             'Переведіть замовлення у «Скасовано» й підтвердьте повернення товару. ' +
             'Після цього його можна буде видалити без залишкового мінуса.',
           okText: 'Зрозуміло',
+          notice: true,
           danger: true
         });
         return;
@@ -2252,6 +2304,13 @@ export default function OrdersAdmin() {
 
   confirmPaid.current = (o: AdminOrder) => onStatus(o, 'confirmed');
 
+  /** Реєстр про купівлю, код якої на екрані не діє: за пів хвилини
+   *  покупець міг і заплатити. Мовчить — лишаємо, що знали. */
+  async function sureBuy(o: AdminOrder): Promise<GiftMap | null | undefined> {
+    const known = giftsRef.current;
+    return buyView(o, known)?.state === 'active' ? known : (await askGift(o)) ?? known;
+  }
+
   async function onStatus(o: AdminOrder, next: string) {
     const locked = goneLock(o, giftsRef.current, next);
     if (locked) return toast(locked);
@@ -2291,19 +2350,11 @@ export default function OrdersAdmin() {
         if (yes !== true) return;
       }
     }
-    /* Електронний закривається одним дотиком — тож саме тут
-       ловимо єдину помилку: надсилати ще нічого. */
-    if (next === 'done' && noParcel(o) && buyView(o, giftsRef.current)?.state !== 'active') {
-      const yes = await askDialog({
-        title: 'Код ще не діє',
-        text:
-          'Сертифікат за замовленням №' + (o.num || '') +
-          ' не оплачено або реєстр не відповів — надсилати покупцеві нічого.' +
-          '\n\nПозначити замовлення виконаним однаково?',
-        okText: 'Позначити виконаним',
-        danger: true
-      });
-      if (yes !== true) return;
+    /* Сертифікат надсилають одним дотиком — тож саме тут ловимо
+       головну помилку: надсилати ще або вже нічого. */
+    if (buyAsks(o, next)) {
+      const q = buyQuestion(o, await sureBuy(o), next);
+      if (q && (await askDialog(q)) !== true) return;
     }
     const res = await applyStatus(o, next as OrderStatus, dd);
     if (res.toast) toast(res.toast.text, res.toast.success ? 'success' : 'plain');
@@ -2330,25 +2381,10 @@ export default function OrdersAdmin() {
       );
     }
     /* Поодинці про це питає onStatus — гуртом те саме, поіменно. */
-    if (next === 'done') {
-      const early: AdminOrder[] = [];
-      for (const o of live.filter((x) => x.status !== 'done' && noParcel(x))) {
-        if (buyView(o, giftsRef.current)?.state === 'active') continue;
-        if (buyView(o, await askGift(o))?.state !== 'active') early.push(o);
-      }
-      if (early.length) {
-        const yes = await askDialog({
-          title: 'Коди ще не діють',
-          text:
-            'Електронні сертифікати не оплачено, або реєстр про них не відповів — надсилати покупцям нічого:\n' +
-            early.map((o) => '№' + o.num + ' — ' + String(o.customer?.name || 'без імені')).join('\n') +
-            '\n\nПозначити й ці замовлення виконаними?',
-          okText: 'Позначити виконаними',
-          danger: true
-        });
-        if (yes !== true) return;
-      }
-    }
+    const buys: { o: AdminOrder; map: GiftMap | null | undefined }[] = [];
+    for (const o of live) if (buyAsks(o, next)) buys.push({ o, map: await sureBuy(o) });
+    const q = bulkBuyQuestion(buys, next);
+    if (q && (await askDialog(q)) !== true) return;
 
     /* Гуртом — один підсумок на всіх, і ДО скасування: після нього
        замовлення зникають із черги, і про гроші вже ніхто не згадає. */
@@ -2754,6 +2790,7 @@ export default function OrdersAdmin() {
           order={trustedOrder(ttnFor, gifts)}
           warnings={[
             ...giftAlarms(ttnFor, gifts, twins).map((a) => a.text),
+            ...[buyWarning(ttnFor, gifts)].filter(Boolean),
             ...(isGiftBuy(ttnFor) && !buyVerified(ttnFor, gifts)
               ? ['Отримувача не звірено з реєстром — він узятий із замовлення.']
               : [])
