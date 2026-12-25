@@ -51,6 +51,34 @@ export function readCode(raw: string): CodeInput | null {
   return { kind: 'promo', code, ...(maybe ? { maybe } : {}) };
 }
 
+/** Код у всьому, що вставили. readCode читає перші 300 знаків, а в
+ *  пересланому повідомленні код буває й далі. */
+export function findCode(raw: string): string {
+  for (let at = 0; at < raw.length; at += 200) {
+    const read = readCode(raw.slice(at, at + 300));
+    const code = read?.kind === 'gift' ? read.code : at ? '' : read?.maybe;
+    if (code) return code;
+  }
+  return '';
+}
+
+/** need — порожньо, chars — знаки, яких у коді не буває, promo — схоже
+ *  на промокод, shape — решта. */
+export type CodeWhy = 'need' | 'chars' | 'promo' | 'shape';
+
+/** Чому це не код сертифіката. «Не повністю» у відповідь на десять
+ *  знаків змушує їх рахувати, а річ в одній літері. */
+export function whyNot(raw: string): CodeWhy {
+  const text = raw.trim();
+  if (!text) return 'need';
+  const body = text.replace(/^(?:[RР][GГ]|PГ)/iu, '');
+  const ours = body !== text || /^[\p{L}\p{N}]{5}-[\p{L}\p{N}]{5}$/u.test(text);
+  if (!ours) return /^(?=.*\p{L})\S{3,24}$/u.test(text) ? 'promo' : 'shape';
+  const signs = body.replace(/[^\p{L}\p{N}]/gu, '');
+  // О й І — ще й кирилицею
+  return signs.length === 10 && /[01ILOUОІ]/iu.test(signs) ? 'chars' : 'shape';
+}
+
 const REASONS = ['shape', 'missing', 'blocked', 'empty'];
 
 /** Ключ тексту відмови. Незнайома причина — технічна: сказати про

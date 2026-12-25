@@ -37,6 +37,13 @@ same('шапка: лише свої діючі', [W.walletMine(many), W.walletMi
   { count: 2, left: W.walletOffer(many).reduce((sum, c) => sum + c.left, 0) },
   { count: 0, left: 0 }
 ]);
+{
+  const [mine, his] = [A.code, C.code];
+  const text = `Замовлення\n🎁 Сертифікат ${his}: −820 грн, раніше ${mine}`;
+  same('чужий код: лише три останні знаки', W.walletHide(text, [A]), text.replace(his, 'RG-…CCC'));
+  same('свій — повністю', W.walletHide(mine, [A]), mine);
+  same('список у дорозі або не прийшов: не показуємо жодного', [W.walletHide(mine, null), W.walletHide(his, [])], ['RG-…AAA', 'RG-…CCC']);
+}
 same('лист ще раз: пішов, забагато, решта', await Promise.all([
   W.mailSent(async () => {}),
   W.mailSent(() => Promise.reject(Object.assign(new Error(), { code: 'auth/too-many-requests' }))),

@@ -12,9 +12,10 @@ export default {
     await page.open('/account?tab=promos');
     await page.waitText('OLENA10');
     await sleep(2500);
-    t.ok('жодних нарікань', !(await page.has('не завантажились')) && !(await page.has('Підтвердіть пошту')), await page.text('.account__panel'));
-    await page.fill('.wallet-add input', 'RG-22222-22222');
-    await page.click('Додати', { within: '.wallet-add' });
+    t.ok('жодних нарікань', !(await page.has('не завантажились')) && !(await page.has('Підтвердіть пошту')) && !(await page.has('Якщо вам подарують')), await page.text('.account__panel'));
+    await page.click('Додати подарунковий сертифікат');
+    await page.fill('.wallet-form input', 'RG-22222-22222');
+    await page.clickOn('.wallet-form button');
     await page.waitText('Не вдалося перевірити код');
     t.ok('Telegram мовчить', !s.telegram.length);
   }

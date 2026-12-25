@@ -24,6 +24,10 @@ export default {
     const text = flat(await page.text('main'));
     t.ok('ні коду, ні суми', !text.includes(cert.code) && !text.includes(grn(700)), text);
     await page.shotBoth('підказка');
+    await page.click('Надіслати лист ще раз');
+    await page.waitText('Лист надіслано');
+    t.ok('лист ще раз: пішов', true);
+    await page.shotBoth('лист ще раз');
 
     const back = () => page.eval("window.dispatchEvent(new Event('focus'))");
     await back();
@@ -35,7 +39,7 @@ export default {
     await page.waitText(cert.code, 15_000);
     t.ok('підтвердила: картка без перезавантаження', await page.eval('window.__same === true'));
     await page.waitText('NOVA10');
-    await t.until('підказок більше немає', async () => !(await page.has('Підтвердіть пошту')) && !(await page.has('На вашу пошту є')));
+    await t.until('підказок більше немає', async () => !(await page.has('Підтвердіть пошту')) && !(await page.has('Надіслати лист')) && !(await page.has('На вашу пошту є')));
     await t.until('шапка: гроші', async () => flat(await page.text('.account__stats')).toLowerCase().includes('на сертифікатах ' + grn(700)));
     await page.shotBoth('підтвердила');
   }

@@ -34,11 +34,12 @@ export async function keepQuietly(code: string): Promise<void> {
  *  user: undefined — вхід ще не зʼясовано, null — гість.
  *  phone, email — як вписано; неповні не питаємо зовсім. За ними
  *  приходить лише підказка, самі картки — тільки за входом.
+ *  phone: null — телефон ще в дорозі: чекаємо, щоб спитати один раз.
  *
  *  Нічого не чекає і не кидає: оформлення може про все це забути. */
 export function useWallet(
   user: User | null | undefined,
-  { phone = '', email = '' }: { phone?: string; email?: string } = {}
+  { phone = '', email = '' }: { phone?: string | null; email?: string } = {}
 ): WalletState & { add(code: string): Promise<WalletAdded>; retry(): Promise<void> } {
   const [wallet] = useState(() =>
     createWallet({
@@ -48,14 +49,20 @@ export function useWallet(
   );
 
   const mail = email.trim().toLowerCase();
-  const about = useMemo(() => ({ phone: giftPhone(phone), email: EMAIL_RE.test(mail) ? mail : '' }), [phone, mail]);
+  const about = useMemo(
+    () => (phone === null ? null : { phone: giftPhone(phone), email: EMAIL_RE.test(mail) ? mail : '' }),
+    [phone, mail]
+  );
   const [typed, setTyped] = useState(about);
+  // перше відоме питаємо одразу: його ніхто не дописує
+  const asked = about && (typed ?? about);
   useEffect(() => {
+    if (!about) return setTyped(null);
     const timer = setTimeout(() => setTyped(about), TYPING);
     return () => clearTimeout(timer);
   }, [about]);
 
-  useEffect(() => wallet.set(user, typed), [wallet, user, typed]);
+  useEffect(() => wallet.set(asked ? user : undefined, asked ?? { phone: '', email: '' }), [wallet, user, asked]);
 
   /* Міг щойно купити чи витратити в сусідній вкладці. */
   useEffect(() => {
@@ -79,5 +86,5 @@ export function useWallet(
   const now = same ? state : freshWallet(user);
   /* Номер уже міняють: підказка за старим зникає одразу, а не коли
      допишуть новий. */
-  return { ...now, hint: typed === about ? now.hint : '', add, retry };
+  return { ...now, hint: asked === about ? now.hint : '', add, retry };
 }

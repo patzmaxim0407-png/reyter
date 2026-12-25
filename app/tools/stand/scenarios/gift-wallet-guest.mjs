@@ -22,7 +22,7 @@ export default {
     await page.login({ email: BUYER.email, uid: 'uid-buyer', name: BUYER.name, stale: true });
     await page.open('/account?tab=promos');
     await page.waitText(grn(800), 20_000);
-    t.eq('куплене гостем — у кабінеті', (await page.eval("document.querySelectorAll('.wallet-cert').length")), 1);
+    t.eq('куплене гостем — у кабінеті', (await page.eval("document.querySelectorAll('.wallet-pile > li').length")), 1);
     await page.waitText('MINE10');
     t.ok('старий токен оновлено: промокод теж видно', true);
     await page.shotBoth('кабінет після входу');

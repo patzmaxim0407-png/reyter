@@ -1751,7 +1751,7 @@ export default function CheckoutForm() {
 
             {/* Чекаємо на перевірку введеного коду — рядок не миготить. */}
             {!gift && (taking || !giftBusy) ? (
-              <GiftOffer certs={offers} goods={goods} hint={offers.length ? '' : wallet.hint} busy={taking} lang={lang} onUse={takeOffer} />
+              <GiftOffer certs={offers} goods={goods} hint={offers.length ? '' : wallet.hint} busy={taking} lang={lang} member={!!user} onUse={takeOffer} />
             ) : null}
 
             <PromoField

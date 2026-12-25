@@ -278,8 +278,8 @@ same('купівля без пошти', F.giftCabinet(bought('self', ''), ''), 
 /* ---------- Тексти й розмітка ---------- */
 
 const read = (p: string) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
-const used = ['components/GiftForm.tsx', 'components/GiftCheck.tsx', 'components/GiftPreview.tsx', 'components/GiftBanner.tsx', 'components/GiftThanks.tsx', 'components/Wallet.tsx', 'components/PromosTab.tsx', 'views/GiftView.tsx', 'lib/gift-form.ts']
-  .flatMap((p) => [...read(p).matchAll(/'((?:gift|addr|cart|dlv|promo|wal|acc)\.[a-zA-Z0-9]+)'/g)].map((m) => m[1]));
+const used = ['components/GiftForm.tsx', 'components/GiftCheck.tsx', 'components/GiftPreview.tsx', 'components/GiftBanner.tsx', 'components/GiftThanks.tsx', 'components/Wallet.tsx', 'components/WalletPaper.tsx', 'components/GiftOffer.tsx', 'components/PromosTab.tsx', 'views/GiftView.tsx', 'lib/gift-form.ts']
+  .flatMap((p) => [...read(p).matchAll(/'((?:gift|addr|cart|dlv|promo|wallet|giftpay|acc)\.[a-zA-Z0-9]+)'/g)].map((m) => m[1]));
 for (const lang of LANGS)
   same(`тексти: усі ключі є (${lang})`, [...new Set(used)].filter((k) => !(k in UI[lang])), []);
 for (const w of [800, 1200, 1600]) ok(`картинка ${w} на місці`, existsSync(new URL(`../public/img/gift/card-${w}.webp`, import.meta.url)));

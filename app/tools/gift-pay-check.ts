@@ -495,11 +495,22 @@ same('повтор: списав менеджер — суму спершу по
 same('повтор: немає звʼязку', again({ ok: false, pageUrl: '' }), 'fail');
 same('повтор без сертифіката на повну суму', again({ amount: 1000 }, 1000, false), 'go');
 
+/* ---------- Код у кабінеті й на /gift ---------- */
+{
+  const long = 'Вітаю зі святом! '.repeat(30);
+  same('код далеко в повідомленні', C.findCode(`${long}Код: ${A}, гарних покупок`), A);
+  same('код на межі шматків', [185, 195, 199, 200, 201, 299].map((n) => C.findCode('я '.repeat(n).slice(0, n) + ' ' + A)), Array(6).fill(A));
+  same('без «RG-»', C.findCode(A.slice(3)), A);
+  same('коду немає', ['', 'SALE10', 'RG-7K2', long].map(C.findCode), ['', '', '', '']);
+  same('чому не код', ['  ', 'RG-7K2', 'RG-7K2M0-Q94TD', 'RG-7K2MX-Q94TО', 'OLENA10', 'ЗНИЖКА', '7K2MX-Q9IT0', '123', 'два слова'].map(C.whyNot),
+    ['need', 'shape', 'chars', 'chars', 'promo', 'promo', 'chars', 'shape', 'shape']);
+}
+
 /* ---------- Суми й коди не рвуться між рядками ---------- */
 ok('сума: пробіл перед валютою нерозривний', uah(820, 'uk') === '820\u00a0грн' && uah(820, 'en') === 'UAH\u00a0820');
 ok('сума: звичайних пробілів немає й у тисячах', !/ /.test(uah(12500, 'uk') + uah(12500, 'en')), JSON.stringify(uah(12500, 'uk')));
-for (const k of ['giftpay.shape', 'gift.codeShape']) for (const l of ['uk', 'en'] as const)
-  ok(`${k}, ${l}: зразок коду не рветься після дефіса`, ui(k, l).includes('RG-\u2060XXXXX-\u2060XXXXX'));
+for (const l of ['uk', 'en'] as const)
+  ok(`giftpay.shape, ${l}: зразок коду не рветься після дефіса`, ui('giftpay.shape', l).includes('RG-\u2060XXXXX-\u2060XXXXX'));
 
 /* ---------- Доставка у відділенні ---------- */
 {

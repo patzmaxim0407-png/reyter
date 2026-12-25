@@ -14,10 +14,6 @@ import { giftSaveCode, promoSaveCode, type Promo } from '@/lib/promo';
 import { promoCard } from '@/lib/account';
 import { catTitle, type Catalogue } from '@/lib/catalog';
 
-/* Кнопку «Надіслати лист ще раз» поставить новий вигляд Wallet:
-   обробник для неї вже тут. */
-const mail = { onResend: resendVerification };
-
 /* Персональні знижки покупця: сертифікати й промокоди. Одне одного
    не чекає, і відмова одного другого не ховає.
 
@@ -132,14 +128,12 @@ export default function PromosTab({
 
   return (
     <Wallet
-      {...mail}
       certs={wallet.certs}
       fail={wallet.fail}
       hint={wallet.hint}
       verified={wallet.verified}
       lang={lang}
       promos={promos}
-      promoCount={cards.filter((x) => x.ok).length}
       onUse={(code) => {
         giftSaveCode(code, user?.uid);
         toast(t('gift.used'), 'success');
@@ -148,6 +142,7 @@ export default function PromosTab({
       onCopy={copy}
       onAdd={wallet.add}
       onRetry={() => void wallet.retry()}
+      onResend={resendVerification}
     />
   );
 }

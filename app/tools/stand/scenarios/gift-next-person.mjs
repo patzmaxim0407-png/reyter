@@ -41,7 +41,7 @@ export default {
     await page.login(OLENA);
     await page.open('/account?tab=promos');
     await page.waitText(code);
-    await page.click('Застосувати', { within: '.wallet-cert' });
+    await page.click('Застосувати', { within: '.wallet-card' });
     await page.waitUrl('/#catalog');
     t.ok('поки в кабінеті — код чекає', (await stored())?.includes('uid-olena'), await stored());
     await signOut(page);
