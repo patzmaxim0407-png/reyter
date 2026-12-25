@@ -1200,7 +1200,8 @@ test('прибрати неоплачену: рахунок гасне, рядо
   // той самий номер можна купити знову
   assert.equal((await ask('gift-create', { ...BUY, orderNum })).ok, true);
   assert.equal((await forget(orderNum)).ok, true);
-  assert.deepEqual(await news(), []);
+  // лише про цей номер: сусідні сценарії могли ще не договорити
+  assert.deepEqual((await news()).filter((m) => m.includes(orderNum)), []);
 });
 
 test('прибрати не можна: платять, заплатили, банк чи реєстр мовчить', async () => {
@@ -1281,10 +1282,11 @@ test('пізні гроші за прибраною купівлею: одна �
   tg.down = false;
   await new Promise((r) => setTimeout(r, 1200));
   await admin('pay-map');
-  const said = [await until(orderNum), ...(await news())];
+  const mine = async () => (await news()).filter((m) => m.includes(orderNum));
+  const said = [await until(orderNum), ...(await mine())];
   assert.equal(await hook(id), 200);
   await admin('pay-map');
-  said.push(...(await news()));
+  said.push(...(await mine()));
   assert.equal(said.length, 1, said.join('\n---\n'));
   for (const part of ['🚨', 'ОПЛАЧЕНО 1 180 грн', '№' + orderNum, id, 'Коду немає', BUYER.name, BUYER.phone]) assert.ok(said[0].includes(part), said[0]);
   assert.equal(await listed(orderNum), undefined);
