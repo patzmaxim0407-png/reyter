@@ -11,7 +11,7 @@
    ============================================================ */
 
 import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
-import { db } from '../firebase';
+import { live, unknown } from '../firebase';
 import type { Category, Product } from '../types';
 
 export const CAT_COL = 'catalog_categories';
@@ -36,12 +36,6 @@ export function watchDraft(
   onChange: (d: Draft) => void,
   onError?: (e: unknown) => void
 ): () => void {
-  const d = db();
-  if (!d) {
-    onChange(EMPTY_DRAFT);
-    return () => {};
-  }
-
   let categories: Category[] = [];
   let products: Product[] = [];
   let gotCats = false;
@@ -52,28 +46,35 @@ export function watchDraft(
     onChange({ categories, products, seeded: products.length > 0 });
   };
 
-  const unsubCats = onSnapshot(
-    query(collection(d, CAT_COL), orderBy('order')),
-    (snap) => {
-      categories = snap.docs.map((x) => ({ id: x.id, ...x.data() }) as Category);
-      gotCats = true;
-      push();
-    },
-    (e) => onError?.(e)
-  );
+  const off = live((d) => {
+    const unsubCats = onSnapshot(
+      query(collection(d, CAT_COL), orderBy('order')),
+      (snap) => {
+        if (gotCats && unknown(snap)) return;
+        categories = snap.docs.map((x) => ({ id: x.id, ...x.data() }) as Category);
+        gotCats = true;
+        push();
+      },
+      (e) => onError?.(e)
+    );
 
-  const unsubProds = onSnapshot(
-    query(collection(d, PROD_COL), orderBy('order')),
-    (snap) => {
-      products = snap.docs.map((x) => ({ id: x.id, ...x.data() }) as Product);
-      gotProds = true;
-      push();
-    },
-    (e) => onError?.(e)
-  );
+    const unsubProds = onSnapshot(
+      query(collection(d, PROD_COL), orderBy('order')),
+      (snap) => {
+        if (gotProds && unknown(snap)) return;
+        products = snap.docs.map((x) => ({ id: x.id, ...x.data() }) as Product);
+        gotProds = true;
+        push();
+      },
+      (e) => onError?.(e)
+    );
 
-  return () => {
-    unsubCats();
-    unsubProds();
-  };
+    return () => {
+      unsubCats();
+      unsubProds();
+    };
+  });
+  if (off) return off;
+  onChange(EMPTY_DRAFT);
+  return () => {};
 }

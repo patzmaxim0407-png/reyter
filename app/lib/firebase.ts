@@ -50,10 +50,12 @@ import {
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
+  memoryLocalCache,
   terminate,
   clearIndexedDbPersistence,
   connectFirestoreEmulator,
-  type Firestore
+  type Firestore,
+  type QuerySnapshot
 } from 'firebase/firestore';
 
 export const FB_CONFIG = {
@@ -95,13 +97,72 @@ function ready(): boolean {
    вікно Safari сховища не дає — тоді відкочуємось на звичайну
    базу, а не лишаємо адмінку без бази взагалі. */
 let store: Firestore | null = null;
+/** Кеш на диску цій сторінці вже не годиться. */
+let spare = false;
+/** Бази з кешем на диску, чию сторінку вже покидали. */
+const left = new WeakSet<Firestore>();
+let watching = false;
+
+/* ---------- Зупинена база ----------
+   «Вийти» стирає кеш із диска, і SDK у відповідь зупиняє базу в УСІХ
+   вкладках. На iOS 14–16 він зупиняє її ще й тоді, коли сторінку
+   покинули, — і кнопка «назад» повертає сторінку з мертвою базою.
+   Помилки немає: кожне звернення просто мовчить довіку, а замовлення
+   так і не записується. Знає про це лише черга SDK (_queue); чи це
+   поле на місці після оновлення SDK, перевіряє tools/base-check.ts. */
+export function stopped(d: Firestore): boolean {
+  return left.has(d) || dead(d);
+}
+
+function dead(d: Firestore): boolean {
+  const x = d as unknown as { _terminated?: boolean; _queue?: { isShuttingDown?: boolean } };
+  return x._terminated === true || x._queue?.isShuttingDown === true;
+}
+
+/** Відпустити базу: наступне звернення створить нову. Повертає, коли
+ *  стара справді зупинилась. */
+function letGo(): Promise<void> {
+  const old = store;
+  store = null;
+  if (!old) return Promise.resolve();
+  return terminate(old).catch(() => {
+    /* уже зупинена */
+  });
+}
+
+/* Коли сторінку покидають, SDK у БУДЬ-ЯКОМУ браузері закриває кеш на
+   диску й перестає слухати сусідні вкладки. Кнопка «назад» повертає
+   сторінку з памʼяті, а цього вже ніхто не вмикає: поруч із другою
+   вкладкою замовлення лягає в базу, а сторінка довіку «Надсилаємо…»,
+   або й не лягає зовсім. Черга при цьому жива, тож позначаємо самі —
+   і саме тут: на pageshow хтось міг би спитати базу раніше за нас.
+   База в памʼяті «назад» переживає. */
+function onLeave() {
+  if (watching) return;
+  watching = true;
+  window.addEventListener('pagehide', () => {
+    if (store && !spare) left.add(store);
+  });
+}
 
 export function db(): Firestore | null {
   if (!ready()) return null;
+  onLeave();
+  if (store && stopped(store)) {
+    /* Після «назад» — знову кеш на диску: там чекає те, що не встигло
+       дійти. Зупинену самим SDK заміняємо базою в памʼяті. */
+    if (dead(store)) spare = true;
+    void letGo();
+  }
   if (store) return store;
   try {
+    /* Після виходу база живе в памʼяті: спільного файла на диску не
+       тримає, тож його видалення її не зупинить, а дані того, хто
+       вийшов, на диск не вернуться. Нова сторінка — знову з кешем. */
     store = initializeFirestore(app as FirebaseApp, {
-      localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+      localCache: spare
+        ? memoryLocalCache()
+        : persistentLocalCache({ tabManager: persistentMultipleTabManager() })
     });
   } catch {
     store = getFirestore(app as FirebaseApp);
@@ -117,6 +178,59 @@ export function db(): Firestore | null {
   return store;
 }
 
+const DIED = Symbol();
+
+/** Спитати базу; зупинилась посеред запиту — спитати нову. Лише для
+ *  того, що можна повторити: читань і записів під сталим id. */
+async function ask<T>(run: (d: Firestore) => Promise<T>): Promise<T> {
+  for (let left = 2; ; left--) {
+    const d = db();
+    if (!d) throw new Error('offline');
+    const got = await unlessDied(d, run(d));
+    if (got !== DIED) return got as T;
+    if (!left) throw new Error('база зупинилась');
+  }
+}
+
+/** Відповідь бази — або DIED, якщо відповідати вже нема кому. */
+async function unlessDied<T>(d: Firestore, work: Promise<T>): Promise<T | typeof DIED> {
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const died = new Promise<typeof DIED>((done) => {
+    timer = setInterval(() => stopped(d) && done(DIED), 250);
+  });
+  try {
+    return await Promise.race([work, died]);
+  } catch (e) {
+    // відмова правил — це відповідь, навіть якщо базу потім зупинили
+    if (stopped(d) && (e as { code?: string } | null)?.code !== 'permission-denied') return DIED;
+    throw e;
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+/** Жива підписка, що переживає зупинку бази: на новій починається
+ *  наново. null — бази немає взагалі. */
+export function live(start: (d: Firestore) => () => void): (() => void) | null {
+  let d = db();
+  if (!d) return null;
+  let off = start(d);
+  const timer = setInterval(() => {
+    if (!d || !stopped(d)) return;
+    off();
+    d = db();
+    off = d ? start(d) : () => {};
+  }, 1000);
+  return () => {
+    clearInterval(timer);
+    off();
+  };
+}
+
+/** Порожньо, бо немає звʼязку, а не тому, що порожньо: нова база в
+ *  памʼяті ще нічого не знає й не має стирати вже показане. */
+export const unknown = (snap: QuerySnapshot): boolean => snap.empty && snap.metadata.fromCache;
+
 export function auth(): Auth | null {
   return ready() ? getAuth(app as FirebaseApp) : null;
 }
@@ -130,11 +244,8 @@ export function auth(): Auth | null {
  *  Порожньо — або не учасник, або товарів немає. Розрізняти ці
  *  два випадки нема потреби: показувати однаково нічого. */
 export async function loadFriendlyProducts(): Promise<Product[]> {
-  const d = db();
-  if (!d) return [];
   try {
-    const { doc, getDoc } = await import('firebase/firestore');
-    const snap = await getDoc(doc(d, 'published', 'friendly'));
+    const snap = await ask((d) => getDoc(doc(d, 'published', 'friendly')));
     if (!snap.exists()) return [];
     const data = snap.data() as { products?: Product[] };
     return Array.isArray(data.products) ? data.products : [];
@@ -155,10 +266,8 @@ export async function loadFreshShop(): Promise<{
   freeFrom: number;
   loyalty: Record<string, unknown> | undefined;
 } | null> {
-  const d = db();
-  if (!d) return null;
   try {
-    const read = async (...path: [string, string]) => (await getDocFromServer(doc(d, ...path))).data() ?? {};
+    const read = async (...path: [string, string]) => (await ask((d) => getDocFromServer(doc(d, ...path)))).data() ?? {};
     const [next, current, settings, mine] = await Promise.all([
       read('published', 'next').catch(() => ({}) as Record<string, unknown>),
       read('published', 'catalog'),
@@ -293,6 +402,11 @@ export async function logout() {
   } catch {
     /* сховище закрите */
   }
+  /* Базу відпускаємо ДО очікувань: хто звернеться тим часом, дістане
+     нову, а не ту, що саме зупиняється. */
+  const old = db();
+  const gone = letGo();
+  spare = true;
   const a = auth();
   if (a) await signOut(a);
 
@@ -301,13 +415,10 @@ export async function logout() {
      Тому при виході стираємо: база вже нікому не потрібна, а
      наступний вхід збере її наново. */
   try {
-    if (store) {
-      await terminate(store);
-      await clearIndexedDbPersistence(store);
-      store = null;
-    }
+    await gone;
+    if (old) await clearIndexedDbPersistence(old);
   } catch {
-    /* база могла бути ще не створена або вже закрита */
+    /* сховище не віддали: приватне вікно або його тримає інша вкладка */
   }
 }
 
@@ -341,10 +452,8 @@ export function authError(err: unknown): string {
 /* ---------- Профіль покупця ---------- */
 
 export async function loadCloudProfile(uid: string): Promise<Record<string, unknown> | null> {
-  const d = db();
-  if (!d) return null;
   try {
-    const snap = await getDoc(doc(d, 'users', uid));
+    const snap = await ask((d) => getDoc(doc(d, 'users', uid)));
     return snap.exists() ? (snap.data() as Record<string, unknown>) : null;
   } catch {
     return null;
@@ -372,10 +481,9 @@ export async function saveCloudProfile(uid: string, email: string, profile: unkn
    власник тієї пошти. */
 
 export async function promoFetch(code: string): Promise<Record<string, unknown> | null> {
-  const d = db();
-  if (!d || !code) return null;
+  if (!code) return null;
   try {
-    const snap = await getDoc(doc(d, 'promos', code));
+    const snap = await ask((d) => getDoc(doc(d, 'promos', code)));
     return snap.exists() ? { code, ...snap.data() } : null;
   } catch {
     return null;
@@ -395,11 +503,10 @@ export async function freshToken(user: User): Promise<void> {
 }
 
 export async function promoMine(email: string) {
-  const d = db();
-  if (!d || !email) return [];
+  if (!email) return [];
   try {
-    const snap = await getDocs(
-      query(collection(d, 'promos'), where('email', '==', email), limit(50))
+    const snap = await ask((d) =>
+      getDocs(query(collection(d, 'promos'), where('email', '==', email), limit(50)))
     );
     return snap.docs.map((x) => ({ code: x.id, ...x.data() }));
   } catch {
@@ -443,12 +550,10 @@ export async function promoConsume(code: string, email = ''): Promise<boolean> {
 /** Скільки разів цей покупець уже брав цей код.
  *  Гість — нуль: у нього немає ані пошти, ані історії. */
 export async function promoMineUsed(code: string, email = ''): Promise<number> {
-  const d = db();
   const who = String(email || '').trim().toLowerCase();
-  if (!d || !code || !who) return 0;
+  if (!code || !who) return 0;
   try {
-    const { getDoc } = await import('firebase/firestore');
-    const snap = await getDoc(doc(d, 'promo_uses', code + '__' + who));
+    const snap = await ask((d) => getDoc(doc(d, 'promo_uses', code + '__' + who)));
     return snap.exists() ? Math.max(0, Math.round(Number(snap.data().count) || 0)) : 0;
   } catch {
     return 0;
@@ -477,12 +582,13 @@ function marks(): Storage | null {
   }
 }
 
+/** id документа; null — не збереглось; undefined — невідомо: базу
+ *  зупинили посеред запису. */
 export async function createOrder(
   order: NewOrder,
   opts: { trackKey?: string; lang?: string } = {}
-): Promise<string | null> {
-  const d = db();
-  if (!d) return null;
+): Promise<string | null | undefined> {
+  if (!db()) return null;
   const user = auth()?.currentUser ?? null;
   try {
     /* Звідки прийшов покупець — усередині customer, а не
@@ -500,13 +606,22 @@ export async function createOrder(
     );
     const id = orderDocId(order, opts.trackKey);
     if (id) {
-      const set = (x: Record<string, unknown>) => setDoc(doc(d, 'orders', id), { ...x, created: serverTimestamp() });
-      return await writeKeyedDoc(set, body, id, marks());
+      return await ask((d) => {
+        const set = (x: Record<string, unknown>) => setDoc(doc(d, 'orders', id), { ...x, created: serverTimestamp() });
+        return writeKeyedDoc(set, body, id, marks());
+      });
     }
-    return await writeOrderDoc(
-      async (x) => (await addDoc(collection(d, 'orders'), { ...x, created: serverTimestamp() })).id,
-      body
+    /* Сталого id немає: перший запис міг і дійти, тож другий дав би
+       два замовлення. Не повторюємо — про замовлення скаже Telegram. */
+    const d = db() as Firestore;
+    const got = await unlessDied(
+      d,
+      writeOrderDoc(
+        async (x) => (await addDoc(collection(d, 'orders'), { ...x, created: serverTimestamp() })).id,
+        body
+      )
     );
+    return got === DIED ? undefined : got;
   } catch (e) {
     /* Тиша тут коштувала замовлення. Хоч у консоль, але сказати
        треба: без причини наступний такий випадок доведеться
@@ -546,15 +661,14 @@ function claimGuestOrders(orders: Record<string, unknown>[], uid: string, email:
  *  запит потрібен, бо покупець міг оформити замовлення гостем,
  *  а зареєструватися пізніше — такі замовлення uid не мають. */
 export async function loadMyOrders(uid: string, email: string) {
-  const d = db();
-  if (!d) return null;
+  if (!db()) return null;
   const byId = new Map<string, Record<string, unknown>>();
   let failed = 0;
 
   const collect = async (field: string, value: string) => {
     try {
-      const snap = await getDocs(
-        query(collection(d, 'orders'), where(field, '==', value), limit(50))
+      const snap = await ask((d) =>
+        getDocs(query(collection(d, 'orders'), where(field, '==', value), limit(50)))
       );
       snap.docs.forEach((x) => byId.set(x.id, { _id: x.id, ...x.data() }));
     } catch {
@@ -607,13 +721,12 @@ const WORKER_FALLBACK = 'https://reyter.pzh6yz55nw.workers.dev';
 
 export async function loadNotifySettings(): Promise<Record<string, unknown> | null> {
   if (settingsCache) return settingsCache;
-  const d = db();
-  if (!d) return { workerUrl: WORKER_FALLBACK };
+  if (!db()) return { workerUrl: WORKER_FALLBACK };
   /* Дві спроби: перша могла впасти на мить поганого звʼязку —
      а ціна тієї миті — ціле замовлення. */
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const snap = await getDoc(doc(d, 'settings', 'public'));
+      const snap = await ask((d) => getDoc(doc(d, 'settings', 'public')));
       settingsCache = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
       return settingsCache;
     } catch {
@@ -630,10 +743,8 @@ export async function loadNotifySettings(): Promise<Record<string, unknown> | nu
 /* ---------- Очікуваний прихід і підписка ---------- */
 
 export async function fetchEta(productId: string) {
-  const d = db();
-  if (!d) return null;
   try {
-    const snap = await getDoc(doc(d, 'restock_eta', productId));
+    const snap = await ask((d) => getDoc(doc(d, 'restock_eta', productId)));
     return snap.exists() ? (snap.data() as { any?: string; sizes?: Record<string, string> }) : null;
   } catch {
     return null;

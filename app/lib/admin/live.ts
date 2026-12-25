@@ -20,9 +20,11 @@ import {
   orderBy,
   query,
   startAfter,
-  where
+  where,
+  type Firestore,
+  type QuerySnapshot
 } from 'firebase/firestore';
-import { db } from '../firebase';
+import { db, live, unknown } from '../firebase';
 
 export const ORDERS_COL = 'orders';
 export const INVENTORY_COL = 'inventory';
@@ -61,15 +63,25 @@ function toError(e: unknown): LiveError {
 }
 
 function watch(
-  q: ReturnType<typeof query>,
+  q: (d: Firestore) => ReturnType<typeof query>,
   onData: (docs: Doc[]) => void,
   onError?: (e: LiveError) => void
 ): () => void {
-  return onSnapshot(
-    q,
-    (snap) => onData(snap.docs.map((x) => ({ _id: x.id, ...(x.data() as object) }) as Doc)),
-    (e) => onError?.(toError(e))
+  let had = false;
+  const off = live((d) =>
+    onSnapshot(
+      q(d),
+      (snap) => {
+        if (had && unknown(snap as QuerySnapshot)) return;
+        had = true;
+        onData(snap.docs.map((x) => ({ _id: x.id, ...(x.data() as object) }) as Doc));
+      },
+      (e) => onError?.(toError(e))
+    )
   );
+  if (off) return off;
+  onData([]);
+  return () => {};
 }
 
 /** Замовлення, найновіші згори.
@@ -82,16 +94,10 @@ export function watchOrders(
   onNew?: (order: Doc) => void,
   onError?: (e: LiveError) => void
 ): () => void {
-  const d = db();
-  if (!d) {
-    onData([]);
-    return () => {};
-  }
-
   let known: Set<string> | null = null;
 
   return watch(
-    query(collection(d, ORDERS_COL), orderBy('created', 'desc'), fsLimit(ORDERS_LIMIT)),
+    (d) => query(collection(d, ORDERS_COL), orderBy('created', 'desc'), fsLimit(ORDERS_LIMIT)),
     (docs) => {
       if (known && onNew) docs.forEach((o) => (known!.has(o._id) ? null : onNew(o)));
       known = new Set(docs.map((o) => o._id));
@@ -106,13 +112,8 @@ export function watchInventory(
   onData: (inv: Record<string, unknown>) => void,
   onError?: (e: LiveError) => void
 ): () => void {
-  const d = db();
-  if (!d) {
-    onData({});
-    return () => {};
-  }
   return watch(
-    query(collection(d, INVENTORY_COL)),
+    (d) => query(collection(d, INVENTORY_COL)),
     (docs) => {
       const out: Record<string, unknown> = {};
       docs.forEach((x) => {
@@ -132,24 +133,14 @@ export function watchMembers(
   onData: (members: Doc[]) => void,
   onError?: (e: LiveError) => void
 ): () => void {
-  const d = db();
-  if (!d) {
-    onData([]);
-    return () => {};
-  }
-  return watch(query(collection(d, 'loyalty')), onData, onError);
+  return watch((d) => query(collection(d, 'loyalty')), onData, onError);
 }
 
 export function watchPromos(
   onData: (promos: Doc[]) => void,
   onError?: (e: LiveError) => void
 ): () => void {
-  const d = db();
-  if (!d) {
-    onData([]);
-    return () => {};
-  }
-  return watch(query(collection(d, PROMOS_COL)), onData, onError);
+  return watch((d) => query(collection(d, PROMOS_COL)), onData, onError);
 }
 
 /* null — прочитати не вдалося. Саме null, а не порожній список:

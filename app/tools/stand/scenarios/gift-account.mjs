@@ -71,11 +71,14 @@ export default {
     t.eq('вихід: сплачений рахунок один', s.bank.byOrder(bill.reference).filter((x) => x.status === 'success').length, 1);
     await two.kill();
 
-    /* --- сесія ще відновлюється, а кнопку вже натиснули --- */
-    await page.eval('localStorage.clear(); sessionStorage.clear()');
+    /* --- сесія ще відновлюється, а кнопку вже натиснули ---
+       В окремому браузері: зʼєднань до емулятора щонайбільше шість, їх
+       тримають і покинуті сторінки, і запис чекав у черзі пів хвилини.
+       Справжня база — на HTTP/2, там такої межі немає. */
+    const late = await s.person('пізня сесія', 'phone');
     code = await buyCard(s, price * 2);
-    await page.login({ email: BUYER.email, uid: 'uid-buyer' });
-    await page.always(`(() => {
+    await late.login({ email: BUYER.email, uid: 'uid-buyer' });
+    await late.always(`(() => {
       const real = IDBFactory.prototype.open, gate = new Promise((ok) => setTimeout(ok, 6000));
       IDBFactory.prototype.open = function (name, v) {
         if (name !== 'firebaseLocalStorageDb') return real.call(this, name, v);
@@ -90,17 +93,17 @@ export default {
         return fake;
       };
     })()`);
-    await page.open('/checkout');
-    await page.eval(`(localStorage.setItem('reyter:cart', ${JSON.stringify(JSON.stringify([{ id: s.product.id, size: s.product.sizes[0], qty: 1 }]))}), localStorage.setItem('reyter:gift', ${JSON.stringify(JSON.stringify({ code, uid: 'uid-buyer', at: Date.now() }))}))`);
-    await page.open('/checkout');
+    await late.open('/checkout');
+    await late.eval(`(localStorage.setItem('reyter:cart', ${JSON.stringify(JSON.stringify([{ id: s.product.id, size: s.product.sizes[0], qty: 1 }]))}), localStorage.setItem('reyter:gift', ${JSON.stringify(JSON.stringify({ code, uid: 'uid-buyer', at: Date.now() }))}))`);
+    await late.open('/checkout');
     await sleep(1500);
-    t.ok('сесії ще немає — сертифіката на екрані теж', !(await page.has('Пошта вашого акаунта')) && !(await page.has('До сплати')));
-    await page.waitText('До сплати', 20_000);
-    t.ok('сертифікат зʼявився — сесія вже є', await page.has('Пошта вашого акаунта'));
-    await fillCheckout(s, { shipNow: false });
-    await press(page);
-    await page.waitUrl('/thanks', 30_000).catch(() => {});
-    t.ok('сесія відновилась: хибної зупинки немає', (await page.url()).includes('/thanks'), await alerts());
+    t.ok('сесії ще немає — сертифіката на екрані теж', !(await late.has('Пошта вашого акаунта')) && !(await late.has('До сплати')));
+    await late.waitText('До сплати', 20_000);
+    t.ok('сертифікат зʼявився — сесія вже є', await late.has('Пошта вашого акаунта'));
+    await fillCheckout({ ...s, page: late }, { shipNow: false });
+    await press(late);
+    await late.waitUrl('/thanks', 30_000).catch(() => {});
+    t.ok('сесія відновилась: хибної зупинки немає', (await late.url()).includes('/thanks'), await late.url());
     await sleep(2500);
     const b = await books(s, code);
     t.eq('сесія відновилась: списань, сума, замовлень', [b.spent, b.sum, b.orders].join(), [1, price, 1].join());
@@ -108,7 +111,7 @@ export default {
     /* --- та сама відмова двічі поспіль --- */
     await page.eval('localStorage.clear(); sessionStorage.clear()');
     await ready(s);
-    await page.eval(`(() => { new MutationObserver((l) => { for (const m of l) for (const n of m.addedNodes) if (n.parentElement?.closest('.cosec') && n.matches?.('[role=status]')) window.__said += 1; }).observe(document.body, { subtree: true, childList: true }); })()`);
+    await page.eval(`(() => { new MutationObserver((l) => { for (const m of l) for (const n of m.addedNodes) if (n.parentElement?.closest('.cosec') && n.matches?.('[role=status]') && n.innerText.trim()) window.__said += 1; }).observe(document.body, { subtree: true, childList: true }); })()`);
     for (const [name, bad] of [['недописаний код', 'RG-4K7PM'], ['такого немає', 'RG-22222-22222']]) {
       // рахуємо від самої відмови: на зайнятому компʼютері вона йде довше
       const refused = async () => {

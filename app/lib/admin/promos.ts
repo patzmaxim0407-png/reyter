@@ -35,7 +35,7 @@ import {
 
 import { fmt } from '../catalog';
 // параметр db у функціях запису зайнятий самим зʼєднанням
-import { db as firestore } from '../firebase';
+import { live, unknown } from '../firebase';
 import { EMAIL_RE } from '../order';
 import { looksLikeGiftCode } from './gifts';
 import { promoCheck, promoNormalize } from '../promo';
@@ -72,19 +72,21 @@ export function watchPromos(
   onChange: (list: Promo[]) => void,
   onError?: (e: unknown) => void
 ): () => void {
-  const d = firestore();
-  if (!d) {
-    onChange([]);
-    return () => {};
-  }
-
-  return onSnapshot(
-    collection(d, PROMO_COL),
-    (snap) => {
-      onChange(sortPromos(snap.docs.map((x) => ({ code: x.id, ...x.data() }) as Promo)));
-    },
-    (e) => onError?.(e)
+  let had = false;
+  const off = live((d) =>
+    onSnapshot(
+      collection(d, PROMO_COL),
+      (snap) => {
+        if (had && unknown(snap)) return;
+        had = true;
+        onChange(sortPromos(snap.docs.map((x) => ({ code: x.id, ...x.data() }) as Promo)));
+      },
+      (e) => onError?.(e)
+    )
   );
+  if (off) return off;
+  onChange([]);
+  return () => {};
 }
 
 /** Що показати замість списку, коли підписка впала. Права —
