@@ -3063,11 +3063,11 @@ async function giftSync(env, ctx, d, list) {
 
 async function giftSetNow(env, ctx, d) {
   const op = String(d.op || '');
-  if (!['back', 'apply', 'take', 'block', 'unblock', 'price', 'mail'].includes(op)) return { ok: false, error: 'Невідома дія' };
+  if (!['back', 'apply', 'take', 'block', 'unblock', 'price', 'mail', 'handed'].includes(op)) return { ok: false, error: 'Невідома дія' };
   const num = clip(d.orderNum, 40).trim();
   if (op === 'price') return giftPrice(env, ctx, { orderNum: num, total: d.total, shipping: d.shipping });
-  if (op === 'mail') {
-    const r = await giftLedger(env, ctx, 'mail', { orderNum: num, mail: clip(d.mail, 300) }, { tries: 2 });
+  if (op === 'mail' || op === 'handed') {
+    const r = await giftLedger(env, ctx, op, { orderNum: num, mail: clip(d.mail, 300) }, { tries: 2 });
     return r.down ? { ok: false, reason: 'off', error: GIFT_OFF } : r;
   }
   if (op === 'take') {

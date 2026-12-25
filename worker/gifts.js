@@ -242,7 +242,8 @@ function readBuy(d) {
    spends.gone — номер, під яким покупку оформили наново: за цим грошей
    більше не беруть;
    certs.mail, tail, uid — власник; given — відколи йому видно (0 — ще
-   ні: подарунок не має виказати себе, поки їде);
+   ні: подарунок не має виказати себе, поки їде); handed — коли власник
+   сам позначив, що надіслав (замовлення в базі могло й не бути);
    keeps — у чиї кабінети код додали, ввівши його. */
 const MIGRATIONS = [
   `CREATE TABLE certs (
@@ -253,7 +254,7 @@ const MIGRATIONS = [
      took INTEGER NOT NULL DEFAULT 0, got INTEGER NOT NULL DEFAULT 0,
      made INTEGER NOT NULL, paid INTEGER NOT NULL DEFAULT 0, changed INTEGER NOT NULL,
      mail TEXT NOT NULL DEFAULT '', tail TEXT NOT NULL DEFAULT '', uid TEXT NOT NULL DEFAULT '',
-     given INTEGER NOT NULL DEFAULT 0
+     given INTEGER NOT NULL DEFAULT 0, handed INTEGER NOT NULL DEFAULT 0
    );
    CREATE INDEX certs_state ON certs (state, made);
    CREATE INDEX certs_mail ON certs (mail) WHERE mail <> '';
@@ -293,7 +294,7 @@ const MIGRATIONS = [
 
 const OPS = new Set([
   'create', 'drop', 'invoice', 'order', 'bank', 'refund', 'look', 'hold', 'release', 'take', 'price',
-  'back', 'apply', 'block', 'unblock', 'sync', 'sent', 'list', 'row', 'own', 'wallet', 'keep', 'mail', 'replace', 'gone'
+  'back', 'apply', 'block', 'unblock', 'sync', 'sent', 'list', 'row', 'own', 'wallet', 'keep', 'mail', 'handed', 'replace', 'gone'
 ]);
 
 export class GiftLedger {
@@ -426,7 +427,7 @@ export class GiftLedger {
       shipping: row.shipping, kind: row.kind, toName: row.to_name, state: row.state,
       left: row.nominal - s.used, held: s.held, note: row.note,
       took: row.took, got: row.got, made: row.made, paid: row.paid, info: JSON.parse(row.info),
-      mail: row.mail, given: row.given,
+      mail: row.mail, given: row.given, handed: row.handed,
       kept: kept ?? this.one('SELECT COUNT(*) AS n FROM keeps WHERE code = ?', row.code || '').n
     };
   }
@@ -692,6 +693,21 @@ export class GiftLedger {
       if (row.code) this.move('mail', d.orderNum, row.code, 0, 'admin');
     }
     return { ok: true, changed, cert: this.certView(this.cert(d.orderNum)) };
+  }
+
+  /** Власник надіслав сертифікат сам: замовлення в базі немає, і
+   *  позначити «надіслано» більше ніде. Подарунок уже в руках — ховати
+   *  його від отримувача нема чого. */
+  handed(d) {
+    const row = this.cert(d.orderNum);
+    if (!row) return no('missing', 'Такого сертифіката немає');
+    if (row.state === 'waiting') return no('waiting', 'Цей сертифікат ще не оплачено');
+    const now = this.now();
+    if (!row.handed) {
+      this.sql.exec('UPDATE certs SET handed = ?, given = ? WHERE order_num = ?', now, row.given || now, d.orderNum);
+      this.move('handed', d.orderNum, row.code, 0, 'admin');
+    }
+    return { ok: true, changed: !row.handed, cert: this.certView(this.cert(d.orderNum)) };
   }
 
   /* --- Спільне --- */

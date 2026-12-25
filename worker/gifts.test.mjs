@@ -347,7 +347,7 @@ check('адмінка бачить 1 000 купівель і 2 000 списан�
   t.run('create', BUY);
   const { cert: c } = bank(t, BUY.orderNum, 1180);
   t.all(`INSERT INTO certs SELECT 'G-x' || n.value, 'x' || n.value, nominal, fee, shipping, kind, to_name, info, state, note, auto, refunds, '', '',
-    took, got, made, paid, changed, mail, tail, uid, given FROM certs, (WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value + 1 FROM n WHERE value < 1200) SELECT value FROM n) n`);
+    took, got, made, paid, changed, mail, tail, uid, given, handed FROM certs, (WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value + 1 FROM n WHERE value < 1200) SELECT value FROM n) n`);
   t.all(`WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 2500)
     INSERT INTO spends (order_num, code, amount, due, state, made, changed) SELECT 'R-' || v, ?, 0, 0, 'spent', ?, 0 FROM n`, c.code, clock);
   const r = t.run('sync', { orders: [] });
@@ -1351,6 +1351,30 @@ check('куплений подарунок від уведеного коду с
   const g = make({ ...MAIL, who: 'other' });
   const her = { uid: 'u3', mail: 'olena@x.ua' };
   assert.deepEqual([g.keep(her), g.mine(her)], [[true, false, true], [true]]);
+});
+
+check('власник надіслав сертифікат сам', () => {
+  const t = ledger();
+  const handed = (n) => t.run('handed', { orderNum: G(n) });
+  const moves = () => t.all("SELECT order_num, code, amount, who FROM moves WHERE op = 'handed'").map((m) => ({ ...m }));
+  t.run('create', { ...BUY, ...MAIL, orderNum: G(1) });
+  assert.deepEqual([handed(1).reason, handed(9).reason, moves()], ['waiting', 'missing', []]);
+  const c = bought(t, 2, MAIL);
+  assert.deepEqual([c.handed, c.given], [0, 0]);
+  const at = (clock += 5000);
+  const r = handed(2);
+  assert.deepEqual([r.ok, r.changed, r.cert.handed, r.cert.given, r.cert.left], [true, true, at, at, 1000]);
+  assert.deepEqual(seen(t, { mail: 'olena@x.ua' }), [c.code], 'подарунок уже в руках');
+  clock += 5000;
+  const again = handed(2);
+  assert.deepEqual([again.ok, again.changed, again.cert.handed, again.cert.given], [true, false, at, at]);
+  assert.deepEqual(moves(), [{ order_num: G(2), code: c.code, amount: 0, who: 'admin' }]);
+  assert.deepEqual([t.run('list').certs.find((x) => x.code === c.code).handed, t.run('row', { orderNum: G(2) }).cert.handed], [at, at]);
+  // видно було й раніше — коли саме, не переписуємо; закритий теж могли надіслати
+  const own = bought(t, 3, SELF);
+  t.run('block', { orderNum: G(3) });
+  clock += 5000;
+  assert.deepEqual([handed(3).cert.given, handed(3).cert.handed, cert(t, G(3)).state], [own.given, clock, 'blocked']);
 });
 
 check('менеджер змінює пошту', () => {

@@ -1895,6 +1895,27 @@ test('передумав і платить карткою: менша сума �
   assert.ok(m.endsWith('Заплатили карткою, із сертифіката ' + c.code + ' нічого не списано. Але з ним замовлення було на 1 700 грн: звірте суму, перш ніж відправляти'), m);
 });
 
+test('власник надіслав сертифікат сам: лише з ключем, повтор нічого не міняє', async () => {
+  const c = await born();
+  const set = { op: 'handed', orderNum: c.orderNum };
+  assert.equal((await ask('gift-set', set)).http, 403);
+  const r = await admin('gift-set', set);
+  assert.deepEqual([r.ok, r.changed, r.cert.orderNum, r.cert.handed > 0, r.cert.given > 0], [true, true, c.orderNum, true, true]);
+  assert.deepEqual(await admin('gift-set', set), { ...r, changed: false });
+  assert.equal((await admin('gift-list')).certs.find((x) => x.code === c.code).handed, r.cert.handed);
+  assert.equal((await admin('gift-list', { orderNum: c.orderNum })).cert.handed, r.cert.handed);
+  const g = num('G');
+  await ask('gift-create', { ...BUY, orderNum: g });
+  for (const [orderNum, reason, error] of [[g, 'waiting', 'Цей сертифікат ще не оплачено'], [num('G'), 'missing', 'Такого сертифіката немає']]) {
+    const bad = await admin('gift-set', { op: 'handed', orderNum });
+    assert.deepEqual([bad.ok, bad.reason, bad.error], [false, reason, error]);
+  }
+  await ledger('__fail', { n: 9 });
+  assert.equal((await admin('gift-set', set)).reason, 'off');
+  await ledger('__fail', { n: 0 });
+  await news();
+});
+
 test('листи адмінки: ключа немає зовсім — це стара вкладка', async () => {
   for (const type of ['ttn', 'promo']) {
     const old = await ask(type, {});
