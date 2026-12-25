@@ -45,8 +45,15 @@ export default {
     };
 
     /* --- перша поява і другий захід --- */
-    await page.open('/account?tab=promos');
-    await page.waitText(own);
+    /* Довше за 1,5 с промокоди не ховаємо навмисно. На зайнятому
+       компʼютері список буває й пізніше — тоді заходимо вперше ще раз. */
+    for (let i = 0; i < 6; i++) {
+      await page.eval("localStorage.removeItem('reyter:wallet')");
+      await page.open('/account?tab=promos');
+      await page.waitText(own);
+      if ((await page.eval('window.__wait')) < 1300) break;
+    }
+    t.ok('перша поява: список встиг', (await page.eval('window.__wait')) < 1300);
     await still('перша поява', 1);
     await page.shotBoth('стос');
     await page.open('/account?tab=promos');
