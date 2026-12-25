@@ -13,9 +13,12 @@ export default {
     await tab.open('/track');
     await page.clickOn('.btn--order');
     await until('замовлення в базі', async () => (await db.list('orders')).length, { every: 15, timeout: 20_000 });
-    await new Promise((r) => setTimeout(r, 150));
+    /* Відповідь бази йде до браузера мілісекунди, на зайнятому компʼютері —
+       до секунди. Лист і Telegram відповідають довше за цю межу. */
+    const cart = () => tab.eval("localStorage.getItem('reyter:cart')");
+    await until('кошик порожній', async () => (await cart()) === '[]', { every: 15, timeout: 1200 }).catch(() => {});
+    t.eq('кошик одразу після запису', await cart(), '[]');
     t.ok('банк ще не відкрився', (await page.url()).includes('/checkout'), await page.url());
-    t.eq('кошик тієї ж миті', await tab.eval("localStorage.getItem('reyter:cart')"), '[]');
     t.ok('на екрані не «порожньо»', !(await page.has('Кошик порожній')));
     await page.kill();
     await tab.open('/checkout');
