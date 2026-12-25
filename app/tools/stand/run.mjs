@@ -43,6 +43,8 @@
      mute(s.db.host, true/false) — звʼязок зник чи вернувся · login() — у кабінет
      errors — помилки консолі · issues() — напис на значку Next dev
      blocked — скасовані сторонні читання
+   s.person('адмін', 'wide') — ще одна людина у своєму браузері, той самий набір
+     дій; готовий менеджер — boss(s) з office.mjs
    s.db — база повз правила: get('orders/id') · list('orders')
      find('orders', 'num', 'R-…') · set('promos/X', {…})
      line.latency — затримка бази для браузера, мс · setRules(текст) —
@@ -143,13 +145,22 @@ async function play(name, lane) {
   const t = checks(say);
   say(`\n${name} — ${scenario.title} [${size}]`);
   let page = null;
+  const others = [];
   let timer;
   let issues = '';
   try {
     await lane.reset({ old: scenario.worker === 'old' });
     page = await lane.newPage({ size, name });
     await Promise.race([
-      scenario.run({ ...lane.view(), page }, t),
+      scenario.run({
+        ...lane.view(),
+        page,
+        /* Інша людина у своєму браузері: менеджер поруч із покупцем. */
+        person: async (who, how = 'wide') => {
+          others.push(await lane.newPage({ size: how, name: name + '-' + who }));
+          return others.at(-1);
+        }
+      }, t),
       new Promise((_, no) => {
         timer = setTimeout(() => no(new Error(`сценарій не вклався в ${(scenario.limit || LIMIT) / 1000} с`)), scenario.limit || LIMIT);
       })
@@ -163,6 +174,11 @@ async function play(name, lane) {
     await page.close();
     for (const b of new Set(page.blocked)) t.note('скасовано читання: ' + b);
     if (issues) t.note('значок Next: ' + issues);
+  }
+  for (const other of others) {
+    await other.close();
+    page.errors.push(...other.errors);
+    for (const b of new Set(other.blocked)) t.note('скасовано читання: ' + b);
   }
   for (const v of new Set(lane.violations)) t.ok('НАЗОВНІ: ' + v, false);
   say(`  ${t.bad ? `✗ не пройшло: ${t.bad}` : 'пройшло'}, ${seconds(from)}`);

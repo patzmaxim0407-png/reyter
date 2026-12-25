@@ -28,7 +28,7 @@ import { CARRIERS, addressLine, type Address } from '../address';
 import { EMAIL_RE } from '../order';
 import { parcelState } from './np';
 import type { GiftCert, GiftRow, GiftSpend } from '../gift-api';
-import type { GiftMap, GiftMapCert, GiftMapSpend, PaySum, RefundGift } from '../pay';
+import type { GiftMap, GiftMapCert, GiftMapSpend, GiftShut, PaySum, RefundGift } from '../pay';
 import { telegramOf } from '../site-config';
 
 /** Замовлення настільки, наскільки воно потрібне тут. */
@@ -111,6 +111,10 @@ export interface OrderMoney {
   wrongDue: number | null;
   /** Номер замовлення, яким замінили це. */
   gone: string;
+  /** Скасоване: платити за ним уже нічого не треба. */
+  closed: boolean;
+  /** Сертифікат закрито, і його гроші під питанням. */
+  shut: GiftShut | null;
 }
 
 /** Телефон для порівняння: +380…, 380… і 0… — той самий номер. */
@@ -229,10 +233,10 @@ export function orderMoney(
   /* У роботі повернена частина — справжній борг: на неї ще не
      виставили рахунку, і саме воно підтвердитись не має. */
   const asked = Math.max(spend?.due ?? 0, card);
-  const debt = state === 'ok' && returned > 0 && o.status !== 'done' && due > asked + 1 ? due - asked : 0;
+  const open = o.status !== 'done' && o.status !== 'cancelled';
+  const debt = state === 'ok' && returned > 0 && open && due > asked + 1 ? due - asked : 0;
 
   // карткою вже є гроші — реєстр доплати не міняє, різницю веде картка
-  const open = o.status !== 'done' && o.status !== 'cancelled';
   const wrongDue = open && confirmed > 0 && !card && spend && spend.due !== raw ? spend.due : null;
 
   /* Без реєстру різницю не рахуємо: він міг закрити більше, ніж
@@ -255,7 +259,9 @@ export function orderMoney(
     unwritten: !said && !!spend && state !== 'none',
     debt,
     wrongDue,
-    gone: goneOf(o, gifts)
+    gone: goneOf(o, gifts),
+    closed: o.status === 'cancelled',
+    shut: (net && spend?.shut) || null
   };
 }
 
@@ -316,7 +322,11 @@ export function giftBadge(m: OrderMoney): { text: string; tone: 0 | 1 | 2 } | nu
     case 'alien':
       return { text: 'Сертифікат не підтверджено', tone: 2 };
     case 'back':
-      return { text: 'Сертифікат не списано', tone: 1 };
+      if (m.closed) {
+        if (m.card) return { text: 'Карткою ще ' + uah(m.card), tone: 1 };
+        return m.returned ? { text: 'Повернуто на сертифікат', tone: 0 } : null;
+      }
+      return m.card ? { text: 'Бракує ' + uah(m.due - m.card), tone: 2 } : { text: 'Сертифікат не списано', tone: 1 };
     case 'pending':
       return { text: 'Сертифікат ще не списано', tone: 1 };
     case 'stale':
@@ -402,9 +412,13 @@ export function giftNote(m: OrderMoney): { text: string; bad: boolean } | null {
         text:
           (m.returned
             ? n(m.returned) + ' повернуто на сертифікат'
-            : 'Із сертифіката нічого не списано: доплата не надійшла, і гроші знову на ньому') +
-          '. До сплати — вся сума замовлення.',
-        bad: true
+            : 'Із сертифіката нічого не списано: ' + (m.card || m.closed ? '' : 'доплата не надійшла, і ') + 'гроші знову на ньому') +
+          (m.closed
+            ? m.card ? '. ' + n(m.card) + ' карткою ще в магазині — поверніть їх кнопкою «Повернути кошти».' : '.'
+            : m.card
+              ? '. Карткою сплачено ' + n(m.card) + ', бракує ' + n(m.due - m.card) + '.'
+              : '. До сплати — вся сума замовлення.'),
+        bad: !m.closed || m.card > 0
       };
     default:
       return null;
@@ -611,6 +625,35 @@ export interface GiftAlarm {
   text: string;
   /** Замінене: справжнє замовлення — під цим номером. */
   gone?: string;
+  /** Сертифікат закрито. Чиї це гроші, відомо, тож скасувати й
+   *  повернути їх на сертифікат така тривога не заважає. */
+  shut?: boolean;
+}
+
+/** Сертифікат, яким платили, закрито, а товар ще в магазині. Відправленому
+ *  це вже не допоможе, а повернутому на сертифікат — ні до чого. */
+function shutAlarm(o: GiftOrder, gifts: GiftMap | null | undefined): GiftAlarm | null {
+  if (!['new', 'confirmed', 'packing'].includes(String(o.status || 'new'))) return null;
+  const s = spendOf(o, gifts);
+  if (!s?.shut || s.state === 'back' || s.off <= s.returned) return null;
+  const { by, left, used, going, note } = s.shut;
+  if (by === 'hand') {
+    return {
+      mark: 'Сертифікат заблоковано',
+      text:
+        'Сертифікат ' + s.code + ', яким платили, заблоковано' + (note ? ': ' + note.replace(/[.\s]+$/, '') : '') +
+        '. Перевірте, чи це замовлення його власника, перш ніж відправляти.',
+      shut: true
+    };
+  }
+  return {
+    mark: going ? 'Гроші за сертифікат повертаються' : 'Гроші за сертифікат повернуто',
+    text:
+      'Гроші за сертифікат ' + s.code + ', яким платили, ' + (going ? 'саме повертаються' : 'повернуто') +
+      ' покупцеві: ним узято товару на ' + uah(used) + ', а в магазині ' + (going ? 'лишиться ' : 'лишилось ') + uah(left) +
+      '. Не відправляйте, поки не зʼясуєте.',
+    shut: true
+  };
 }
 
 /* Такі номери дають лише там, де замішаний сертифікат. */
@@ -679,6 +722,8 @@ export function giftAlarms(
         '. Не відправляйте товар, поки не зʼясуєте, хто платив.'
     });
   }
+  const shut = shutAlarm(o, gifts);
+  if (shut) out.push(shut);
   return out;
 }
 
@@ -695,8 +740,12 @@ export interface BuyView {
   code: string;
   state: 'waiting' | 'active' | 'blocked' | 'unknown';
   left: number;
-  /** Скільки з номіналу вже витрачено або відкладено. */
+  /** Скільки з номіналу вже витрачено. */
   used: number;
+  /** За які замовлення ним уже платили. */
+  spent: string[];
+  /** Що відкладено під неоплачені замовлення. */
+  held: { num: string; sum: number }[];
   note: string;
   /** Кому й куди — зі слів реєстру, а не самого замовлення. */
   verified: boolean;
@@ -704,6 +753,33 @@ export interface BuyView {
   mailKnown: boolean;
   /** Адреса розійшлась із реєстром. edited — її правив менеджер. */
   gap: { here: string; there: string; edited: boolean } | null;
+}
+
+const heldSum = (held: { sum: number }[]) => held.reduce((n, x) => n + x.sum, 0);
+
+/** Чому відкладене спершу звільняють. Закритий код броні не гасить: рахунок
+ *  на доплату живий, і щойно його оплатять, гроші спишуться. */
+function heldText(held: { num: string; sum: number }[], where: (one: boolean) => string): string {
+  if (!held.length) return '';
+  const one = held.length === 1;
+  return (
+    uah(heldSum(held)) + ' відкладено під ' + (one ? 'неоплачене замовлення ' : 'неоплачені замовлення ') +
+    held.map((x) => '№' + x.num + (one ? '' : ' (' + uah(x.sum) + ')')).join(', ') +
+    '. Спершу натисніть ' + where(one) +
+    ': щойно доплата прийде, ці гроші спишуться й із закритого сертифіката.'
+  );
+}
+
+/** Вікно «Заблокувати» у вкладці. */
+export function blockText(c: Pick<GiftCert, 'left' | 'nominal' | 'spends'>): string {
+  const held = c.spends
+    .filter((s) => s.state === 'held' && s.amount > s.returned)
+    .map((s) => ({ num: s.orderNum, sum: s.amount - s.returned }));
+  return (
+    'На ньому ' + uah(c.left) + ' із ' + c.nominal.toLocaleString('uk-UA') +
+    '. Розрахуватись ним не вийде, поки не розблокуєте. Гроші покупцеві це не повертає.' +
+    (held.length ? '\n\nУВАГА: ще ' + heldText(held, (one) => '«Звільнити» ' + (one ? 'біля нього' : 'біля кожного') + ' тут-таки, у картці сертифіката') : '')
+  );
 }
 
 /** Куплений сертифікат: реєстр головний, замовлення — запасне. */
@@ -715,6 +791,10 @@ export function buyView(o: GiftOrder, gifts: GiftMap | null | undefined): BuyVie
 
   const nominal = cert?.nominal || b?.nominal || 0;
   const gap = addressGap(o, gifts);
+  const taken = cert?.code
+    ? Object.entries(gifts?.spends ?? {}).filter(([, s]) => s.code === cert.code && s.state !== 'back' && s.off > s.returned)
+    : [];
+  const held = taken.filter(([, s]) => s.state === 'held').map(([num, s]) => ({ num, sum: s.off - s.returned }));
   return {
     nominal,
     fee: b?.fee ?? 0,
@@ -728,7 +808,9 @@ export function buyView(o: GiftOrder, gifts: GiftMap | null | undefined): BuyVie
     code: cert?.state === 'active' && (!gap || o.editedBy) ? cert.code : '',
     state: cert?.state ?? 'unknown',
     left: cert?.left ?? 0,
-    used: cert && cert.state !== 'waiting' ? Math.max(0, nominal - cert.left) : 0,
+    used: cert && cert.state !== 'waiting' ? Math.max(0, nominal - cert.left - heldSum(held)) : 0,
+    spent: taken.filter(([, s]) => s.state === 'spent').map(([num]) => num),
+    held,
     note: cert?.note ?? '',
     verified: !!cert?.owner,
     mailKnown: cert?.email !== undefined && !o.editedBy,
@@ -772,7 +854,12 @@ export function backQuestion(o: GiftOrder, m: OrderMoney): { title: string; text
     title: 'Повернути ' + uah(m.confirmed) + ' на сертифікат ' + m.code + '?',
     text:
       'За замовлення №' + (o.num || '') + ' із сертифіката списано ' + uah(m.confirmed) +
-      '. Після повернення ними знову можна буде розрахуватись.' +
+      '. ' +
+      (!m.shut
+        ? 'Після повернення ними знову можна буде розрахуватись.'
+        : m.shut.by === 'hand'
+          ? 'Сертифікат заблоковано: розрахуватись ними не вийде, поки не розблокуєте.'
+          : 'Гроші за цей сертифікат віддали покупцеві, тож розрахуватись ними вже не вийде.') +
       (m.card ? '\n\nОплачене карткою (' + uah(m.card) + ') повертається окремо — кнопкою «Повернути кошти».' : '')
   };
 }
@@ -816,7 +903,8 @@ export function mergeRow(map: GiftMap | null | undefined, num: string, row: Gift
   if (s) {
     spends[num] = {
       code: s.code ?? map?.spends[num]?.code ?? '', off: s.amount, returned: s.returned, due: s.due,
-      state: s.state, tail: s.tail ?? map?.spends[num]?.tail ?? '', ...(s.gone ? { gone: s.gone } : {})
+      state: s.state, tail: s.tail ?? map?.spends[num]?.tail ?? '', ...(s.gone ? { gone: s.gone } : {}),
+      ...(s.shut ? { shut: s.shut } : {})
     };
   }
   return { ...map, certs, spends };
@@ -835,6 +923,8 @@ export interface CancelRow {
   silent: boolean;
   /** Чиї це гроші, невідомо. */
   doubt: boolean;
+  /** Доплата карткою, яка вже в магазині: сама не повернеться. */
+  card: number;
 }
 
 export function cancelRow(
@@ -842,7 +932,8 @@ export function cancelRow(
   /** Щойно з реєстру; null — не відповів. */
   fresh: GiftMap | null,
   doubt: boolean,
-  paid = false
+  paid = false,
+  card = 0
 ): CancelRow {
   const m = orderMoney(o, fresh);
   return {
@@ -851,7 +942,8 @@ export function cancelRow(
     held: doubt ? 0 : m.held,
     bought: isGiftBuy(o) && (paid || buyView(o, fresh)?.state === 'active'),
     silent: !fresh,
-    doubt
+    doubt,
+    card: isGiftBuy(o) ? 0 : card
   };
 }
 
@@ -865,6 +957,7 @@ export function cancelSummary(
   const nums = (list: CancelRow[]) => list.map((r) => '№' + r.num).join(', ');
   const some = (key: 'silent' | 'doubt' | 'bought') => rows.filter((r) => r[key]);
   const held = rows.filter((r) => r.held > 0);
+  const card = rows.filter((r) => r.card > 0);
   const silent = some('silent');
   const doubt = some('doubt').filter((r) => !r.silent);
   const bought = some('bought').filter((r) => !r.doubt && !r.silent);
@@ -872,6 +965,9 @@ export function cancelSummary(
     spent.length && 'Списано із сертифікатів:\n' + spent.map((r) => '№' + r.num + ' — ' + uah(r.spent)).join('\n'),
     held.length &&
       'Відкладене звільниться саме, рахунки погаснуть:\n' + held.map((r) => '№' + r.num + ' — ' + uah(r.held)).join('\n'),
+    card.length &&
+      'Карткою вже сплачено: ' + card.map((r) => '№' + r.num + ' — ' + uah(r.card)).join(', ') +
+        '; повертають у картці замовлення.',
     silent.length &&
       'Реєстр не відповів про ' + nums(silent) + ': чи списано за ними гроші — невідомо. Після скасування ' +
         'подивіться їхні картки.',
@@ -901,8 +997,11 @@ export function refundWarning(v: BuyView | null): string {
   return (
     (v.used
       ? 'УВАГА: із сертифіката вже використано ' + uah(v.used) + ' із ' + uah(v.nominal) +
-        ' — ці гроші покупець отримав товаром. '
+        // більше трьох номерів вікно не вмістить: решта — у вкладці
+        (v.spent.length ? ' (' + v.spent.slice(0, 3).map((x) => '№' + x).join(', ') + (v.spent.length > 3 ? '…' : '') + ')' : '') +
+        '. Якщо повернути й ці гроші, товар дістанеться задарма: чого ще не відправлено, спершу скасуйте. '
       : '') +
+    (v.held.length ? (v.used ? 'Ще ' : 'УВАГА: ') + heldText(v.held, (one) => '«Звільнити відкладене» ' + (one ? 'в його картці' : 'в їхніх картках')) + ' ' : '') +
     (v.state === 'blocked'
       ? 'Сертифікат уже заблоковано.'
       : 'Повернення заблокує сертифікат' + code + ': розрахуватись ним більше не можна буде.')

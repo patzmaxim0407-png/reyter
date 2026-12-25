@@ -1816,8 +1816,8 @@ export function giftText(raw: AdminOrder, gifts?: GiftMap | null): string {
   }
   const m = orderMoney(o, gifts);
   if (m.state === 'none') return '';
-  if (m.state === 'ok' || m.state === 'held') return m.code;
-  if (m.state === 'pending') return m.code + ' — ще не списано';
+  if (m.state === 'ok' || m.state === 'held') return m.code + alarm;
+  if (m.state === 'pending') return m.code + ' — ще не списано' + alarm;
   return (
     m.code + ' — ' +
     (m.state === 'unknown' || m.state === 'stale' || m.state === 'old'

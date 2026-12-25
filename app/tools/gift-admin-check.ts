@@ -1025,6 +1025,88 @@ part('Кабінет отримувача: кому видно сертифік�
   ok('картка й вкладка мають рядок, обхід називає вручені', adminSrc('GiftBlock').includes('<GiftCabinet') && adminSrc('GiftsAdmin').includes('<GiftCabinet') && src.includes('payMap(url, workerKey, givenNow.current)'));
 }
 
+part('Сертифікат закрито, а ним уже платили');
+{
+  type Shut = { by: string; left?: number; used?: number; note?: string; going?: boolean };
+  const money: Shut = { by: 'money', left: 0, used: 700 }, hand: Shut = { by: 'hand', note: 'код побачив чужий' };
+  const net = (shut?: Shut, x: Partial<GiftMapSpend> = {}) =>
+    map({ [N]: { ...spend({ off: 700, due: 0, ...x }), ...(shut ? { shut } : {}) } as GiftMapSpend });
+  const o = (x: Record<string, unknown> = {}) => withGift(700, { total: 700, subtotal: 700, ...x });
+  const said = (g: GiftMap, x: Record<string, unknown> = {}) => giftAlarms(o(x), g).map((a) => a.text.replace(/\u00a0/g, ' ')).join('|');
+
+  ok('без закриття — чисто й підтверджується саме', said(net()) === '' && readyToConfirm(o(), net(), undefined));
+  ok('гроші повернули — названо код і обидві суми', /Гроші за сертифікат RG-23456-789AC, яким платили, повернуто покупцеві/.test(said(net(money))) && /на 700 грн/.test(said(net(money))) && /лишилось 0 грн/.test(said(net(money))) && /Не відправляйте/.test(said(net(money))), said(net(money)));
+  ok('ще повертаються — так і кажемо', /повертаються покупцеві/.test(said(net({ ...money, going: true }))) && !/повернуто/.test(said(net({ ...money, going: true }))), said(net({ ...money, going: true })));
+  ok('закрили руками — причина й питання, чиє воно', said(net(hand)) === 'Сертифікат RG-23456-789AC, яким платили, заблоковано: код побачив чужий. Перевірте, чи це замовлення його власника, перш ніж відправляти.', said(net(hand)));
+  ok('причини не вписали — без двокрапки', said(net({ by: 'hand', note: '' })).includes('заблоковано. Перевірте'), said(net({ by: 'hand' })));
+  ok('саме не підтверджується', [money, hand].every((s) => !readyToConfirm(o(), net(s), undefined)));
+  ok('і з доплатою карткою теж', !readyToConfirm(withGift(700), net(hand, { due: 300 }), 'success', undefined, card(300)) && readyToConfirm(withGift(700), net(undefined, { due: 300 }), 'success', undefined, card(300)));
+  ok('поки не відправили — є; далі — ні', ['new', 'confirmed', 'packing'].every((status) => said(net(money), { status }) !== '') && ['shipped', 'done', 'cancelled'].every((status) => said(net(money), { status }) === ''));
+  ok('повернуте на сертифікат — без тривоги', said(net(money, { returned: 700 })) === '' && said(net(money, { state: 'back' })) === '');
+  ok('відкладене — теж тривога', said(net(money, { state: 'held', due: 300 })) !== '');
+  ok('позначено окремо: скасування її пропускає', (giftAlarms(o(), net(money))[0] as { shut?: boolean } | undefined)?.shut === true);
+  ok('друк і CSV її називають', String(printOrders([o()], cat as never, net(money))[0].gift).includes('УВАГА') && exportCSV([o()], cat as never, net(hand)).includes('УВАГА') && !String(printOrders([o()], cat as never, net())[0].gift).includes('УВАГА'));
+  {
+    const back = (s?: Shut) => backQuestion(o(), orderMoney(o(), net(s), undefined, now));
+    ok('скасування повертає гроші, як і досі', [money, hand].every((s) => back(s)?.amount === 700) && giftLib.cancelRow(o(), net(money), giftAlarms(o(), net(money)).some((a) => !a.gone && !(a as { shut?: boolean }).shut)).spent === 700);
+    ok('і не обіцяє, що ними можна розрахуватись', back()!.text.includes('знову можна буде') && !back(money)!.text.includes('знову можна буде') && back(hand)!.text.includes('розблокуєте'), [back(money), back(hand)]);
+  }
+  await check('поле доходить із pay-map і gift-list; без нього — як у старого воркера', async () => {
+    const got = (await talkTo({ ok: true, map: {}, gifts: { certs: {}, spends: { [N]: { ...spend(), shut: money }, X: spend() } } }, () => payMap(W, 'k'))).got.gifts?.spends as unknown as Record<string, { shut?: Shut }>;
+    const s = { orderNum: N, code: CODE, amount: 700, returned: 0, due: 0, state: 'spent', shut: hand };
+    const r = (await talkTo({ ok: true, cert: null, spend: s }, () => giftApi.giftRow(W, 'k', N))).got!;
+    const m = giftLib.mergeRow(map(), N, r).spends[N] as { shut?: Shut };
+    return (got[N].shut?.by === 'money' && got[N].shut.left === 0 && got[N].shut.used === 700 && !('shut' in got.X) && m.shut?.by === 'hand' && m.shut.note === hand.note) || [got, m];
+  });
+  const src = adminSrc('OrdersAdmin');
+  ok('скасування, видалення й гурт її пропускають', (src.match(/!a\.gone && !a\.shut/g) ?? []).length === 3, src.match(/!a\.gone[^)]*/g));
+
+  /* Вікна: відкладене — не товар, і спершу його звільняють. */
+  const buyNet = (spends: Record<string, GiftMapSpend>, left: number) => map(spends, { [G]: cert({ left }) });
+  const warn = (g: GiftMap) => refundWarning(buyView(buying('print'), g)).replace(/\u00a0/g, ' ');
+  const heldOnly = warn(buyNet({ 'R-7': spend({ off: 550, due: 270, state: 'held' }) }, 450));
+  ok('повернути кошти: відкладене названо відкладеним, із номером', !heldOnly.includes('отримав товаром') && /550 грн відкладено/.test(heldOnly) && heldOnly.includes('№R-7') && /вільн/i.test(heldOnly), heldOnly);
+  const both = warn(buyNet({ 'R-7': spend({ off: 550, due: 270, state: 'held' }), 'R-8': spend({ off: 200, due: 0 }) }, 250));
+  ok('списане й відкладене — окремо', /використано 200 грн із 1 000 грн/.test(both) && /550 грн відкладено/.test(both), both);
+  ok('використане — не «отримав товаром»: названо номер, і що робити з невідправленим', !both.includes('отримав товаром') && both.includes('(№R-8)') && /не відправлено, спершу скасуйте/.test(both), both);
+  const blockText = (c: Partial<GiftCert>) => String((giftLib as unknown as Record<string, (c: unknown) => string>).blockText({ code: CODE, nominal: 550, left: 0, held: 0, spends: [], ...c })).replace(/\u00a0/g, ' ');
+  await check('заблокувати: названо відкладене, номер і пораду', () => {
+    const t = blockText({ held: 550, spends: [{ orderNum: 'R-7', amount: 550, returned: 0, due: 270, state: 'held' }] as never });
+    return (/550 грн/.test(t) && t.includes('№R-7') && t.includes('«Звільнити»') && /спишуться/.test(t)) || t;
+  });
+  await check('без відкладеного вікно те саме, що й було', () => blockText({ left: 400 }) === 'На ньому 400 грн із 550. Розрахуватись ним не вийде, поки не розблокуєте. Гроші покупцеві це не повертає.' || blockText({ left: 400 }));
+}
+
+{
+  const m = orderMoney(withGift(700, { status: 'cancelled' }), map({ [N]: spend({ off: 700, returned: 200, due: 300 }) }), card(300), now);
+  ok('скасоване, повернули частину: боргу немає', m.debt === 0 && giftBadge(m) === null && !/Бракує|бракує|ніхто не заплатив/.test(giftNote(m)?.text ?? ''), [m, giftNote(m)]);
+  ok('звільнити на закритому: деінде ними не розрахуватись', /m\.shut\s*\? 'Після звільнення рахунок/.test(adminSrc('OrdersAdmin')) && /c\.state === 'blocked'/.test(adminSrc('GiftsAdmin').split('onFree')[1] ?? ''));
+}
+
+part('Після «Повернути на сертифікат»: карткою вже щось є');
+{
+  const back = map({ [N]: spend({ off: 550, returned: 550, due: 270, state: 'back' }) });
+  const o = (x: Record<string, unknown> = {}) => withGift(550, { total: 820, subtotal: 820, ...x });
+  const say = (x: Record<string, unknown>, pay?: PaySum) => {
+    const m = orderMoney(o(x), back, pay, now);
+    return [giftBadge(m)?.text ?? '', giftNote(m)?.text ?? ''].map((s) => s.replace(/\u00a0/g, ' '));
+  };
+  const [mark, text] = say({}, card(270));
+  ok('у роботі: скільки є і скільки бракує', mark === 'Бракує 550 грн' && text.includes('Карткою сплачено 270 грн, бракує 550 грн') && !text.includes('вся сума'), [mark, text]);
+  ok('картки не було — як досі', say({})[0] === 'Сертифікат не списано' && say({})[1].includes('До сплати — вся сума'), say({}));
+  const off = say({ status: 'cancelled' }, card(270));
+  ok('скасоване: «До сплати» немає, про картку нагадано', !/сплати|бракує/i.test(off.join()) && off[1].includes('270 грн карткою ще в магазині') && off[0] === 'Карткою ще 270 грн', off);
+  const none = say({ status: 'cancelled' });
+  ok('скасоване й повернуте — без докорів', none[0] === 'Повернуто на сертифікат' && !/сплати|магазині/.test(none[1]), none);
+  ok('картка скасованого «До сплати» не малює, звичайного — як досі', adminSrc('OrderCard').includes("!cash.closed || cash.state === 'none' ? 'До сплати'"));
+  await check('гуртом: карткове названо поіменно', () => {
+    const row = giftLib.cancelRow as unknown as (...a: unknown[]) => giftLib.CancelRow;
+    const s = giftLib.cancelSummary([row(o(), map({ [N]: spend({ off: 550, due: 270 }) }), false, false, 270)])!;
+    const t = s.text.replace(/\u00a0/g, ' ');
+    return (t.includes('Карткою вже сплачено') && t.includes('№' + N + ' — 270 грн') && s.sum === 550) || t;
+  });
+}
+
 part('Покинута спроба: замінено на інший номер');
 {
   const L = (await import('../lib/admin/gifts.ts')) as unknown as Record<string, (...a: unknown[]) => unknown>;
