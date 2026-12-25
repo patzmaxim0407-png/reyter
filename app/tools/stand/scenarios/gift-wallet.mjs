@@ -46,7 +46,7 @@ export default {
     /* --- «Застосувати»: порожній кошик — у каталог, повний — в оформлення --- */
     await page.click('Застосувати', { within: '.wallet-cert' });
     await page.waitUrl('/#catalog');
-    t.eq('код чекає оформлення', await page.eval("localStorage.getItem('reyter:gift')"), code);
+    t.eq('код чекає оформлення', await page.eval("JSON.parse(localStorage.getItem('reyter:gift')).code"), code);
     await page.eval(`localStorage.setItem('reyter:cart', ${JSON.stringify(JSON.stringify([{ id: s.product.id, size: s.product.sizes[0], qty: 1 }]))})`);
     await wallet();
     await page.waitText(code);

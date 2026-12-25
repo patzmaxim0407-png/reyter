@@ -537,31 +537,67 @@ export function promoDate(iso: string, lang: Lang = 'uk'): string {
 }
 
 /* ---------- Код сертифіката на пристрої ----------
-   Поруч із промокодом, бо поле в оформленні одне на двох. Тут теж
-   лише код: залишок щоразу каже реєстр. */
+   Поруч із промокодом, бо поле в оформленні одне на двох. Залишку тут
+   немає: його щоразу каже реєстр.
+
+   Код — це гроші, а пристрій буває спільний. Тому поруч лежить, чий він
+   (uid кабінету, порожньо — гість) і відколи: інакше він діставався б
+   наступній людині за цим компʼютером. */
 
 import { giftNormalize } from './gift';
 
 const GIFT_KEY = 'reyter:gift';
+/** Гостьовий код чекає оформлення добу. */
+const GIFT_DAY = 24 * 3600_000;
+/** Молодший за стільки — людина щойно прийшла зі сторінки сертифіката. */
+const GIFT_JUST = 30 * 60_000;
 
-export function giftSavedCode(store: PromoStorage | null = browserStorage()): string {
-  if (!store) return '';
+export interface GiftSaved {
+  code: string;
+  /** '' — застосував гість. */
+  uid: string;
+  at: number;
+}
+
+export function giftSaved(store: PromoStorage | null = browserStorage()): GiftSaved | null {
+  if (!store) return null;
   try {
-    return giftNormalize(store.getItem(GIFT_KEY));
+    const x = JSON.parse(store.getItem(GIFT_KEY) || 'null') as Partial<GiftSaved> | null;
+    const code = giftNormalize(x?.code);
+    return code && typeof x?.uid === 'string' && Number.isFinite(x.at) ? { code, uid: x.uid, at: x.at! } : null;
   } catch {
-    return '';
+    return null;
   }
 }
 
 /** Порожній або недописаний код стирає збережений. */
 export function giftSaveCode(
   code: string | null | undefined,
-  store: PromoStorage | null = browserStorage()
+  uid = '',
+  { at = Date.now(), store = browserStorage() }: { at?: number; store?: PromoStorage | null } = {}
 ): void {
   if (!store) return;
   try {
     const clean = giftNormalize(code);
-    if (clean) store.setItem(GIFT_KEY, clean);
+    if (clean) store.setItem(GIFT_KEY, JSON.stringify({ code: clean, uid, at }));
     else store.removeItem(GIFT_KEY);
   } catch { /* приватний режим */ }
+}
+
+/** Чи можна тихо додати гостьовий код у кабінет того, хто ввійшов. */
+export const giftJust = (at: number, now = Date.now()): boolean => Math.abs(now - at) < GIFT_JUST;
+
+/** Збережений код для людини, яка зараз на сторінці. Чужий чи застарілий
+ *  забуваємо: 'left' — він із кабінету, у якому цієї людини немає,
+ *  'old' — гість застосував його понад добу тому. */
+export function giftSavedFor(
+  uid: string,
+  { now = Date.now(), store = browserStorage() }: { now?: number; store?: PromoStorage | null } = {}
+): { saved: GiftSaved | null; gone: '' | 'left' | 'old' } {
+  const saved = giftSaved(store);
+  if (!saved) return { saved, gone: '' };
+  const gone = saved.uid ? (saved.uid === uid ? '' : 'left') : Math.abs(now - saved.at) < GIFT_DAY ? '' : 'old';
+  if (!gone) return { saved, gone };
+  giftSaveCode('', '', { store });
+  return { saved: null, gone };
 }

@@ -45,12 +45,15 @@ import type { BillSums, PayInvoice, Replaces } from '@/lib/pay';
 import PayAgain from './PayAgain';
 import CheckoutGoogleAuth from './CheckoutGoogleAuth';
 import {
+  giftJust,
   giftSaveCode,
-  giftSavedCode,
+  giftSaved,
+  giftSavedFor,
   promoCheck,
   promoMessage,
   promoSaveCode,
   promoSavedCode,
+  type GiftSaved,
   type Promo
 } from '@/lib/promo';
 import { giftCheck, giftTake } from '@/lib/gift-api';
@@ -103,6 +106,8 @@ const EMPTY_CONFIRM: Confirm = {
 const WRITE_MS = 12_000;
 const TELL_MS = 15_000;
 const TAKE_MS = 12_000;
+/** Довше на відповідь, хто на сторінці, кнопку не тримаємо. */
+const AUTH_MS = 8000;
 
 /** Крапка наприкінці, якщо речення її не має: далі йде ще одне. */
 const sentence = (text: string) => (/[.!?…]$/.test(text) ? text : text + '.');
@@ -162,6 +167,10 @@ export default function CheckoutForm() {
      на кожну зміну кількості не питаємо. */
   const [gift, setGift] = useState<GiftApplied | null>(null);
   const [giftBusy, setGiftBusy] = useState(false);
+  /* Чий застосований код і звідки: hand — застосували руками на цій
+     сторінці, guest — без кабінету. */
+  const from = useRef<GiftSaved & { guest: boolean; hand: boolean } | null>(null);
+  const seat = useRef('');
   /* Вписане в поле коду, але ще не застосоване. */
   const [typed, setTyped] = useState('');
   /* Промокод з опискою спиняє один раз: друге натискання з тим самим
@@ -277,6 +286,23 @@ export default function CheckoutForm() {
   useEffect(
     () =>
       fb.watchAuth((u) => {
+        const uid = u?.uid ?? '';
+        const was = from.current;
+        if (was && !was.uid && uid) {
+          // гість застосував і ввійшов: код відтепер його
+          was.uid = uid;
+          giftSaveCode(was.code, uid, { at: was.at });
+        } else if (was && was.uid !== uid) {
+          from.current = null;
+          setGift(null);
+          // у сховищі вже може лежати код нової людини
+          if (giftSaved()?.uid === was.uid) giftSaveCode('');
+          setPromoMsg({ ok: false, text: t('giftpay.signedOut') });
+          changed('sum');
+        }
+        // і не застосований, лише вписаний, наступна людина бачити не має
+        if (seat.current && seat.current !== uid) setTyped((v) => (readCode(v)?.kind === 'gift' ? '' : v));
+        seat.current = uid;
         setUser(u);
         setAuthReady(true);
         if (u?.displayName) setName((v) => v || u.displayName || '');
@@ -392,7 +418,7 @@ export default function CheckoutForm() {
       setPromo(found);
       setDiscount(res.discount ?? 0);
       setPartial(!!res.partial);
-      setPromoMsg(null);
+      if (!silent) setPromoMsg(null);
       promoSaveCode(code);
       return '';
     }
@@ -424,35 +450,49 @@ export default function CheckoutForm() {
   useEffect(() => setAlone(noOwn), [noOwn]);
 
   /* Застосований код — у кабінет, щойно відомо, чий він: і вписаний
-     руками, і той, що чекав зі сторінки сертифіката. Раз на код. */
+     руками, і той, що чекав зі сторінки сертифіката. Раз на код.
+     Давніший міг лишити хтось інший: платити ним можна, а в кабінет —
+     лише руками. */
   const kept = useRef('');
   const using = gift?.code ?? '';
-  const known = !!wallet.certs?.some((x) => x.mine && x.code === using);
+  const known = !!wallet.certs?.some((x) => x.code === using);
+  const asked = wallet.certs !== null || wallet.fail;
   const { add: keep } = wallet;
   useEffect(() => {
     const key = `${user?.uid} ${using}`;
-    if (!user || wallet.uid !== user.uid || !using || known || kept.current === key) return;
+    if (!user || wallet.uid !== user.uid || !asked || !using || known || kept.current === key) return;
+    const x = from.current;
+    if (!x || !(x.hand || (x.guest && giftJust(x.at)))) return;
     kept.current = key;
     void keep(using);
-  }, [user, wallet.uid, using, known, keep]);
+  }, [user, wallet.uid, asked, using, known, keep]);
+
+  /* Куплений у подарунок: людина має бачити, що витрачає не своє. */
+  const present = wallet.certs?.find((x) => x.code === using && !x.mine);
 
   /* Код, який застосовують із рядка пропозиції. */
   const [taking, setTaking] = useState('');
+  const [taken, setTaken] = useState(0);
 
   function takeOffer(code: string) {
     if (sending || promoBusy || giftBusy || gift) return;
     changed('code');
     setTaking(code);
-    void applyGift(code).finally(() => setTaking(''));
+    void applyGift(code)
+      .then((why) => {
+        if (why === '') setTaken((n) => n + 1);
+      })
+      .finally(() => setTaking(''));
   }
 
   function dropGift() {
+    from.current = null;
     setGift(null);
     giftSaveCode('');
   }
 
   /* null — код у полі змінили, не дочекавшись відповіді. */
-  async function applyGift(code: string, saved = false): Promise<string | null> {
+  async function applyGift(code: string, saved: GiftSaved | null = null): Promise<string | null> {
     const refuse = (text: string) => {
       setPromoMsg({ ok: false, text, quiet: quiet.current });
       return text;
@@ -460,6 +500,8 @@ export default function CheckoutForm() {
     if (!code) return refuse(t('giftpay.shape'));
     setPromoMsg(null);
     setGiftBusy(true);
+    const uidNow = () => fb.auth()?.currentUser?.uid ?? '';
+    const asker = uidNow();
     try {
       const changed = new Promise<null>((stop) => {
         if (!saved) stopCheck.current = () => stop(null);
@@ -467,9 +509,14 @@ export default function CheckoutForm() {
       const res = await Promise.race([workerUrl().then((url) => giftCheck(url, code)), changed]);
       if (!res) return null;
       if (res.valid && res.left > 0) {
+        const uid = uidNow();
+        // поки питали, з кабінету вийшли
+        if (asker && asker !== uid) return refuse(t('giftpay.signedOut'));
+        const at = saved?.at ?? Date.now();
+        from.current = { code, uid, at, guest: !!saved && !saved.uid, hand: !saved };
         setGift({ code, left: res.left });
         setPromoMsg(null);
-        giftSaveCode(code);
+        giftSaveCode(code, uid, { at });
         return '';
       }
       /* Немає звʼязку — про сам код нічого не відомо, тож збережений
@@ -519,14 +566,28 @@ export default function CheckoutForm() {
   useEffect(() => {
     const saved = promoSavedCode();
     if (saved) void applyPromo(saved, true);
-
-    /* Про сертифікат, на відміну від промокоду, кажемо й тоді, коли
-       він не підійшов: інакше людина певна, що ним уже платить. */
-    const card = giftSavedCode();
-    if (card) void applyGift(card, true);
     // разово, на монтуванні
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /* Збережений сертифікат — щойно відомо, хто на сторінці. Доти кнопка
+     чекає: інакше встигли б заплатити повну суму. Про нього, на відміну
+     від промокоду, кажемо й тоді, коли він не підійшов: інакше людина
+     певна, що ним уже платить. */
+  useEffect(() => {
+    if (from.current || !giftSaved()) return;
+    if (!authReady) {
+      setGiftBusy(true);
+      const timer = setTimeout(() => setGiftBusy(false), AUTH_MS);
+      return () => clearTimeout(timer);
+    }
+    const { saved, gone } = giftSavedFor(user?.uid ?? '');
+    if (saved) return void applyGift(saved.code, saved);
+    setGiftBusy(false);
+    if (gone) setPromoMsg({ ok: false, text: t(gone === 'left' ? 'giftpay.signedOut' : 'giftpay.expired') });
+    // разово, коли вхід зʼясовано
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady]);
 
   /* ---------- Вартість доставки ----------
      Перевізник має назвати ціну ще до «Підтвердити»: людина
@@ -553,6 +614,8 @@ export default function CheckoutForm() {
   const [rules, setRules] = useState<DiscountRules>(DEFAULT_RULES);
 
   useEffect(() => {
+    // рівень попередньої людини — не знижка для наступної
+    setMember(null);
     if (!user?.email) return;
     /* Пошта в замовленні — завжди акаунтна. Профіль міг зберегти
        іншу ще з часів, коли поле було відкрите. */
@@ -954,6 +1017,7 @@ export default function CheckoutForm() {
           newNum: () => orderNumber(new Date(), undefined, { digits: 5 }),
           create: (num, before, old) => invoice(num, before, gift.code, old)
         });
+        if (moved()) return;
         /* Далі — лише коли воркер підтвердив рівно ті числа, що на
            екрані. Інакше замовлення не пишемо. */
         if (done.verdict.do !== 'write') {
@@ -1082,6 +1146,7 @@ export default function CheckoutForm() {
       if (gift || (bill.ok && bill.pageUrl)) setLeaving(true);
       clear();
       promoSaveCode('');
+      from.current = null;
       giftSaveCode('');
 
       let left = bill.gift?.left;
@@ -1195,7 +1260,7 @@ export default function CheckoutForm() {
   async function giftStop(v: GiftVerdict, bill: PayInvoice) {
     if (v.do === 'stale') {
       await refresh();
-      setGift(v.gift);
+      setGift((g) => g && v.gift);
       setBad({ field: 'gift', text: '', sum: 'giftpay.prices', bill: v.sums });
       return;
     }
@@ -1206,7 +1271,7 @@ export default function CheckoutForm() {
       return;
     }
     if (v.do === 'ask') {
-      setGift(v.gift);
+      setGift((g) => g && v.gift);
       setBad({ field: 'gift', text: '', sum: 'giftpay.changed' });
       return;
     }
@@ -1693,7 +1758,8 @@ export default function CheckoutForm() {
               promo={promo}
               discount={discount}
               partial={partial}
-              gift={gift && split ? { code: gift.code, left: gift.left, off: split.off } : null}
+              gift={gift && split ? { code: gift.code, left: gift.left, off: split.off, present: !present ? '' : present.toName ? t('giftpay.presentTo').replace('{name}', () => present.toName) : t('giftpay.present') } : null}
+              taken={taken}
               message={promoMsg}
               code={typed}
               busy={promoBusy || giftBusy}

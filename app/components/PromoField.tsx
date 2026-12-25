@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { useLang } from './LangProvider';
 import type { Promo } from '@/lib/promo';
 import { uah } from '@/lib/catalog';
@@ -14,14 +14,19 @@ import { uah } from '@/lib/catalog';
    бачив би два різні твердження одночасно. */
 
 function Badge({
+  at,
   code,
   note,
+  more,
   sum,
   remove,
   onDrop
 }: {
+  /** Сюди стає фокус, коли код щойно застосували. */
+  at: RefObject<HTMLDivElement | null>;
   code: string;
   note: string;
+  more?: string;
   /** Готовий рядок суми. */
   sum: string;
   remove: string;
@@ -29,10 +34,11 @@ function Badge({
   onDrop(byKeys: boolean): void;
 }) {
   return (
-    <div className="promo promo--on">
+    <div className="promo promo--on" ref={at} tabIndex={-1} role="group" aria-label={[code, note, more, '−' + sum].filter(Boolean).join(', ')}>
       <div className="promo__badge">
         <b>{code}</b>
         <span>{note}</span>
+        {more ? <span>{more}</span> : null}
       </div>
       <span className="promo__sum">−{sum}</span>
       <button className="promo__remove" type="button" aria-label={remove} onClick={(e) => onDrop(e.detail === 0)}>
@@ -47,6 +53,7 @@ export default function PromoField({
   discount,
   partial,
   gift,
+  taken,
   code,
   message,
   busy,
@@ -59,7 +66,10 @@ export default function PromoField({
   discount: number;
   partial: boolean;
   /** off — скільки з нього спишеться за цей кошик. */
-  gift: { code: string; left: number; off: number } | null;
+  gift: { code: string; left: number; off: number; present: string } | null;
+  /** Скільки разів сертифікат узяли з рядка пропозиції: він щоразу зникає
+   *  разом із фокусом. */
+  taken: number;
   /** Вписане в поле. Його тримає сторінка: про код, забутий без
    *  «Застосувати», вона мусить знати перед оплатою. */
   code: string;
@@ -90,18 +100,33 @@ export default function PromoField({
     drop();
   };
 
+  /* Після успіху фокус — на рядок застосованого коду. */
+  const promoAt = useRef<HTMLDivElement>(null);
+  const giftAt = useRef<HTMLDivElement>(null);
+  const [landed, setLanded] = useState({ n: 0, had: false });
+  useEffect(() => {
+    if (landed.n) ((!landed.had && giftAt.current) || promoAt.current || giftAt.current)?.focus({ preventScroll: true });
+  }, [landed]);
+  useEffect(() => {
+    if (taken) giftAt.current?.focus({ preventScroll: true });
+  }, [taken]);
+
   async function apply() {
     if (busy || !code.trim()) return;
+    const had = !!gift;
+    const why = await onApply();
     /* Після відмови код правлять, після успіху дивляться на суму:
        клавіатура телефона її закривала б. */
-    if ((await onApply()) === '') input.current?.blur();
-    else input.current?.focus();
+    if (why !== '') return input.current?.focus();
+    input.current?.blur();
+    setLanded((v) => ({ n: v.n + 1, had }));
   }
 
   return (
     <>
       {promo ? (
         <Badge
+          at={promoAt}
           code={promo.code ?? ''}
           note={t('promo.applied')}
           sum={uah(discount, lang)}
@@ -113,7 +138,9 @@ export default function PromoField({
 
       {gift ? (
         <Badge
+          at={giftAt}
           code={gift.code}
+          more={gift.present}
           note={t('giftpay.applied').replace('{sum}', uah(gift.left, lang))}
           sum={uah(gift.off, lang)}
           remove={t('giftpay.remove')}
