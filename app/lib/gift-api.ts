@@ -17,7 +17,7 @@ import {
   type GiftWho
 } from './gift';
 import type { MetaBrowserContext } from './meta';
-import { ask, certState, spendState, type GiftCertState, type GiftSpendState } from './pay';
+import { ask, certState, shutOf, spendState, type GiftCertState, type GiftShut, type GiftSpendState } from './pay';
 import type { Lang } from './types';
 
 type Loose = Record<string, unknown>;
@@ -349,6 +349,8 @@ export interface GiftSpend {
   tail?: string;
   /** Номер, на який покупець замінив це замовлення. */
   gone?: string;
+  /** Сертифікат закрито, і гроші цього списання під питанням. */
+  shut?: GiftShut;
 }
 
 export interface GiftCert {
@@ -417,7 +419,8 @@ function toSpend(v: unknown): GiftSpend {
     note: str(s.note),
     ...(str(s.code) ? { code: giftNormalize(s.code) } : {}),
     ...(str(s.tail) ? { tail: str(s.tail).replace(/\D/g, '') } : {}),
-    ...(str(s.gone) ? { gone: str(s.gone) } : {})
+    ...(str(s.gone) ? { gone: str(s.gone) } : {}),
+    ...shutOf(s.shut)
   };
 }
 

@@ -13,6 +13,7 @@ import {
   askedSum,
   buysToCheck,
   certGroup,
+  blockText,
   findCerts,
   listTrouble,
   lostSpends,
@@ -233,7 +234,9 @@ export function GiftsView({
       title: 'Звільнити ' + fmt(sum) + ' грн на ' + c.code + '?',
       text:
         'Замовлення №' + s.orderNum + (s.due ? ' чекає доплати ' + fmt(s.due) + ' грн карткою' : ' ще не дійшло до списання') +
-        '. Після звільнення цими грошима можна буде розрахуватись деінде' +
+        (c.state === 'blocked'
+          ? '. Сертифікат закрито: після звільнення розрахуватись цими грошима не вийде'
+          : '. Після звільнення цими грошима можна буде розрахуватись деінде') +
         (s.due ? ', а рахунок на доплату погасне.' : ', а за замовленням доведеться платити заново.'),
       okText: 'Звільнити ' + fmt(sum) + ' грн',
       danger: true
@@ -250,10 +253,8 @@ export function GiftsView({
   async function onBlock(c: GiftCert) {
     const answer = await ask({
       title: 'Заблокувати ' + c.code + '?',
-      text:
-        'На ньому ' + fmt(c.left) + ' грн із ' + fmt(c.nominal) +
-        '. Розрахуватись ним не вийде, поки не розблокуєте. Гроші покупцеві це не повертає.',
-      okText: 'Заблокувати ' + fmt(c.left) + ' грн',
+      text: blockText(c),
+      okText: c.left ? 'Заблокувати ' + fmt(c.left) + ' грн' : 'Заблокувати',
       danger: true,
       input: '',
       label: 'Причина (необовʼязково)',

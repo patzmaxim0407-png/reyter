@@ -545,7 +545,8 @@ export default function OrderCard({
               </>
             ) : null}
             <div className="ao-sumline is-total">
-              <span>До сплати</span>
+              {/* За скасованим уже не платять; звичайного це не зачіпає */}
+              <span>{!cash.closed || cash.state === 'none' ? 'До сплати' : giftOff ? 'Решта' : 'Сума'}</span>
               <span>{fmt(Math.max(0, goods - disc + ship - giftOff))} грн</span>
             </div>
             {giftSays ? (

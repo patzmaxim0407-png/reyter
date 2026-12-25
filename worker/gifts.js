@@ -431,11 +431,58 @@ export class GiftLedger {
     };
   }
 
-  spendView(row) {
+  /** Чому списаному з цього коду вже не можна вірити на слово.
+   *  Сам закритий сертифікат — не біда: ним заплатили 820, а решту
+   *  повернули покупцеві, і гроші за товар у магазині є.
+   *    money — у магазині лишилось менше, ніж ним узято;
+   *    hand  — закрила людина: гроші є, а чиє замовлення — питання.
+   *  Рахуємо окремо й гроші першими: закрити руками могли й уже
+   *  повернене. Самих списань це не рухає. */
+  shutOf(code) {
+    const c = this.certByCode(code);
+    if (!c || c.state !== 'blocked') return null;
+    const { used } = this.sums(code);
+    // без того, що вже в дорозі до покупця
+    let left = Math.floor(this.one('SELECT COALESCE(SUM(paid - gone), 0) AS n FROM pays WHERE order_num = ?', c.order_num).n / 100);
+    /* Повернення почали, а банк ще не відповів: у рахунках його не
+       видно, скільки просили — памʼятає лише новина про нього. */
+    if (c.refunds > 0 && left >= c.nominal) {
+      const n = this.one("SELECT body FROM news WHERE order_num = ? AND event = 'limbo' ORDER BY id DESC LIMIT 1", c.order_num);
+      if (n) left = Math.max(0, left - whole(JSON.parse(n.body).amount));
+    }
+    if (left < used) return { by: 'money', left, used, ...(c.got >= used ? { going: true } : {}) };
+    return this.byHand(c) ? { by: 'hand', note: c.note } : null;
+  }
+
+  /** Закрила людина, а не ми через повернення чи відмову банку. */
+  byHand(row) {
+    return row.state === 'blocked' && !row.auto && row.note !== GOING && row.note !== REFUSED;
+  }
+
+  /** Те саме для рядка списання: повернуте вже нічого не винне. */
+  shut(row, known) {
+    if (row.state === 'back' || row.amount <= row.returned) return {};
+    let s = known && known.get(row.code);
+    if (s === undefined) {
+      s = this.shutOf(row.code);
+      if (known) known.set(row.code, s);
+    }
+    return s ? { shut: s } : {};
+  }
+
+  /** Живі списання коду, найновіші попереду: які замовлення спинити. */
+  paidFor(code) {
+    return this.rows(
+      `SELECT * FROM spends WHERE code = ? AND state IN ('held', 'spent') AND amount > returned
+        ORDER BY made DESC, order_num LIMIT 3`, code
+    ).map((r) => ({ orderNum: r.order_num, sum: r.amount - r.returned, ...(r.state === 'held' ? { held: true } : {}) }));
+  }
+
+  spendView(row, known) {
     return {
       orderNum: row.order_num, code: row.code, amount: row.amount, returned: row.returned,
       due: row.due, plain: row.plain, took: row.took, got: row.got, state: row.state, tail: row.tail,
-      made: row.made, changed: row.changed, gone: row.gone
+      made: row.made, changed: row.changed, gone: row.gone, ...this.shut(row, known)
     };
   }
 
@@ -466,9 +513,12 @@ export class GiftLedger {
     return out.map((n) => {
       const cert = n.body.code ? this.certByCode(n.body.code) : this.cert(n.order_num);
       const spend = n.event === 'refunded' && this.spend(n.order_num);
+      // код закрито, а ним уже платили — менеджер має знати, що спинити
+      const paidFor = cert && cert.state === 'blocked' && cert.order_num === n.order_num ? this.paidFor(cert.code) : [];
       return {
         id: n.id, event: n.event, orderNum: n.order_num, ...n.body, told: JSON.parse(n.told || '[]'),
-        ...(cert ? { cert: this.certView(cert) } : {}), ...(spend ? { spend: this.spendView(spend) } : {})
+        ...(cert ? { cert: this.certView(cert) } : {}), ...(spend ? { spend: this.spendView(spend) } : {}),
+        ...(paidFor.length ? { paidFor } : {})
       };
     });
   }
@@ -763,7 +813,7 @@ export class GiftLedger {
     let { state, code, note, auto, refunds, paid } = row;
     const body = { came: now.came, invoice: now.invoice, took: now.took, got: now.got, price };
     // закрила людина: її примітка важливіша за все, що ми допишемо
-    const human = state === 'blocked' && !auto && note !== GOING && note !== REFUSED;
+    const human = this.byHand(row);
     const say = [];
     const born = state === 'waiting' && now.took >= price && now.got >= row.nominal;
 
@@ -1363,12 +1413,13 @@ export class GiftLedger {
       };
     }
     const spends = {};
+    const known = new Map();
     // порожні відпущені броні — у кінці: справжніх списань вони не витісняють
     for (const r of this.rows(
       `SELECT * FROM spends WHERE made > ?
         ORDER BY (state = 'back' AND returned = 0 AND took = 0), made DESC LIMIT ?`, old, SHOW_SPENDS
     )) {
-      spends[r.order_num] = { code: r.code, off: r.amount, returned: r.returned, due: r.due, state: r.state, tail: r.tail, gone: r.gone };
+      spends[r.order_num] = { code: r.code, off: r.amount, returned: r.returned, due: r.due, state: r.state, tail: r.tail, gone: r.gone, ...this.shut(r, known) };
     }
     const waits = this.rows(
       'SELECT invoice, order_num FROM pays WHERE wait > ? ORDER BY wait DESC LIMIT 5', Math.max(0, now - ASK_DAYS * DAY)
@@ -1388,10 +1439,11 @@ export class GiftLedger {
   row(d) {
     const cert = this.cert(d.orderNum);
     const spend = this.spend(d.orderNum);
+    const known = new Map();
     const spends = cert && cert.code ? this.rows('SELECT * FROM spends WHERE code = ? ORDER BY made DESC, order_num', cert.code) : [];
     return {
       ok: true,
-      cert: cert ? { ...this.certView(cert), spends: spends.map((r) => this.spendView(r)) } : null,
+      cert: cert ? { ...this.certView(cert), spends: spends.map((r) => this.spendView(r, known)) } : null,
       spend: spend ? this.spendView(spend) : null
     };
   }
@@ -1402,9 +1454,10 @@ export class GiftLedger {
     const sums = this.allSums();
     const kept = this.allKept();
     const byCode = new Map();
+    const known = new Map();
     for (const r of this.rows('SELECT * FROM spends ORDER BY made DESC, order_num')) {
       if (!byCode.has(r.code)) byCode.set(r.code, []);
-      byCode.get(r.code).push(this.spendView(r));
+      byCode.get(r.code).push(this.spendView(r, known));
     }
     const totals = { count: 0, sold: 0, spent: 0, held: 0, left: 0, frozen: 0, refunded: 0, waiting: 0 };
     totals.refunded = this.one('SELECT COALESCE(SUM(took - got), 0) AS n FROM certs').n;

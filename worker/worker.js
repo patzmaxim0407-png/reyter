@@ -2775,10 +2775,18 @@ function giftWarning(ref, gift, status) {
     : '';
 }
 
+/** Закритим кодом уже платили: які замовлення спинити. Списані й ті,
+ *  що ще чекають доплати; найновіші, не більше трьох. */
+function giftPaidFor(n) {
+  if (!n.paidFor) return '';
+  return '\nНим платили: ' + n.paidFor.map((x) => '№' + clip(x.orderNum, 40) + ' — ' + uah(x.sum) +
+    (x.held ? ' (ще не списано)' : '')).join(', ') + '. Перевірте, перш ніж відправляти';
+}
+
 function giftAfterRefund(gift) {
   if (isGiftNum(gift.orderNum) && gift.cert.code) {
     return '\n🎁 Сертифікат ' + gift.cert.code + (gift.cert.state === 'blocked'
-      ? ': заблоковано' + (gift.cert.note ? '. ' + gift.cert.note : '')
+      ? ': заблоковано' + (gift.cert.note ? '. ' + gift.cert.note : '') + giftPaidFor(gift)
       : ': діє далі, на балансі ' + uah(gift.cert.left + gift.cert.held));
   }
   if (gift.spend && gift.spend.state === 'spent') {
@@ -2841,7 +2849,7 @@ function giftNewsText(n) {
   }
   if (n.event === 'limbo') {
     return '🚨 ПОВЕРНЕННЯ ' + uah(n.amount) + ': банк не відповів, чи воно пройшло\nЗамовлення №' + num +
-      '\nСертифікат ' + c.code + (shut ? ' закрито' : '') + '. Перевірте гроші в кабінеті банку й вирішіть, що з ним робити';
+      '\nСертифікат ' + c.code + (shut ? ' закрито' : '') + '. Перевірте гроші в кабінеті банку й вирішіть, що з ним робити' + giftPaidFor(n);
   }
   if (isGiftNum(num)) {
     if (n.event === 'active') return giftBornText(c);
@@ -2863,7 +2871,7 @@ function giftNewsText(n) {
         (shut ? ' закрито' : '') + (part ? '. Поверніть решту ще раз' + (shut && !dead ? ' або розблокуйте його' : '')
           : '. Розблокуйте його або поверніть кошти ще раз');
     }
-    return '⛔️ Сертифікат ' + c.code + ' заблоковано\nЗамовлення №' + num + '\n' + n.note;
+    return '⛔️ Сертифікат ' + c.code + ' заблоковано\nЗамовлення №' + num + '\n' + n.note + giftPaidFor(n);
   }
   if (n.event === 'spent') {
     return paid + '\n🎁 Сертифікат ' + n.code + ': −' + uah(n.off) + ' · на балансі лишилось ' + uah(n.left) + over +
