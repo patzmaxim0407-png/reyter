@@ -141,7 +141,7 @@ export default function PromosTab({
       promos={promos}
       promoCount={cards.filter((x) => x.ok).length}
       onUse={(code) => {
-        giftSaveCode(code);
+        giftSaveCode(code, user?.uid);
         toast(t('gift.used'), 'success');
         router.push((lang === 'en' ? '/en' : '') + (cart.count(c) ? '/checkout' : '/#catalog'));
       }}

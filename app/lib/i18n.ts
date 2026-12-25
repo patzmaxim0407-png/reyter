@@ -290,6 +290,10 @@ const uk = {
   /* Оплата сертифікатом */
   'giftpay.placeholder': 'Промокод або сертифікат',
   'giftpay.field': 'Код сертифіката',
+  'giftpay.signedOut': 'Сертифікат знято: його застосували в кабінеті, з якого вже вийшли. Щоб заплатити ним, впишіть код ще раз.',
+  'giftpay.expired': 'Код сертифіката застосували понад добу тому, тож ми його прибрали. Щоб заплатити ним, впишіть код ще раз.',
+  'giftpay.present': 'подарунок',
+  'giftpay.presentTo': 'подарунок, кому: {name}',
   'giftpay.applied': 'сертифікат · на балансі {sum}',
   'giftpay.remove': 'Прибрати сертифікат',
   'giftpay.row': 'Сертифікат',
@@ -955,6 +959,10 @@ const en: Record<UIKey, string> = {
   /* Оплата сертифікатом */
   'giftpay.placeholder': 'Promo code or gift card',
   'giftpay.field': 'Gift card code',
+  'giftpay.signedOut': 'Gift card removed: it was applied in an account that has since been signed out. To pay with it, enter the code again.',
+  'giftpay.expired': 'The gift card code was applied more than a day ago, so we removed it. To pay with it, enter the code again.',
+  'giftpay.present': 'a gift',
+  'giftpay.presentTo': 'a gift for {name}',
   'giftpay.applied': 'gift card · balance {sum}',
   'giftpay.remove': 'Remove gift card',
   'giftpay.row': 'Gift card',

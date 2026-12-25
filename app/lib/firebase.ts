@@ -285,6 +285,14 @@ export async function resetPassword(email: string) {
 }
 
 export async function logout() {
+  /* Код, що чекає оформлення, — гроші людини, яка виходить. А за
+     виглядом порожніх бланків видно, скільки сертифікатів вона має.
+     reyter:gift-try лишаємо: він береже від подвійної оплати. */
+  try {
+    for (const key of ['reyter:gift', 'reyter:wallet']) localStorage.removeItem(key);
+  } catch {
+    /* сховище закрите */
+  }
   const a = auth();
   if (a) await signOut(a);
 

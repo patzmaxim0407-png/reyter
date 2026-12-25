@@ -1,4 +1,4 @@
-import { buyCard, BUYER, fillCheckout, flat, settled } from './steps.mjs';
+import { buyCard, BUYER, cert, fillCheckout, flat, settled } from './steps.mjs';
 import { books, press, ready, sleep } from '../gift-steps.mjs';
 
 /* Акаунт змінився, поки замовлення із сертифікатом надсилається. */
@@ -52,7 +52,22 @@ export default {
       r.onerror = () => no(r.error);
     })`);
     await stopped('вихід', code);
-    await again('вихід', code);
+    /* Код був із її кабінету — разом із нею й пішов. Друге натискання —
+       звичайна оплата карткою, а відкладене першим вертається. */
+    await page.waitText('кабінеті, з якого вже вийшли');
+    t.ok('вихід: коду на екрані немає', !(await page.has(code)) && !(await page.has('До сплати')));
+    t.eq('вихід: і в сховищі', await page.eval("localStorage.getItem('reyter:gift')"), null);
+    await press(page);
+    await page.waitUrl(s.bank.url, 30_000);
+    const bill = s.bank.invoice((await page.url()).split('/').pop());
+    t.eq('вихід, друге натискання: у банку повна сума', bill.amount, price * 100);
+    await page.click('Оплатити');
+    await page.waitText('Оплату отримано');
+    await sleep(800);
+    const free = await cert(s, code);
+    t.eq('вихід: сертифікат цілий, нічого не відкладено', [free.left, free.held].join(), [price * 2, 0].join());
+    t.eq('вихід: замовлення одне', (await s.db.list('orders')).filter((o) => o.num === bill.reference).length, 1);
+    t.eq('вихід: сплачений рахунок один', s.bank.byOrder(bill.reference).filter((x) => x.status === 'success').length, 1);
     await two.kill();
 
     /* --- сесія ще відновлюється, а кнопку вже натиснули --- */
@@ -75,7 +90,7 @@ export default {
       };
     })()`);
     await page.open('/checkout');
-    await page.eval(`(localStorage.setItem('reyter:cart', ${JSON.stringify(JSON.stringify([{ id: s.product.id, size: s.product.sizes[0], qty: 1 }]))}), localStorage.setItem('reyter:gift', ${JSON.stringify(JSON.stringify(code))}))`);
+    await page.eval(`(localStorage.setItem('reyter:cart', ${JSON.stringify(JSON.stringify([{ id: s.product.id, size: s.product.sizes[0], qty: 1 }]))}), localStorage.setItem('reyter:gift', ${JSON.stringify(JSON.stringify({ code, uid: 'uid-buyer', at: Date.now() }))}))`);
     await page.open('/checkout');
     await sleep(1500);
     t.ok('сесії ще немає — сертифіката на екрані теж', !(await page.has('Пошта вашого акаунта')) && !(await page.has('До сплати')));

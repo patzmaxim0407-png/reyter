@@ -1,7 +1,7 @@
 import { ready } from '../gift-steps.mjs';
 
 export default {
-  title: 'після вдалого промокоду курсор не стрибає в поле сертифіката, після відмови — лишається',
+  title: 'після вдалого промокоду фокус на ньому, а не в полі сертифіката, після відмови — лишається',
   size: 'phone',
   async run(s, t) {
     const { page } = s;
@@ -15,6 +15,6 @@ export default {
     await page.click('Застосувати');
     await page.waitText('застосовано');
     await new Promise((r) => setTimeout(r, 400));
-    t.eq('код діє: курсора в полі сертифіката немає', await at(), '');
+    t.eq('код діє: фокус на рядку коду, а не в полі сертифіката', await at(), 'DIV');
   }
 };

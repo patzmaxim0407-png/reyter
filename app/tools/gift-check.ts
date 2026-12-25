@@ -15,7 +15,7 @@ import { LANGS, t as ui } from '../lib/i18n.ts';
 import { orderPlaced } from '../lib/notify.ts';
 import { buildGiftOrder, buildMessage, buildOrder, orderNumber, type Customer, type Order } from '../lib/order.ts';
 import { orderPaid, payCreate, payLink, payMap } from '../lib/pay.ts';
-import { giftSaveCode, giftSavedCode, promoSaveCode, promoSavedCode } from '../lib/promo.ts';
+import { giftJust, giftSaveCode, giftSaved, giftSavedFor, promoSaveCode, promoSavedCode } from '../lib/promo.ts';
 
 let failed = 0;
 function ok(name: string, cond: boolean, extra = '') {
@@ -374,14 +374,31 @@ const store = {
   removeItem: (k: string) => void box.delete(k)
 };
 promoSaveCode('XMAS10', store);
-giftSaveCode('rg 4k7pm 9qxtd', store);
+const T0 = 1_800_000_000_000;
+const MIN = 60_000;
+const put = (uid: string, at = T0) => giftSaveCode('rg 4k7pm 9qxtd', uid, { at, store });
+const readFor = (uid: string, now = T0) => {
+  const r = giftSavedFor(uid, { now, store });
+  return [r.saved?.code ?? '', r.gone, box.has('reyter:gift')];
+};
+put('uid-a');
 ok('код лягає рівним, промокод поруч цілий',
-   box.get('reyter:gift') === CODE && giftSavedCode(store) === CODE && promoSavedCode(store) === 'XMAS10');
-box.set('reyter:gift', 'сміття');
-ok('сміття зі сховища не читаємо', giftSavedCode(store) === '');
-giftSaveCode('', store);
+   JSON.stringify(giftSaved(store)) === JSON.stringify({ code: CODE, uid: 'uid-a', at: T0 }) && promoSavedCode(store) === 'XMAS10');
+same('код із кабінету — тій самій людині, хай і за місяць', readFor('uid-a', T0 + 30 * 24 * 60 * MIN), [CODE, '', true]);
+same('…іншій людині — забуто', readFor('uid-b'), ['', 'left', false]);
+put('uid-a');
+same('…і гостеві', readFor(''), ['', 'left', false]);
+put('');
+same('код гостя — гостеві й тому, хто ввійшов', [readFor(''), readFor('uid-b', T0 + 23 * 60 * MIN)], [[CODE, '', true], [CODE, '', true]]);
+same('код гостя за 25 годин — забуто', readFor('uid-b', T0 + 25 * 60 * MIN), ['', 'old', false]);
+same('у кабінет сам лягає лише до 30 хвилин', [29, 31, -31].map((m) => giftJust(T0, T0 + m * MIN)), [true, false, false]);
+for (const bad of ['сміття', CODE, '{}', 'null', '5', JSON.stringify({ code: CODE }), JSON.stringify({ code: CODE, uid: '', at: 'x' }), JSON.stringify({ code: 'RG-1', uid: '', at: T0 })]) {
+  box.set('reyter:gift', bad);
+  ok('зіпсований запис — нічого: ' + bad.slice(0, 40), giftSaved(store) === null && readFor('')[0] === '');
+}
+giftSaveCode('', '', { store });
 ok('порожній код стирає', !box.has('reyter:gift') && box.has('reyter:promo'));
-ok('на сервері тихо', giftSavedCode(null) === '');
+ok('на сервері тихо', giftSaved(null) === null);
 
 /* ---------- Той самий рушій у воркері ---------- */
 
