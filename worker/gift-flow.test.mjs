@@ -1596,6 +1596,31 @@ test('номер замовлення: що пускаємо', async () => {
   assert.equal((await admin('pay-link', { orderNum: 'M 7/12', items: [T(500)], to: BUYER.email })).ok, true, 'ручні номери бувають різні');
 });
 
+test('звичайний номер із восьми цифр: для воркера такий самий, як давній із трьох', async () => {
+  const c = await born();
+  for (const [i, o] of ['R-261224-48219307', 'R-261224-131'].entries()) {
+    assert.equal((await order(o, [T(700)], c.code)).reason, 'num', o + ': код із кошика — лише на пʼяти цифрах');
+    // реєстр мовчить, а звичайна оплата йде
+    await ledger('__fail', { n: 99 });
+    const a = await order(o, [T(700)]);
+    const seen = await ask('pay-paid', { orderNum: o });
+    await ledger('__fail', { n: 0 });
+    assert.deepEqual([a.ok, a.amount, seen.ok, seen.paid], [true, 700, true, false], o);
+    pay(a.invoiceId);
+    assert.equal(await hook(a.invoiceId), 200);
+    assert.equal((await order(o, [T(700)])).paidAlready, true, o + ': другого рахунку немає');
+    assert.deepEqual([(await ask('pay-paid', { orderNum: o })).amount, (await admin('pay-map')).map[o].paid], [700, 700]);
+    const back = await admin('pay-refund', { invoiceId: a.invoiceId, orderNum: o });
+    assert.deepEqual([back.ok, (await ask('pay-paid', { orderNum: o })).refunded], [true, true], o);
+    // менеджер списує сертифікат і за таким номером
+    const hand = o.slice(0, -1) + '9';
+    const set = await admin('gift-set', { op: 'apply', orderNum: hand, code: c.code, want: 300, total: 1000, card: 0 });
+    assert.equal(set.ok, true, set.error);
+    assert.deepEqual([(await order(hand, [T(1000)], c.code)).amount, await leftOf(c.code)], [700, 700 - i * 300], hand);
+  }
+  await news();
+});
+
 test('чужий дешевий запит рахунку не гасить', async () => {
   const c = await born();
   const o = num('R');

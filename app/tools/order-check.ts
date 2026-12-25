@@ -222,7 +222,7 @@ const order = buildOrder({
   t
 });
 
-ok('номер має формат дати', /^R-260809-\d{3}$/.test(order.num), order.num);
+ok('номер має формат дати', /^R-260809-\d{8}$/.test(order.num), order.num);
 ok('разом = сума мінус знижка', order.total === subtotal - 100, `${subtotal} − 100 = ${order.total}`);
 
 const setItem = order.items.find((i) => i.id === set.id)!;

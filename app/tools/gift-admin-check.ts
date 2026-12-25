@@ -738,7 +738,8 @@ part('7а. Чуже замовлення з номером жертви');
      buyView(real, net)?.code === CODE && buyView(fake, net)?.code === CODE && buyView(fake, net)?.at === '0671234567' && giftAlarms(fake, net, both).length === 2, [buyView(real, net), buyView(fake, net)]);
   const long = plain({ num: 'R-261224-12345' });
   ok('пʼять цифр: рахунку мало, гроші мають бути за цим номером', !readyToConfirm(long, map(), 'success') && readyToConfirm(long, map(), 'success', undefined, card(1000)));
-  ok('три цифри: як досі, за рахунком', readyToConfirm(plain({ num: 'R-261224-123' }), map(), 'success'));
+  ok('звичайні номери, давні й нинішні: як досі, за рахунком',
+     ['R-261224-123', 'R-261224-48219307'].every((num) => readyToConfirm(plain({ num }), map(), 'success') && !readyToConfirm(plain({ num }), map(), 'created')));
 
   const lineOf = (v: string) => v.replace(/\s+/g, ' ').trim().slice(0, 200); // так записує воркер
   const at = (cu: Record<string, unknown>) => {

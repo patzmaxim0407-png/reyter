@@ -131,7 +131,7 @@ function alienSpend(o: GiftOrder, gifts: GiftMap | null | undefined): string {
 /** Рядок реєстру, який належить саме цьому замовленню. Сертифіката
  *  в самому замовленні може й не бути: списали руками, а запис у
  *  базу не ліг, — ховати такі гроші не можна. Не його вони лише
- *  тоді, коли номер мають кілька замовлень (трицифрові збігаються)
+ *  тоді, коли номер мають кілька замовлень (давні трицифрові збігаються)
  *  або платили з іншого телефону. */
 function spendOf(o: GiftOrder, gifts: GiftMap | null | undefined): GiftMapSpend | undefined {
   if (isGiftBuy(o)) return undefined;
@@ -668,8 +668,8 @@ function shutAlarm(o: GiftOrder, gifts: GiftMap | null | undefined): GiftAlarm |
 const LONG_NUM = /^G-\d|^R-\d{6}-\d{5}$/;
 
 /** Номери, які в базі стоять більше ніж раз. Лише там, де замішані
- *  гроші сертифіката: G-… і R- із пʼятьма цифрами. Трицифрові
- *  номери звичайних замовлень збігаються й чесно. */
+ *  гроші сертифіката: G-… і R- із пʼятьма цифрами. Давні
+ *  трицифрові номери звичайних замовлень збігаються й чесно. */
 export function twinNums(orders: GiftOrder[], gifts?: GiftMap | null): Set<string> {
   const seen = new Set<string>();
   const out = new Set<string>();
@@ -701,7 +701,7 @@ export function giftAlarms(
       gone
     });
   }
-  // звичайному замовленню сусід із його трицифровим номером не вада
+  // давньому замовленню сусід із його трицифровим номером не вада
   if (twins?.has(String(o.num || '')) && (usesGift(o) || LONG_NUM.test(String(o.num)))) {
     out.push({
       mark: 'Є ще одне замовлення з цим номером',

@@ -103,14 +103,24 @@ ok('сотня девʼяток — це «забагато», а не поло�
 
 const NOW = new Date(2026, 11, 24, 12);
 for (const rand of [0, 0.5, 0.999999]) {
-  const old = 'R-261224-' + Math.floor(100 + rand * 900);
-  same('старий виклик — старий номер, rand ' + rand, orderNumber(NOW, rand), old);
+  ok('звичайне: вісім цифр, rand ' + rand, /^R-261224-[1-9]\d{7}$/.test(orderNumber(NOW, rand)), orderNumber(NOW, rand));
   ok('купівля: пʼять цифр, rand ' + rand,
      /^G-261224-[1-9]\d{4}$/.test(orderNumber(NOW, rand, { prefix: 'G-', digits: 5 })));
   ok('оплата сертифікатом: пʼять цифр, rand ' + rand,
      /^R-261224-[1-9]\d{4}$/.test(orderNumber(NOW, rand, { digits: 5 })));
 }
-ok('без випадкового числа теж три цифри', /^R-261224-\d{3}$/.test(orderNumber(NOW)));
+ok('без випадкового числа теж вісім цифр', /^R-261224-\d{8}$/.test(orderNumber(NOW)));
+{
+  /* Пʼять цифр у воркера означають сертифікат, тож його правило беремо
+     з його ж коду, а не з памʼяті. */
+  const worker = readFileSync(new URL('../../worker/worker.js', import.meta.url), 'utf8');
+  const rule = (name: string) => new RegExp(worker.match(new RegExp('const ' + name + ' = /(.+)/;'))![1]);
+  const plain = orderNumber(NOW), spend = orderNumber(NOW, undefined, { digits: 5 });
+  ok('воркер: звичайний номер — не сертифікатний', !rule('SPEND_RE').test(plain) && rule('SPEND_RE').test(spend));
+  ok('воркер: форму номера приймає', rule('NUM_RE').test(plain));
+  const many = new Set(Array.from({ length: 1000 }, () => orderNumber(NOW)));
+  ok('тисяча замовлень за день — тисяча номерів', many.size === 1000, String(many.size));
+}
 
 /* ---------- Форми замовлень ---------- */
 
@@ -202,7 +212,7 @@ ok('правила бази приймають оплату сертифікат
 ok('сума замовлення лишається повною', paidBy.total === 1080 && paidBy.discount === 0);
 ok('до сплати — без сертифіката', G.dueOf(paidBy) === 380);
 ok('готовий номер не перебивається', paidBy.num === 'R-261224-54999');
-ok('без номера — старий формат', /^R-261224-\d{3}$/.test(plain.num));
+ok('без номера — звичайний, вісім цифр', /^R-261224-\d{8}$/.test(plain.num));
 
 /* ---------- Читання ---------- */
 

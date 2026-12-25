@@ -64,10 +64,8 @@ export default {
     db.line.latency = 0;
     const orders = await db.list('orders');
     const count = (nums, has) => nums.filter(has).length;
-    /* Номер — дата й три випадкові цифри: серед тридцяти шести замовлень
-       два однакові трапляються майже через раз. Тож новин із номером має
-       бути рівно стільки, скільки замовлень із ним: менше — загубилась,
-       більше — прийшла двічі. */
+    /* Новин із номером має бути рівно стільки, скільки замовлень із ним:
+       менше — загубилась, більше — прийшла двічі. */
     const taken = all.flatMap((r) => r.nums);
     const same = (n) => count(taken, (x) => x === n);
     const total = { orders: 0, telegram: 0, mail: 0, track: 0, used: 0 };
@@ -88,7 +86,7 @@ export default {
       t.note(`${net} / ${slow}: ${nums.length} · ${got.orders} · ${got.telegram} · ${got.mail} · ${got.track} · ${got.used} · ${middle(ms)} (${Math.min(...ms)}–${Math.max(...ms)})`);
     }
     const twins = [...new Set(taken.filter((n) => same(n) > 1))];
-    if (twins.length) t.note('номер збігся у різних замовлень: ' + twins.join(', '));
+    t.eq('номери всіх замовлень різні', twins.join(), '');
     const want = all.length * N;
     const asked = worker.link.calls.filter((c) => c.type === 'order');
     t.note(`запитів «замовлення» до воркера: ${asked.length}, клієнт пішов до відповіді: ${asked.filter((c) => c.left).length}, обірвано на півдорозі: ${worker.out.cut.length}`);

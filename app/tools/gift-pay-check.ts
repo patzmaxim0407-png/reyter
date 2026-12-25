@@ -328,7 +328,7 @@ for (const [name, x, key] of [
 same('ті самі товари', [C.sameGoods([{ id: 'a', size: 'M', qty: 1 }, { id: 'b', qty: 2 }], [{ id: 'b', size: '', qty: 2 }, { id: 'a', size: 'M', qty: 1 }]), C.sameGoods([{ id: 'a', qty: 1 }], [{ id: 'a', qty: 2 }]), C.sameGoods(undefined, [{ id: 'a' }])], [true, false, false]);
 
 ok('номер із сертифікатом — пʼять цифр', /^R-\d{6}-\d{5}$/.test(orderNumber(new Date(), undefined, { digits: 5 })));
-ok('звичайний — три', /^R-\d{6}-\d{3}$/.test(orderNumber(new Date())));
+ok('звичайний — вісім', /^R-\d{6}-\d{8}$/.test(orderNumber(new Date())));
 
 /* ---------- Один документ на замовлення ---------- */
 {
