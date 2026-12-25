@@ -183,12 +183,12 @@ const DIED = Symbol();
 /** Спитати базу; зупинилась посеред запиту — спитати нову. Лише для
  *  того, що можна повторити: читань і записів під сталим id. */
 async function ask<T>(run: (d: Firestore) => Promise<T>): Promise<T> {
-  for (let left = 2; ; left--) {
+  for (let more = 2; ; more--) {
     const d = db();
     if (!d) throw new Error('offline');
     const got = await unlessDied(d, run(d));
     if (got !== DIED) return got as T;
-    if (!left) throw new Error('база зупинилась');
+    if (!more) throw new Error('база зупинилась');
   }
 }
 
