@@ -16,11 +16,14 @@ import {
   blockText,
   findCerts,
   listTrouble,
+  lostPhones,
   lostSpends,
   mailPlan,
   mailRefusal,
+  noteTellsHeld,
   patchCerts,
   spendsToCheck,
+  unsentBuys,
   type CertGroup
 } from '@/lib/admin/gifts';
 import { PAGE_SIZE, logGift, type GiftLogEntry } from '@/lib/admin/orders';
@@ -173,6 +176,23 @@ export function GiftsView({
   );
   const shown = found.slice(0, limit);
 
+  /* На телефоні картка далеко під тривогою й підсумками: сам пошук
+     виглядав би як мертва кнопка. Обʼєкт — щоб спрацювало й удруге. */
+  const [target, setTarget] = useState<{ num: string } | null>(null);
+  useEffect(() => {
+    const el = target && document.getElementById('cert-' + target.num);
+    if (!el) return;
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    el.focus({ preventScroll: true });
+    el.scrollIntoView({ block: 'start', behavior: calm ? 'auto' : 'smooth' });
+  }, [target]);
+  function onShow(c: GiftCert) {
+    setSearch(c.orderNum);
+    setGroup('all');
+    setLimit(PAGE_SIZE);
+    setTarget({ num: c.orderNum });
+  }
+
   async function run(op: Exclude<GiftOp, { op: 'price' }>, amount: number, done: string, free = false) {
     if (lock.current) return;
     lock.current = true;
@@ -183,9 +203,11 @@ export function GiftsView({
         toast(
           op.op === 'mail'
             ? mailRefusal(r)
-            : r.lost
-              ? 'Відповідь не дійшла. Перевірте суми на сертифікаті, перш ніж повторювати'
-              : 'Не вийшло. ' + r.error
+            : r.lost && op.op === 'handed'
+              ? 'Відповідь не дійшла. Якщо рядок лишився — натисніть «Уже надіслано» ще раз'
+              : r.lost
+                ? 'Відповідь не дійшла. Перевірте суми на сертифікаті, перш ніж повторювати'
+                : 'Не вийшло. ' + r.error
         );
         // на екрані старі числа — показуємо свіжі, а не просимо оновити
         if (r.lost || r.reason === 'stale') await onRefresh();
@@ -280,6 +302,18 @@ export function GiftsView({
     await run({ op: 'mail', orderNum: c.orderNum, mail: plan.mail }, 0, plan.done);
   }
 
+  async function onHanded(c: GiftCert) {
+    const yes = await ask({
+      title: 'Сертифікат уже надіслано?',
+      text:
+        '№' + c.orderNum + ' · ' + c.code + '. Рядок зникне звідси. Подарунок зʼявиться в кабінеті отримувача, ' +
+        'якщо відома його пошта.',
+      okText: 'Уже надіслано'
+    });
+    if (yes !== true) return;
+    await run({ op: 'handed', orderNum: c.orderNum }, 0, 'Позначено: сертифікат надіслано ✓');
+  }
+
   async function onUnblock(c: GiftCert) {
     const yes = await ask({
       title: 'Розблокувати сертифікат?',
@@ -319,7 +353,7 @@ export function GiftsView({
 
   const { totals } = load;
   const lost = lostSpends(load.certs, missing);
-  const unsent = load.certs.filter((c) => c.state === 'active' && !c.spends.length && missing.has(c.orderNum));
+  const unsent = unsentBuys(load.certs, missing);
   return (
     <>
       {lost.length ? (
@@ -330,7 +364,7 @@ export function GiftsView({
               <li key={spend.orderNum}>
                 <span>
                   №{spend.orderNum} · {cert.code} · {fmt(spend.amount - spend.returned)} грн
-                  {cert.info.buyer.phone ? ' · купив ' + cert.info.buyer.phone : ''}
+                  {lostPhones(cert, spend) ? <i>{lostPhones(cert, spend)}</i> : null}
                 </span>
                 <button
                   className="btn btn--primary btn--sm"
@@ -356,14 +390,22 @@ export function GiftsView({
                   {c.info.buyer.name ? ' · ' + c.info.buyer.name : ''}
                   {c.info.buyer.phone ? ' · ' + c.info.buyer.phone : ''}
                 </span>
-                <button className="btn btn--ghost btn--sm" type="button" onClick={() => setSearch(c.orderNum)}>
+                <button className="btn btn--ghost btn--sm" type="button" onClick={() => onShow(c)}>
                   Показати сертифікат
+                </button>
+                <button
+                  className="btn btn--ghost btn--sm"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void onHanded(c)}
+                >
+                  Уже надіслано
                 </button>
               </li>
             ))}
           </ul>
           <span>
-            Напишіть покупцеві й надішліть код за даними нижче. Якщо замовлення видалили навмисно, а гроші
+            Напишіть покупцеві, надішліть код за даними нижче й натисніть «Уже надіслано». Якщо замовлення видалили навмисно, а гроші
             повернули — заблокуйте сертифікат, і він звідси зникне.
           </span>
         </div>
@@ -514,7 +556,7 @@ function CertCard({
   const ready = c.state === 'active';
 
   return (
-    <article className={'ao-card a-promo gf-card ' + group.cls}>
+    <article id={'cert-' + c.orderNum} tabIndex={-1} className={'ao-card a-promo gf-card ' + group.cls}>
       <div className="gf-card__top">
         {/* Заблокований показуємо без кнопки «Копіювати»: код
             потрібен, щоб упізнати його, а не щоб роздати. */}
@@ -532,7 +574,7 @@ function CertCard({
         </span>
       </div>
 
-      {c.held ? (
+      {c.held && !noteTellsHeld(c.note) ? (
         <p className="ao-note">
           Ще {fmt(c.held)} грн відкладено під неоплачені замовлення.
         </p>

@@ -39,6 +39,8 @@ export interface AskOpts {
   /** Третя кнопка — для питань із двома різними «так». */
   altText?: string;
   danger?: boolean;
+  /** Повідомлення: вирішувати нема чого, тож і «Скасувати» немає. */
+  notice?: boolean;
   /** Наявність поля вводу; '' — порожнє поле. */
   input?: string;
   label?: string;
@@ -61,6 +63,13 @@ export function useAsk(): Ask {
 interface Pending {
   opts: AskOpts;
   resolve: (v: AskResult) => void;
+}
+
+/** Код, номер і сума в заголовку переносяться цілими: їх звіряють оком. */
+function solid(title: string): ReactNode {
+  return title
+    .split(/(RG-[A-Z\d-]+|№[\w-]+|\d[\d\s]*\sгрн)/)
+    .map((x, i) => (i % 2 ? <span className="a-solid" key={i}>{x}</span> : x));
 }
 
 export default function AskProvider({ children }: { children: ReactNode }) {
@@ -112,6 +121,20 @@ export default function AskProvider({ children }: { children: ReactNode }) {
     [pending]
   );
 
+  /* Esc закриває лише верхнє вікно. Накладна й меню слухають його на
+     document — перехоплюємо раніше, на window, інакше разом із питанням
+     зникло б і вписане в накладній. */
+  useEffect(() => {
+    if (!pending) return;
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing) return;
+      e.stopPropagation();
+      close(wantsInput ? null : false);
+    };
+    window.addEventListener('keydown', esc, true);
+    return () => window.removeEventListener('keydown', esc, true);
+  }, [close, pending, wantsInput]);
+
   function confirm() {
     if (!opts) return;
     if (wantsSelect) return close({ reason, note: text.trim() });
@@ -123,11 +146,16 @@ export default function AskProvider({ children }: { children: ReactNode }) {
     <Ctx.Provider value={ask}>
       {children}
 
-      <div className="a-modal a-ask" role="dialog" aria-modal="true" hidden={!pending}>
+      <div
+        className="a-modal a-ask"
+        role="dialog"
+        aria-modal="true"
+        hidden={!pending}
+      >
         <div className="a-modal__backdrop" onClick={() => close(wantsInput ? null : false)} />
         <div className="a-modal__panel a-modal__panel--sm">
           <header className="a-modal__head">
-            <h3>{opts?.title || 'Підтвердження'}</h3>
+            <h3>{solid(opts?.title || 'Підтвердження')}</h3>
             <button
               className="a-modal__close"
               type="button"
@@ -192,13 +220,15 @@ export default function AskProvider({ children }: { children: ReactNode }) {
           </div>
 
           <footer className="a-modal__foot">
-            <button
-              className="btn btn--ghost"
-              type="button"
-              onClick={() => close(wantsInput ? null : false)}
-            >
-              {opts?.cancelText || 'Скасувати'}
-            </button>
+            {opts?.notice ? null : (
+              <button
+                className="btn btn--ghost"
+                type="button"
+                onClick={() => close(wantsInput ? null : false)}
+              >
+                {opts?.cancelText || 'Скасувати'}
+              </button>
+            )}
             {opts?.altText ? (
               <button className="btn btn--ghost" type="button" onClick={() => close('alt')}>
                 {opts.altText}

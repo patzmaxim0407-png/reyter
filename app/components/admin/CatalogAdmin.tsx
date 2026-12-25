@@ -160,7 +160,7 @@ export default function CatalogAdmin() {
   async function onDeleteCategory(cat: Category) {
     const check = checkCategoryDelete(draft.products, cat.id);
     if (!check.ok) {
-      await ask({ title: 'Категорія не порожня', text: check.message, okText: 'Зрозуміло' });
+      await ask({ title: 'Категорія не порожня', text: check.message, okText: 'Зрозуміло', notice: true });
       return;
     }
     const yes = await ask({

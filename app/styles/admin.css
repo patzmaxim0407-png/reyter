@@ -2678,8 +2678,9 @@ label.a-promo-product i {
   }
 
   /* Тост при left:50% + translateX(-50%) і width:auto отримував
-     рівно половину екрана і накривав підвал модалки */
-  .admin-body .toasts {
+     рівно половину екрана і накривав підвал модалки. Плашки стоять
+     поруч з .admin-body, а не всередині — тому «~». */
+  .admin-body ~ .toasts {
     left: 1rem;
     right: 1rem;
     transform: none;
@@ -2687,7 +2688,7 @@ label.a-promo-product i {
     bottom: calc(var(--abar-nav-h) + 16px);
   }
 
-  .admin-body .toast {
+  .admin-body ~ .toasts .toast {
     justify-content: center;
     text-align: center;
     border-radius: 14px;
@@ -4015,6 +4016,17 @@ label.a-promo-product i {
   line-height: 1.6;
   color: var(--c-ink);
   white-space: pre-line;
+}
+
+/* Питання про гроші читають цілим: заголовок переноситься. */
+.a-ask .a-modal__head h3 {
+  min-width: 0;
+  overflow: visible;
+  white-space: normal;
+}
+
+.a-solid {
+  white-space: nowrap;
 }
 
 .a-ask .a-modal__foot {
@@ -7671,6 +7683,9 @@ label.a-promo-product i {
 .gf-lost ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .gf-lost li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-weight: 500; }
 .gf-lost li span { flex: 1 1 240px; }
+.gf-lost li i { display: block; font-style: normal; font-weight: 400; }
+/* До картки прокручують із тривоги: липка шапка не має її накрити. */
+.gf-card { scroll-margin-top: 90px; }
 .gf-alarm { margin: 0; }
 /* Номер у посиланні не рвемо: його звіряють оком. */
 .gf-alarm a { display: inline-block; white-space: nowrap; text-decoration: underline; text-underline-offset: 2px; }

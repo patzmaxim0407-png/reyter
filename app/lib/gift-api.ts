@@ -378,6 +378,8 @@ export interface GiftCert {
   given?: number;
   /** У скількох кабінетах код додали руками. */
   kept?: number;
+  /** Коли власник позначив «Уже надіслано», мс; 0 — ні. */
+  handed?: number;
   info: {
     who: GiftWho;
     receiver?: { name: string; phone: string };
@@ -461,6 +463,7 @@ function toCert(v: unknown): GiftCert {
     ...(typeof c.mail === 'string' ? { mail: c.mail } : {}),
     ...(typeof c.given === 'number' ? { given: c.given } : {}),
     ...(typeof c.kept === 'number' ? { kept: c.kept } : {}),
+    ...(typeof c.handed === 'number' ? { handed: c.handed } : {}),
     info,
     spends: (Array.isArray(c.spends) ? c.spends : []).map(toSpend).filter((s) => s.orderNum)
   };
@@ -521,6 +524,8 @@ export async function giftRow(workerUrl: string, key: string, orderNum: string):
 }
 
 export type GiftOp =
+  /** Власник надіслав код сам: замовлення цієї купівлі в базі немає. */
+  | { op: 'handed'; orderNum: string }
   /** Повернути на сертифікат; без суми — усе, що списали. */
   | {
       op: 'back';

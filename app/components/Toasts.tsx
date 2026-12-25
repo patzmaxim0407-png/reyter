@@ -26,6 +26,10 @@ export function useToast() {
 
 let seq = 0;
 
+/** Скільки плашка стоїть. Короткій вистачає 2,4 с, а сто знаків із
+ *  номером замовлення за цей час не прочитати. */
+export const toastTime = (text: string) => Math.min(10_000, Math.max(2400, text.length * 75));
+
 export default function Toasts({ children }: { children: ReactNode }) {
   const [list, setList] = useState<Toast[]>([]);
 
@@ -33,11 +37,11 @@ export default function Toasts({ children }: { children: ReactNode }) {
     const id = ++seq;
     setList((v) => [...v, { id, text, kind, leaving: false }]);
 
-    // 2,4 с на прочитання, тоді 320 мс на зникнення — як в оригіналі
+    // час на прочитання, тоді 320 мс на зникнення
     setTimeout(() => {
       setList((v) => v.map((x) => (x.id === id ? { ...x, leaving: true } : x)));
       setTimeout(() => setList((v) => v.filter((x) => x.id !== id)), 320);
-    }, 2400);
+    }, toastTime(text));
   }, []);
 
   return (

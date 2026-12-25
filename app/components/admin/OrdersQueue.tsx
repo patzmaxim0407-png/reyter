@@ -15,7 +15,7 @@ import {
 } from '@/lib/admin/orders';
 import type { Catalogue } from '@/lib/catalog';
 import { shortLabel, alarm, parcelState, type Parcel } from '@/lib/admin/np';
-import { giftAlarms, giftBadge, goneOf, noParcel, orderMoney, trustedOrder } from '@/lib/admin/gifts';
+import { buyHint, buyStuck, giftAlarms, giftBadge, goneOf, noParcel, orderMoney, trustedOrder } from '@/lib/admin/gifts';
 import { isGiftBuy } from '@/lib/gift';
 import { payLabel, payTone, type GiftMap, type PaySum, type PayStatus } from '@/lib/pay';
 
@@ -194,14 +194,15 @@ export default function OrdersQueue({
                   return r ? { text: payLabel(r.state), tone: payTone(r.state) } : undefined;
                 })()}
                 alarms={giftAlarms(order, gifts, twins)}
-                meta={task.why}
+                meta={((band.id === 'confirm' || band.id === 'pack') && buyHint(order, gifts)) || task.why}
                 sum={order.total || 0}
                 tone={task.urgency}
                 open={open === order._id}
                 onToggle={() => setOpen(open === order._id ? '' : order._id)}
                 action={
-                  // замінене не підтверджують і не відправляють — лише розкривають
-                  goneOf(order, gifts)
+                  /* Замінене не підтверджують і не відправляють — лише
+                     розкривають. Купівлю, код якої не діє, — теж. */
+                  goneOf(order, gifts) || (band.action && buyStuck(order, gifts))
                     ? { label: 'Відкрити', onClick: () => setOpen(open === order._id ? '' : order._id) }
                     : band.action
                     ? {

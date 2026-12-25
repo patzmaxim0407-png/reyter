@@ -545,7 +545,7 @@ export interface AdminOrder {
 }
 
 export interface GiftLogEntry {
-  op: 'back' | 'free' | 'apply' | 'take' | 'drop' | 'write' | 'block' | 'unblock' | 'mail';
+  op: 'back' | 'free' | 'apply' | 'take' | 'drop' | 'write' | 'block' | 'unblock' | 'mail' | 'handed';
   /** Скільки гривень; у блокування — нуль. */
   amount: number;
   at: string;
@@ -561,7 +561,8 @@ const GIFT_LOG_TITLE: Record<GiftLogEntry['op'], string> = {
   write: 'Списання дописано в замовлення',
   block: 'Сертифікат заблоковано',
   unblock: 'Сертифікат розблоковано',
-  mail: 'Змінено пошту кабінету'
+  mail: 'Змінено пошту кабінету',
+  handed: 'Сертифікат надіслано вручну'
 };
 
 export function giftLogText(e: { op?: string; amount?: number }): string {

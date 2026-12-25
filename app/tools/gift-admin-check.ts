@@ -667,7 +667,7 @@ part('3. Відкладені гроші');
     return got.reason === 'less' && got.left === 150 && got.holder === 'R-77';
   });
   const src = adminSrc('OrdersAdmin');
-  const apply = src.slice(src.indexOf('const giftApply ='), src.indexOf('async function afterCancel'));
+  const apply = src.slice(src.indexOf('const giftTry ='), src.indexOf('async function afterCancel'));
   ok('перед списанням перечитуємо замовлення: рахунок — найсвіжіший', apply.indexOf('getDocFromServer(') > 0 &&
      apply.indexOf('getDocFromServer(') < apply.indexOf("op: 'apply'") && apply.includes('previousInvoiceId: String(live.payInvoiceId'));
   ok('вільне — зі списку реєстру, а не з перевірки коду', apply.includes('let { left, held } = room;') && !apply.includes('seen.left'));
@@ -807,7 +807,7 @@ part('10. Дрібніше');
   ok('«Скопіювати» — сума сертифіката за реєстром', text.includes('Сертифікат ' + CODE + ': −700') && text.includes('До сплати: 300'), text);
   ok('без списання — повна сума', (buildOrderMessage as (...a: unknown[]) => string)(o, cat, map()).includes('До сплати: ' + (1000).toLocaleString('uk-UA')) || (buildOrderMessage as (...a: unknown[]) => string)(o, cat, map()).includes('До сплати: 1000'));
   const src = adminSrc('OrdersAdmin');
-  ok('гуртове «Виконано» називає неоплачені електронні', src.includes("title: 'Коди ще не діють'"));
+  ok('гуртове «Виконано» називає неоплачені електронні', src.includes('bulkBuyQuestion(buys, next)'));
   ok('видалення журналу не пише', src.includes('if (!gone) {') && src.includes('{ gone: true }'));
 
   const draft = { items: [], subtotal: 1100, discount: 0, shipping: 80, total: 1180, customer: { name: 'Олег', phone: '+380501112233', city: 'Київ' } };
@@ -1156,6 +1156,140 @@ part('Покинута спроба: замінено на інший номер
   });
   const src = adminSrc('OrdersAdmin'), card = adminSrc('OrderCard');
   ok('кожна дорога вперед питає goneLock', (src.match(/goneLock\(/g) ?? []).length >= 2 && src.includes('goneOf(o, giftsRef.current)') && card.includes('goneLock(') && adminSrc('OrdersQueue').includes('goneOf('));
+}
+
+part('Купівля, код якої не діє: черга, статус, посилання');
+{
+  type Q = { title: string; text: string; okText: string; cancelText: string } | null;
+  const L = giftLib as unknown as Record<string, (...a: unknown[]) => unknown>;
+  const G = 'G-261224-48213';
+  const NOTES = {
+    money: 'Кошти за сертифікат повернуто, а 300 грн із нього вже використано',
+    part: 'Кошти за сертифікат повернуто частково: 200 із 1 180 грн, цього досить, щоб закрити сертифікат',
+    going: 'Повернення ще йде', hand: 'загубили, просили повернути', refused: 'Банк відхилив повернення. Розблокуйте сертифікат або поверніть кошти ще раз'
+  };
+  const reg = (state: string, noteText = '', kind = 'online') =>
+    ({ certs: { [G]: { code: CODE, nominal: 1000, left: 1000, state, kind, toName: 'О', note: noteText } }, spends: {} });
+  const buy = (kind: 'print' | 'online', status: string, x: object = {}) => ({ ...buying(kind), status, ...x });
+  const hint = (g: unknown) => L.buyHint(buy('online', 'confirmed'), g);
+  await check('підказка черги — за станом грошей', () => {
+    const is = [hint(reg('waiting')), hint(reg('blocked', NOTES.money)), hint(reg('blocked', NOTES.hand)), hint(reg('blocked', NOTES.refused)), hint(reg('blocked', NOTES.going)), hint(reg('blocked', NOTES.part))].map(String);
+    return is[0] === 'чекає оплати — нічого не надсилайте' && is[1] === 'гроші повернуто — скасуйте замовлення' && is[2].includes('заблоковано') && is[3] === is[2] &&
+      is[4].includes('повертаються') && is[5].includes('частково') || is;
+  });
+  await check('діє, реєстр мовчить, звичайне замовлення — як досі', () =>
+    [hint(reg('active')), hint(null), hint(undefined), L.buyHint(order({ status: 'confirmed' }), reg('waiting'))].join('') === '');
+  await check('головна кнопка веде далі, лише коли є що слати; неоплачене — тільки підтвердити', () => {
+    const is = [buy('online', 'new'), buy('online', 'confirmed'), buy('print', 'packing')].flatMap((o) => ['waiting', 'blocked', 'active'].map((x) => !!L.buyStuck(o, reg(x, NOTES.money))));
+    return is.join() === 'false,true,false,true,true,false,true,true,false' && L.buyStuck(buy('online', 'confirmed'), null) === false || is;
+  });
+  const ask = (o: object, g: unknown, next: string) => L.buyQuestion(o, g, next) as Q;
+  await check('друкований у «Відправлено» теж питає, а той, що вже поїхав, — ні', () =>
+    ask(buy('print', 'confirmed'), reg('waiting', '', 'print'), 'shipped')?.title === 'Код ще не діє' && !ask(buy('print', 'shipped'), reg('blocked', NOTES.money, 'print'), 'done') &&
+    !!ask(buy('online', 'shipped'), reg('blocked', NOTES.money), 'done') && !ask(buy('print', 'confirmed'), reg('active', '', 'print'), 'shipped'));
+  await check('закритий названо закритим, мовчання реєстру — мовчанням', () => {
+    const is = [ask(buy('online', 'confirmed'), reg('blocked', NOTES.money), 'done'), ask(buy('online', 'confirmed'), null, 'done')].map((x) => x?.title + ' ' + x?.text);
+    return is[0].includes('Сертифікат закрито: гроші за нього повернуто') && !is[0].includes('не оплачено') && is[1].includes('не відповів') || is;
+  });
+  await check('неоплачену купівлю підтверджують лише свідомо', () => {
+    const x = ask(buy('online', 'new'), reg('waiting'), 'confirmed');
+    return !!x && x.text.includes('Сертифікат ще не оплачено. Після оплати замовлення підтвердиться саме.') && x.okText === 'Усе одно підтвердити' && x.cancelText === 'Не підтверджувати' &&
+      !ask(buy('online', 'new'), null, 'confirmed') && !ask(buy('online', 'new'), reg('active'), 'confirmed') && !ask(order({ status: 'new' }), reg('waiting'), 'confirmed') || x;
+  });
+  await check('накладну створили — статус її наздоганяє без питань', () =>
+    !!ask(buy('print', 'new'), reg('waiting'), 'packing') && !ask(buy('print', 'new', { ttn: '20451234567890' }), reg('waiting'), 'packing'));
+  await check('гуртом: одне вікно, у кожного своя причина', () => {
+    const rows = [{ o: buy('online', 'confirmed'), map: reg('waiting') }, { o: buy('print', 'confirmed'), map: reg('blocked', NOTES.money, 'print') }, { o: buy('online', 'confirmed'), map: reg('active') }];
+    const x = L.bulkBuyQuestion(rows, 'shipped') as Q;
+    return (!!x && x.text.includes(': не оплачено') && x.text.includes(': гроші повернуто') && x.text.split('№').length === 3 && !L.bulkBuyQuestion(rows.slice(2), 'shipped')) || x;
+  });
+  await check('чому посилання вже не надіслати', () =>
+    String(L.shutBuyText(buy('online', 'new'), reg('blocked', NOTES.money))) === 'Гроші повернуто, код закрито. Потрібен сертифікат — хай покупець оформить новий' &&
+    String(L.shutBuyText(buy('online', 'new'), reg('blocked', NOTES.hand))).includes('заблоковано'));
+  /* Причину читаємо зі слів, які пише реєстр. Розійдуться — черга сказала б
+     «заблоковано» там, де гроші повернуто. Тож питаємо справжній реєстр. */
+  await check('вікно накладної застерігає тими ж словами, що й питання', () => {
+    const o = buy('print', 'confirmed');
+    const bad = [reg('waiting', '', 'print'), ...Object.values(NOTES).map((x) => reg('blocked', x, 'print'))];
+    const is = bad.map((g) => String(L.buyWarning(o, g)));
+    const none = [reg('active', '', 'print'), null, undefined].map((g) => L.buyWarning(o, g)).join('') + L.buyWarning(order({ status: 'new' }), reg('waiting'));
+    return (is.every((x, i) => x.endsWith('Надсилати покупцеві нічого.') && ask(o, bad[i], 'shipped')?.text.includes(x)) && new Set(is).size === 5 && none === '' &&
+      adminSrc('OrdersAdmin').includes('[buyWarning(ttnFor, gifts)]')) || [is, none];
+  });
+  await check('причини — з приміток справжнього реєстру', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const { GiftLedger } = await import(new URL('../../worker/gifts.js', import.meta.url).href);
+    const born = () => {
+      const base = new DatabaseSync(':memory:');
+      const exec = (q: string, ...args: never[]) => {
+        const st = base.prepare(q);
+        const got = st.columns().length ? st.all(...args) : (st.run(...args), []);
+        return { toArray: () => got, one: () => got[0] };
+      };
+      const book = new GiftLedger({ storage: { sql: { exec }, transactionSync: (f: () => unknown) => f() }, blockConcurrencyWhile: (f: () => unknown) => f() });
+      const run = (op: string, x: object = {}) => JSON.parse(JSON.stringify(book.run({ op, orderNum: G, ...x })));
+      const bank = (paid: number, back = 0, refused = 0) =>
+        run('bank', { list: [{ invoice: 'I', paid: paid * 100, back: back * 100, wait: 0, refused, ...(refused ? { sure: true } : {}) }] });
+      run('create', { nominal: 1000, kind: 'online', toName: 'О', who: 'self', via: 'email', at: 'o@x.ua', buyer: { name: 'О', phone: '+380671112233', email: 'o@x.ua' }, shipping: 0, delivery: '', lang: 'uk' });
+      const says = () => { const c = run('row').cert; return c.note + ' → ' + L.buyHint(buy('online', 'confirmed'), { certs: { [G]: c }, spends: {} }); };
+      return { run, bank, says };
+    };
+    const is: string[] = [];
+    let t = born();
+    is.push(t.says());
+    t.bank(1050); t.bank(1050, 1050); is.push(t.says());
+    t = born(); t.bank(1050); t.run('hold', { orderNum: 'R-1', code: t.run('row').cert.code, want: 300, shipping: 0 }); t.bank(1050, 1050); is.push(t.says());
+    t = born(); t.bank(1050); t.bank(1050, 400); is.push(t.says());
+    t = born(); t.bank(1050); t.run('refund', { invoice: 'I', step: 'start', amount: 0 }); is.push(t.says());
+    t.bank(1050, 0, 1); is.push(t.says());
+    t = born(); t.bank(1050); t.run('block', { note: 'загублено' }); is.push(t.says());
+    const want = ['чекає оплати', 'гроші повернуто — скасуйте', 'гроші повернуто — скасуйте', 'повернуто частково', 'гроші повертаються', 'заблоковано', 'заблоковано'];
+    return (is.length === want.length && want.every((w, i) => is[i].split(' → ')[1].includes(w)) && L.noteTellsHeld(is[2]) === true && !L.noteTellsHeld(is[1]) && !L.noteTellsHeld(is[6]) && adminSrc('GiftsAdmin').includes('c.held && !noteTellsHeld(c.note)') && is[5].startsWith('Банк відхилив')) || is;
+  });
+  const card = adminSrc('OrderCard'), rows = adminSrc('OrdersQueue'), src = adminSrc('OrdersAdmin');
+  ok('черга й картка питають стан коду', rows.includes('buyHint(order, gifts)') && rows.includes('buyStuck(order, gifts)') && card.includes('!buyStuck(o, gifts)') && card.includes("buy?.state !== 'blocked' && !(pay"));
+  ok('поодинці й гуртом — те саме питання', src.includes('buyQuestion(o, await sureBuy(o), next)') && src.includes('bulkBuyQuestion(buys, next)'));
+}
+
+part('Вікна, плашки й зникле замовлення');
+{
+  const L = giftLib as unknown as Record<string, (...a: unknown[]) => unknown>;
+  const src = adminSrc('OrdersAdmin'), dialog = adminSrc('AskProvider');
+  for (const name of ['OrdersAdmin', 'CatalogAdmin']) {
+    const all = adminSrc(name).split("okText: 'Зрозуміло'").slice(1);
+    ok(name + ': де вирішувати нема чого — кнопка одна', all.length > 0 && all.every((x) => /^,\s+notice: true/.test(x)), all.length);
+  }
+  ok('вікно-повідомлення не малює «Скасувати»', dialog.includes('{opts?.notice ? null : ('));
+  ok('код із форми: відмова — вікном, а не плашкою', src.includes("створено, але БЕЗ сертифіката'") && src.includes("okText: 'Спробувати ще раз'"));
+
+  const css = readFileSync(new URL('../styles/admin.css', import.meta.url), 'utf8');
+  ok('плашки адмінки: вибірник влучає в сусіда, а не в нащадка', css.includes('.admin-body ~ .toasts {') && !/\.admin-body \.toast/.test(css));
+  const toasts = readFileSync(new URL('../components/Toasts.tsx', import.meta.url), 'utf8');
+  const rule = toasts.match(/toastTime = \(text: string\) => (.+);/)?.[1];
+  const time = rule ? (new Function('text', 'return ' + rule) as (t: string) => number) : () => 2400;
+  const is = [10, 32, 100, 400].map((x) => time('а'.repeat(x)));
+  ok('коротка плашка — 2,4 с, сто знаків — від 7 с, довше 10 с — ніколи', is[0] === 2400 && is[1] === 2400 && is[2] >= 7000 && is[3] === 10_000 && toasts.includes('aria-live="polite"'), is);
+
+  const G = 'G-261224-48213';
+  const cert = (x: object = {}) => ({ orderNum: G, code: CODE, state: 'active', paid: '2026-12-01T10:00:00Z', spends: [], info: { buyer: { phone: '+380671112233' } }, ...x });
+  await check('«Уже надіслано» прибирає з червоного', () => {
+    const gone = new Set([G]);
+    const n1 = (x: object) => (L.unsentBuys([cert(x)], gone) as unknown[]).length + (L.buysToCheck([cert(x)], new Date('2026-12-25T10:00:00Z')) as unknown[]).length;
+    const is = [n1({}), n1({ handed: 0 }), n1({ handed: 5 }), n1({ state: 'blocked' })];
+    return is.join() === '2,2,0,0' || is;
+  });
+  await check('два телефони підписано, невідомого не вигадано', () => {
+    const say = (tail: string, phone = '+380671112233') => String(L.lostPhones(cert({ info: { buyer: { phone } } }), { tail }));
+    const is = [say('501234567'), say(''), say('', ''), say('501234567', ''), say('671112233'), say('671112233', '067 111 22 33')];
+    return is.join('|') === 'платили з номера …501234567 · сертифікат купували з +380671112233|сертифікат купували з +380671112233||платили з номера …501234567|купував і платив +380671112233|купував і платив 067 111 22 33' || is;
+  });
+  await check('handed доходить із реєстру, дія — у воркер', async () => {
+    const l = await talkTo({ ok: true, certs: [{ orderNum: G, code: CODE, handed: 7 }, { orderNum: 'G-2', code: CODE }], totals: {} }, () => giftApi.giftList('https://w.test', 'k'));
+    const got = l.got.certs as unknown as { handed?: number }[];
+    const r = await talkTo({ ok: false, error: 'Невідома дія' }, () => giftApi.giftSet('https://w.test', 'k', { op: 'handed', orderNum: G } as never));
+    return (got[0].handed === 7 && got[1].handed === undefined && r.sent.op === 'handed' && r.sent.orderNum === G && r.got.error === 'Невідома дія') || [got, r];
+  });
+  await check('в історії — «надіслано вручну»', () => giftLogText({ op: 'handed' }) === 'Сертифікат надіслано вручну' || giftLogText({ op: 'handed' }));
 }
 
 console.log(failed ? '\nРозбіжностей: ' + failed : '\nусе зійшлося');
