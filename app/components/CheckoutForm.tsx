@@ -106,8 +106,6 @@ const EMPTY_CONFIRM: Confirm = {
 const WRITE_MS = 12_000;
 const TELL_MS = 15_000;
 const TAKE_MS = 12_000;
-/** Довше на відповідь, хто на сторінці, кнопку не тримаємо. */
-const AUTH_MS = 8000;
 
 /** Крапка наприкінці, якщо речення її не має: далі йде ще одне. */
 const sentence = (text: string) => (/[.!?…]$/.test(text) ? text : text + '.');
@@ -579,9 +577,10 @@ export default function CheckoutForm() {
   useEffect(() => {
     if (from.current || !giftSaved()) return;
     if (!authReady) {
+      // без межі в часі: відпущена кнопка вела б у банк на повну суму, а
+      // замовлення однаково чекає входу. Мовчання мережі обриває сам Firebase
       setGiftBusy(true);
-      const timer = setTimeout(() => setGiftBusy(false), AUTH_MS);
-      return () => clearTimeout(timer);
+      return () => setGiftBusy(false);
     }
     const { saved, gone } = giftSavedFor(user?.uid ?? '');
     if (saved) return void applyGift(saved.code, saved);
