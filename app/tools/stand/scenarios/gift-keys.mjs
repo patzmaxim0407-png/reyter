@@ -79,7 +79,7 @@ export default {
     const after = await at(page);
     t.ok('після відмови фокус на «Оплатити»', after.pay, JSON.stringify(after));
     t.eq('відмову оголошено раз', await page.eval("document.querySelectorAll('.gift-form [role=alert]').length"), 1);
-    t.eq('замовлення немає', (await db.list('orders')).length, 0);
+    t.eq('замовлення немає', (await db.list('orders')).map((o) => `${o.num} ${o.customer?.name}`).join(), '');
     // Enter одразу повторює — і веде в банк
     await page.eval('document.activeElement.click()');
     await page.waitUrl(s.bank.url, 30_000);

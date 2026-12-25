@@ -1,5 +1,6 @@
 import { buyCard, BUYER, cert, fillCheckout, flat, settled } from './steps.mjs';
 import { books, press, ready, sleep } from '../gift-steps.mjs';
+import { until } from '../procs.mjs';
 
 /* Акаунт змінився, поки замовлення із сертифікатом надсилається. */
 export default {
@@ -109,13 +110,17 @@ export default {
     await ready(s);
     await page.eval(`(() => { new MutationObserver((l) => { for (const m of l) for (const n of m.addedNodes) if (n.parentElement?.closest('.cosec') && n.matches?.('[role=status]')) window.__said += 1; }).observe(document.body, { subtree: true, childList: true }); })()`);
     for (const [name, bad] of [['недописаний код', 'RG-4K7PM'], ['такого немає', 'RG-22222-22222']]) {
+      // рахуємо від самої відмови: на зайнятому компʼютері вона йде довше
+      const refused = async () => {
+        await page.eval('window.__said = 0');
+        await page.clickOn('.promo input + button');
+        await until(`${name}: відмова`, () => page.eval('window.__said'));
+        await sleep(700);
+        return page.eval('window.__said');
+      };
       await page.fill('.promo input', bad);
-      await page.clickOn('.promo input + button');
-      await sleep(1500);
-      await page.eval('window.__said = 0');
-      await page.clickOn('.promo input + button');
-      await sleep(1500);
-      t.eq(`${name} вдруге: відмову озвучено наново`, await page.eval('window.__said'), 1);
+      await refused();
+      t.eq(`${name} вдруге: відмову озвучено наново`, await refused(), 1);
     }
   }
 };
