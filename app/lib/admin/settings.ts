@@ -574,7 +574,7 @@ export function workerReport(res: WorkerStatus): WorkerReport {
       line(
         res.adminKey ? 'on' : 'skip',
         'ADMIN_KEY — службові кнопки під захистом',
-        res.adminKey ? '' : 'не заданий (необовʼязково)'
+        res.adminKey ? '' : 'не заданий — сертифікати в адмінці не відкриються'
       )
     ]
   };
