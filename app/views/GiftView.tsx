@@ -35,7 +35,7 @@ export function giftMetadata(lang: Lang): Metadata {
 export default function GiftView({ lang }: { lang: Lang }) {
   return (
     <div className="container gift-page">
-      <PageTop />
+      <PageTop anchor />
       <header className="gift-head">
         <h1 className="section-title">{t('gift.title', lang)}</h1>
         <p className="section-sub">{t('gift.lead', lang)}</p>

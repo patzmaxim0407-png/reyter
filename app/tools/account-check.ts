@@ -91,8 +91,31 @@ label('повернуто', { due: 714, fate: 'back' }, '');
 label('скасовано', { due: 714, fate: 'owed', status: 'cancelled' }, '');
 label('під іншим номером', { due: 714, fate: 'owed', moved: true }, '');
 label('усе закрив сертифікат', { due: 0, fate: 'owed' }, '');
-ok('електронний, гроші прийшли: не «після оплати»', trackerHint('new', t, true, true) === t('giftpay.stNewPaid') && trackerHint('new', t, true) === t('giftpay.stNew'));
-ok('готуємо чи надіслали — оплата підказки не міняє', ['confirmed', 'done'].every((s) => trackerHint(s, t, true, true) === trackerHint(s, t, true)) && trackerHint('new', t, false, true) === trackerHint('new', t));
+
+/* ---------- Підказка електронного: лише те, що відповів банк ---------- */
+
+const HINTS: [string, 'paid' | 'owed' | 'back' | undefined, string, string][] = [
+  // статус, гроші, кабінет, відстеження
+  ['new', 'paid', 'giftpay.stNewPaid', 'giftpay.stNewPaid'],
+  ['new', 'owed', 'giftpay.stNew', 'giftpay.stNew'],
+  ['new', 'back', '', 'pay.back'],
+  ['new', undefined, 'giftpay.stUnsure', 'giftpay.stUnsure'],
+  ...['confirmed', 'packing', 'shipped'].flatMap((st) => [
+    [st, 'paid', 'giftpay.stConfirmed', 'giftpay.stConfirmed'],
+    [st, 'owed', 'giftpay.stNew', 'giftpay.stNew'],
+    [st, 'back', '', 'pay.back'],
+    [st, undefined, 'giftpay.stUnsure', 'giftpay.stUnsure']
+  ] as [string, 'paid' | 'owed' | 'back' | undefined, string, string][]),
+  ...(['paid', 'owed', 'back', undefined] as const).flatMap((f) => [
+    ['done', f, 'giftpay.stDone', 'giftpay.stDone'],
+    ['cancelled', f, 'st.cancelledFull', 'st.cancelledFull']
+  ] as [string, 'paid' | 'owed' | 'back' | undefined, string, string][])
+];
+for (const [st, fate, here, track] of HINTS) {
+  const is = [trackerHint(st, t, true, fate), trackerHint(st, t, true, fate, true)];
+  ok(`електронний, ${st}, гроші: ${fate ?? 'невідомо'}`, is[0] === (here && t(here)) && is[1] === (track && t(track)), is.join(' | '));
+}
+ok('посилки гроші підказки не міняють', ORDER_STATUSES.every((s) => (['paid', 'owed', 'back'] as const).every((f) => trackerHint(s, t, false, f, true) === trackerHint(s, t))));
 
 /* ---------- Крокомір ---------- */
 

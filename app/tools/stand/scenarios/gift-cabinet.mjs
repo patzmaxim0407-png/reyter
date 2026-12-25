@@ -1,8 +1,9 @@
 import { NP_PRICE } from '../carriers.mjs';
-import { askCard, buyCard, BUYER, flat, goToBank, grn, payCreate } from './steps.mjs';
+import { askCard, buyCard, cert, BUYER, flat, goToBank, grn, payCreate } from './steps.mjs';
 import { press, ready, sleep, spoil, tally } from '../gift-steps.mjs';
 
 export default {
+  limit: 300_000,
   title: 'кабінет: числа після повторної оплати, доставка у відділенні, списання з кабінету',
   size: 'phone',
   async run(s, t) {
@@ -110,18 +111,64 @@ export default {
     await page.waitText('Готуємо ваш сертифікат');
     t.ok('сплачена купівля: не «після оплати»', !(await card(gift.num)).includes('після оплати'), await card(gift.num));
 
+    const unpaid = await askCard(s, 700);
+    const was = (await db.list('orders')).find((o) => o.num === gift.num);
+    await db.set('orders/' + unpaid.num, { ...was, num: unpaid.num, status: 'confirmed' });
+    await cabinet(unpaid.num);
+    await t.until('кабінет, підтверджена й не сплачена: «після оплати»', async () => (await card(unpaid.num)).includes('Сертифікат оформимо після оплати'));
+
     /* --- відстеження електронного: три кроки, а не шлях посилки --- */
     const phone = BUYER.phone;
-    const key = await page.eval(`(async () => {
-      const raw = ${JSON.stringify(gift.num)} + '|' + ${JSON.stringify(phone.replace(/\D/g, '').slice(-9))};
+    const keyOf = (num) => page.eval(`(async () => {
+      const raw = ${JSON.stringify(num)} + '|' + ${JSON.stringify(phone.replace(/\D/g, '').slice(-9))};
       const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
       return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('').slice(0, 40);
     })()`);
-    await db.set('tracking/' + key, {
-      num: gift.num, date: new Date().toISOString(), status: 'done', total: 750, ttn: '', carrier: '', city: '', log: [],
+    const key = await keyOf(gift.num);
+    const track = (status, num = gift.num, at = key) => db.set('tracking/' + at, {
+      num, date: new Date().toISOString(), status, total: 750, ttn: '', carrier: '', city: '', log: [],
       items: [{ name: 'Подарунковий сертифікат', size: '', qty: 1 }]
     });
+    const find = async (en = false) => {
+      await page.open((en ? '/en' : '') + '/track?num=' + gift.num);
+      await page.fill('#trkPhone', phone);
+      await page.clickOn('form.form-grid button');
+      await page.waitText(gift.num);
+    };
+    const hint = () => page.eval("document.querySelector('.tracker__hint')?.innerText || ''");
+    const said = async (what, status, words) => {
+      await track(status);
+      for (const en of [false, true]) {
+        await find(en);
+        await t.until(`${what}, ${en ? 'en' : 'uk'}`, async () => (await hint()) === words[en ? 1 : 0]);
+        await page.shotBoth(`відстеження, ${what}, ${en ? 'en' : 'uk'}`);
+      }
+    };
     await page.eval('localStorage.clear()');
+    const quiet = () => [s.telegram.length, s.mails.length, s.meta.length].join();
+    const before = quiet();
+    await said('сплачено, нове', 'new', ['Оплату отримано. Готуємо ваш сертифікат.', 'Payment received. We are preparing your gift card.']);
+    await said('сплачено, підтверджено', 'confirmed', ['Готуємо сертифікат — скоро надішлемо', 'We are preparing the gift card and will send it soon']);
+    t.eq('чотири пошуки: Telegram, листи й Meta мовчать', quiet(), before);
+    t.ok('коду на сторінці немає', !(await page.eval('document.documentElement.innerHTML')).includes((await cert(s, gift.num)).code));
+    const host = new URL((await db.get('settings/public')).workerUrl).host;
+    const unsure = ['Якщо ви вже оплатили — готуємо сертифікат. Якщо ще ні — почнемо після оплати', 'If you have already paid, we are preparing your gift card. If not, we will start after payment'];
+    await page.mute(host);
+    await said('воркер мовчить', 'confirmed', unsure);
+    await page.mute(host, false);
+    await s.worker.admin({ type: 'pay-refund', invoiceId: gift.invoiceId });
+    await said('повернуто', 'confirmed', ['Кошти за цим замовленням повернуто.', 'This order has been refunded.']);
+    const owed = await askCard(s, 700);
+    const oweKey = await keyOf(owed.num);
+    await track('confirmed', owed.num, oweKey);
+    for (const [L, words] of [['', 'Сертифікат оформимо після оплати'], ['/en', 'We prepare the gift card after payment']]) {
+      await page.open(L + '/track?num=' + owed.num);
+      await page.fill('#trkPhone', phone);
+      await page.clickOn('form.form-grid button');
+      await t.until(`не сплачено, підтверджено${L}`, async () => (await hint()) === words);
+      await page.shotBoth('відстеження, не сплачено' + (L ? ', en' : ', uk'));
+    }
+    await track('done');
     await page.open('/track?num=' + gift.num);
     await page.fill('#trkPhone', phone);
     await page.clickOn('form.form-grid button');

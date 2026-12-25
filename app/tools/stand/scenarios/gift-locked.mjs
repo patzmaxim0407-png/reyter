@@ -1,5 +1,5 @@
 import { buyCard, enterCode, flat, settled } from './steps.mjs';
-import { books, press, ready, sleep } from '../gift-steps.mjs';
+import { books, press, ready, sleep, spoil } from '../gift-steps.mjs';
 
 /* Поки «Надсилаємо…», на екрані те, на що людина погодилась. */
 export default {
@@ -66,6 +66,18 @@ export default {
     await other.kill();
     await fresh();
 
+    /* --- «до вмісту» лишило якір в адресі: «Надсилаємо…» однаково видно --- */
+    code = await buyCard(s, price * 2);
+    await ready(s, { code });
+    await page.eval(`history.replaceState(history.state, '', '#main-content')`);
+    await page.eval(`(() => { const see = () => { const e = document.querySelector('.checkout-leaving'); if (e) requestAnimationFrame(() => requestAnimationFrame(() => { if (e.isConnected) (window.__leaving ||= []).push(Math.round(e.getBoundingClientRect().top)); })); }; new MutationObserver(see).observe(document.body, { subtree: true, childList: true }); })()`);
+    await spoil(page, 'gift-take', 'late');
+    await press(page);
+    await page.waitUrl('/thanks', 40_000);
+    const leaving = JSON.parse(await page.eval('JSON.stringify(window.__leaving || [])'));
+    t.ok('з якорем в адресі: «Надсилаємо…» на екрані', leaving.length > 0 && leaving.every((y) => y > 0 && y < 700), leaving.join());
+    await fresh();
+
     /* --- останнє використання промокоду забрала інша людина --- */
     const promo = (usedCount) => db.set('promos/LAST', { active: true, type: 'percent', value: 10, scope: 'all', usageLimit: 1, usedCount, startsAt: '', endsAt: '' });
     await page.login({ email: 'member@example.com' });
@@ -78,9 +90,12 @@ export default {
     await slow(3000);
     await press(page);
     await sleep(1800);
+    await page.eval(`(() => { const seen = window.__sums = []; new MutationObserver(() => { const x = [...document.querySelectorAll('[role=alert]')].map((e) => e.innerText).join(); if (x && seen.at(-1) !== x) seen.push(x); }).observe(document.body, { subtree: true, childList: true, characterData: true }); })()`);
     await promo(1);
     await page.waitText('натисніть ще раз', 25_000).catch(() => {});
     t.ok('знижку відхилено: нова сума й прохання погодитись', (await alerts()).includes(`закриває ${price} грн`), (await page.url()) + ' ' + (await alerts()));
+    await sleep(500);
+    t.eq('знижку відхилено: сума одразу остаточна, без миті зі старою', await page.eval('window.__sums.length'), 1);
     t.eq('знижку відхилено: ще нічого не записано й не списано', JSON.stringify([(await books(s, code)).orders, (await books(s, code)).spent]), '[0,0]');
     await page.shotBoth('знижку відхилено');
     await press(page).catch(() => {});

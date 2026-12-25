@@ -28,8 +28,9 @@ import type { Lang } from './types';
 export type CodeInput = { kind: 'gift' | 'promo'; code: string; maybe?: string };
 
 /* «RG» набирають і кирилицею, а вставляють разом із підписом:
-   «Код: RG-… на 1000 грн». Шукаємо код усередині. */
-const HEAD = /(?<![\p{L}\p{N}])(?:[RР][GГ]|PГ)/iu;
+   «Код: RG-… на 1000 грн». Шукаємо код усередині.
+   Без (?<!…): Safari до 16.4 на такому виразі падає. */
+const HEAD = /(?:^|[^\p{L}\p{N}])(?:[RР][GГ]|PГ)/iu;
 const BODY = /^[^\p{L}\p{N}]*((?:[\p{L}\p{N}][^\p{L}\p{N}]*){9}[\p{L}\p{N}])(?:[^\p{L}\p{N}]|[RР][GГ]|$)/iu;
 
 export function readCode(raw: string): CodeInput | null {

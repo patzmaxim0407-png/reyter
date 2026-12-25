@@ -87,3 +87,44 @@ export async function reprice(s, price) {
   const products = unwrap(r.fields.products).map((x) => (x.id === s.product.id ? { ...x, price } : x));
   await s.db.setRaw('published/catalog', { ...r.fields, products: wrap(products) });
 }
+
+/** База відмовляє в промокоді, поки замовлення летить, а доставку за
+ *  новими цінами рахуємо повільно: кнопка каже, чого чекаємо, повідомлення
+ *  одне й одразу з остаточною сумою. Форма вже заповнена. */
+export async function refusedWhileCounting(s, t, name, { code, due, dearer = 10 }) {
+  const { page, db } = s;
+  const promo = (usedCount) => db.set('promos/LAST', { active: true, type: 'percent', value: 10, scope: 'all', usageLimit: 1, usedCount, startsAt: '', endsAt: '' });
+  await promo(0);
+  await enterCode(s, code);
+  await page.waitText('До сплати');
+  await enterCode(s, 'LAST');
+  await page.waitText('застосовано');
+  await until('доставку перераховано', () => page.eval("!document.querySelector('.checkout-ship')?.innerText.includes('Рахуємо') && !document.querySelector('.btn--order').disabled"), { timeout: 30_000 });
+  await sleep(7500);
+  await page.eval(`(() => {
+    const real = window.fetch;
+    window.fetch = async (u, i) => { const r = await real(u, i); if (String(i?.body || '').includes('"pay-create"')) await new Promise((ok) => setTimeout(ok, 3000)); return r; };
+    const log = window.__said = [];
+    const see = () => {
+      const x = [document.querySelector('.btn--order')?.innerText, document.querySelector('.btn--order')?.disabled, [...document.querySelectorAll('.checkout-form [role=alert]')].map((e) => e.innerText).join()];
+      if (JSON.stringify(log.at(-1)?.slice(1)) !== JSON.stringify(x)) log.push([Math.round(performance.now()), ...x]);
+    };
+    new MutationObserver(see).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+  })()`);
+  await press(page);
+  await sleep(1800);
+  // dearer: на нову ціну перевізника ще не питали; 0 — тариф уже відомий
+  await promo(1);
+  await reprice(s, s.product.price + dearer);
+  await page.waitText('натисніть ще раз', 40_000);
+  await sleep(500);
+  await reprice(s, s.product.price);
+  const log = await page.eval('window.__said');
+  log.forEach((x, i) => t.note(`${(log[i + 1]?.[0] ?? x[0]) - x[0]} мс: «${x[1]}»${x[2] ? ', вимкнена' : ''} · «${x[3]}»`));
+  const sending = log.findIndex((x) => /Надсилаємо/.test(x[1]));
+  const told = log.findIndex((x) => x[3]);
+  t.ok(`${name}: поки рахуємо, кнопка це каже й вимкнена`, told > sending && log.slice(sending + 1, told).some((x) => /Рахуємо доставку/.test(x[1])) && log.slice(sending, told).every((x) => x[2]));
+  t.eq(`${name}: повідомлення одне`, new Set(log.map((x) => x[3]).filter(Boolean)).size, 1);
+  t.ok(`${name}: сума остаточна`, log[told][3].replace(/\s/g, '').includes(`досплати${due}грн`), log[told][3]);
+  t.ok(`${name}: фокус на кнопці`, await page.eval("document.activeElement?.matches('.btn--order')"), await page.eval("document.activeElement?.outerHTML.slice(0, 120)"));
+}

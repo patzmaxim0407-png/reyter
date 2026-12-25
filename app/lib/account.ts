@@ -90,11 +90,7 @@ function currentIndex(steps: StatusInfo[], status: string | null | undefined): n
 
 /* Електронний сертифікат нікуди не їде: пакування й посилки в
    нього немає, тож кроків три і підказки свої. */
-const ONLINE_HINTS: Partial<Record<OrderStatus, string>> = {
-  new: 'giftpay.stNew',
-  confirmed: 'giftpay.stConfirmed',
-  done: 'giftpay.stDone'
-};
+const ONLINE_STEPS: readonly OrderStatus[] = ['new', 'confirmed', 'done'];
 
 /** Менеджер міг за звичкою поставити «Пакуємо» — для покупця це
  *  однаково «готуємо сертифікат». */
@@ -113,7 +109,7 @@ export function trackerSteps(
 ): TrackerStep[] {
   if (status === 'cancelled') return [];
 
-  const steps = pathSteps(t).filter((s) => !online || ONLINE_HINTS[s.id]);
+  const steps = pathSteps(t).filter((s) => !online || ONLINE_STEPS.includes(s.id));
   const idx = currentIndex(steps, online ? onlineStatus(status) : status);
   return steps.map((s, i) => ({
     id: s.id,
@@ -126,11 +122,19 @@ export function trackerSteps(
 /** Рядок під крокоміром: чого чекати на поточному кроці.
  *  У скасованого замовлення кроків немає, тож підказка заміняє
  *  собою весь крокомір — як і в старому кабінеті. */
-/** paid — гроші точно прийшли: сторінка відстеження цього не знає. */
-export function trackerHint(status: string | null | undefined, t: Translate, online = false, paid = false): string {
+/** Про гроші електронного кажемо лише те, що відповів банк: fate немає —
+ *  слова правдиві і до оплати, і після.
+ *  alone — відстеження: про повернення там більше ніде не сказано. */
+export function trackerHint(status: string | null | undefined, t: Translate, online = false, fate?: OrderFate, alone = false): string {
   if (status === 'cancelled') return t('st.cancelledFull');
-  if (online && paid && onlineStatus(status) === 'new') return t('giftpay.stNewPaid');
-  if (online) return t(ONLINE_HINTS[onlineStatus(status)] ?? 'giftpay.stNew');
+  if (online) {
+    const st = onlineStatus(status);
+    if (st === 'done') return t('giftpay.stDone');
+    if (fate === 'back') return alone ? t('pay.back') : '';
+    if (fate === 'owed') return t('giftpay.stNew');
+    if (!fate) return t('giftpay.stUnsure');
+    return t(st === 'new' ? 'giftpay.stNewPaid' : 'giftpay.stConfirmed');
+  }
 
   const steps = pathSteps(t);
   return steps[currentIndex(steps, status)].hint;

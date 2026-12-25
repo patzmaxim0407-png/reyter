@@ -1313,10 +1313,17 @@
    Код із 14 знаків не має ламатись посеред групи, а хрестик на
    бейджі — вимагати влучання нігтем. */
 .checkout-code,
-.promo__badge b,
+.promo__badge .is-whole,
 .account__stat dd,
 .paybox b {
   white-space: nowrap;
+}
+
+/* Промокод буває й на 24 знаки: без переносу він розпирає сторінку */
+.promo__badge b:not(.is-whole),
+.checkout-summary > .is-off > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* Окрім доставки: доки міста немає, там стоїть ціла підказка, і без
@@ -1879,8 +1886,20 @@
   flex-wrap: wrap;
 }
 
-.order-card__num {
+/* Номер — цілим; статус, коли поруч тісно, йде під нього */
+.order-card__num > span {
   white-space: nowrap;
+}
+
+.order-card__num > span:first-child {
+  margin-right: 0.5rem;
+}
+
+.order-card__num > .order-card__status {
+  margin-left: 0;
+}
+
+.order-card__num {
   font-weight: 800;
   font-size: 0.95rem;
   color: var(--c-blue-ink);

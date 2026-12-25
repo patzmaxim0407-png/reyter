@@ -123,6 +123,21 @@ export default {
     t.ok('і куплене раніше — теж', (await cards()).includes(code));
     await page.eval('localStorage.clear()');
 
+    /* --- «Лише дізнатися залишок»: одразу поле, а не верх сторінки --- */
+    const seen = () => page.eval("(() => { const r = document.querySelector('#gift-check input')?.getBoundingClientRect(); return !!r && r.top > 60 && r.bottom < innerHeight; })()");
+    await page.login(olena);
+    await wallet();
+    await page.click('Додати сертифікат');
+    await page.click('Лише дізнатися залишок');
+    await page.waitUrl('/gift#gift-check');
+    await sleep(1500);
+    t.ok('із кабінету: поле залишку на екрані', await seen());
+    await page.open('/robots.txt').catch(() => {});
+    await page.open('/gift#gift-check');
+    await sleep(1500);
+    t.ok('за посиланням: поле залишку на екрані', await seen());
+    await page.eval('localStorage.clear()');
+
     /* --- закритий --- */
     const sold = (await cert(s, third)).orderNum;
     await s.worker.admin({ type: 'gift-set', op: 'block', orderNum: sold, note: 'перевірка' });

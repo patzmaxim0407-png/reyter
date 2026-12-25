@@ -16,6 +16,7 @@ import { uah } from '@/lib/catalog';
 function Badge({
   at,
   code,
+  whole,
   note,
   more,
   sum,
@@ -25,6 +26,8 @@ function Badge({
   /** Сюди стає фокус, коли код щойно застосували. */
   at: RefObject<HTMLDivElement | null>;
   code: string;
+  /** Код сертифіката не ламаємо; промокод буває довший за телефон. */
+  whole?: boolean;
   note: string;
   more?: string;
   /** Готовий рядок суми. */
@@ -36,7 +39,7 @@ function Badge({
   return (
     <div className="promo promo--on" ref={at} tabIndex={-1} role="group" aria-label={[code, note, more, '−' + sum].filter(Boolean).join(', ')}>
       <div className="promo__badge">
-        <b>{code}</b>
+        <b className={whole ? 'is-whole' : undefined}>{code}</b>
         <span>{note}</span>
         {more ? <span>{more}</span> : null}
       </div>
@@ -140,6 +143,7 @@ export default function PromoField({
         <Badge
           at={giftAt}
           code={gift.code}
+          whole
           more={gift.present}
           note={t('giftpay.applied').replace('{sum}', uah(gift.left, lang))}
           sum={uah(gift.off, lang)}

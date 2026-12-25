@@ -5,7 +5,9 @@ import { useLang } from './LangProvider';
 import OrderCard, { type OrderView } from './OrderCard';
 import { useToast } from './Toasts';
 import { copyText } from '@/lib/copy';
+import { loadNotifySettings } from '@/lib/firebase';
 import { isGiftBuy } from '@/lib/gift';
+import { orderPaid } from '@/lib/pay';
 import { trackFind, type TrackFailReason } from '@/lib/track';
 
 /* Відстеження без акаунта.
@@ -58,6 +60,7 @@ export default function TrackForm({
     }
 
     const o = res.order;
+    const online = isGiftBuy(o) && !o.carrier;
     setFound({
       num: o.num,
       date: o.date,
@@ -72,11 +75,26 @@ export default function TrackForm({
         parts: i.parts
       })),
       // везти нічого — сертифікат електронний
-      online: isGiftBuy(o) && !o.carrier,
+      online,
+      alone: true,
       where: [o.carrier, o.city].filter(Boolean).join(', ')
     });
     setWhy('');
     setState('found');
+
+    /* Сплачену купівлю від несплаченої сам запис не відрізняє. Картка на
+       відповідь не чекає, а мовчання лишає нейтральний рядок. */
+    if (!online || o.status === 'done' || o.status === 'cancelled') return;
+    const settings = (await loadNotifySettings()) as { workerUrl?: string } | null;
+    const money = await orderPaid(String(settings?.workerUrl || ''), o.num);
+    if (!money.ok && !money.gone) return;
+    setFound((now) =>
+      now?.num !== o.num
+        ? now
+        : money.gone
+          ? { ...now, moved: true }
+          : { ...now, fate: money.paid ? 'paid' : money.refunded ? 'back' : 'owed' }
+    );
   }
 
   return (

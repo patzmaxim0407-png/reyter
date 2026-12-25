@@ -1,6 +1,6 @@
 'use client';
 
-import { trackerHint, trackerSteps } from '@/lib/account';
+import { trackerHint, trackerSteps, type OrderFate } from '@/lib/account';
 import { useLang } from './LangProvider';
 
 /* Крокомір доставки. Порожній список кроків означає скасоване
@@ -9,17 +9,20 @@ import { useLang } from './LangProvider';
 export default function Tracker({
   status,
   online,
-  paid
+  fate,
+  alone
 }: {
   status?: string | null;
   /** Електронний сертифікат: без пакування й посилки. */
   online?: boolean;
-  /** Гроші точно прийшли. */
-  paid?: boolean;
+  /** Що з грошима; немає — не знаємо. */
+  fate?: OrderFate;
+  /** Поруч про гроші нічого більше не сказано. */
+  alone?: boolean;
 }) {
   const { t } = useLang();
   const steps = trackerSteps(status, t, online);
-  const hint = trackerHint(status, t, online, paid);
+  const hint = trackerHint(status, t, online, fate, alone);
 
   if (!steps.length) return <div className="tracker tracker--cancelled">{hint}</div>;
 

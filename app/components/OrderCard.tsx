@@ -41,6 +41,8 @@ export interface OrderView {
   moved?: boolean;
   /** Що з грошима; немає — ще не знаємо. */
   fate?: OrderFate;
+  /** Відстеження: про гроші каже лише рядок під крокоміром. */
+  alone?: boolean;
 }
 
 function human(date: string | undefined, lang: string) {
@@ -107,7 +109,7 @@ export default function OrderCard({
     <article className="order-card">
       <div className="order-card__head">
         <span className="order-card__num">
-          №{o.num}
+          <span>№{o.num}</span>
           {showStatus && !o.moved ? (
             <span
               className={
@@ -126,7 +128,7 @@ export default function OrderCard({
       {o.moved ? (
         <div className="tracker tracker--moved">{t('acc.moved')}</div>
       ) : showStatus ? (
-        <Tracker status={st} online={o.online} paid={o.fate === 'paid'} />
+        <Tracker status={st} online={o.online} fate={o.fate} alone={o.alone} />
       ) : null}
 
       {showStatus && o.ttn ? (

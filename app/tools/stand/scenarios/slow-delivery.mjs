@@ -1,5 +1,6 @@
 import { NP_PRICE } from '../carriers.mjs';
-import { fillCheckout, putInCart } from './steps.mjs';
+import { buyCard, fillCheckout, putInCart } from './steps.mjs';
+import { refusedWhileCounting } from '../gift-steps.mjs';
 
 /** Тариф приходить із затримкою, решта Нової Пошти — як завжди. */
 const slow = (page, ms, cost) => page.eval(`(() => {
@@ -18,6 +19,7 @@ const slow = (page, ms, cost) => page.eval(`(() => {
 export default {
   title: 'перевізник відповідає повільно, а людина тисне одразу',
   size: 'phone',
+  limit: 300_000,
   async run(s, t) {
     const { page, db, bank, product } = s;
     const sum = () => page.money('.checkout-summary .sum');
@@ -84,5 +86,17 @@ export default {
     const later = await sameEverywhere('при отриманні', product.price);
     t.eq('при отриманні: доставки в сумі немає', later.shipping, 0);
     t.ok('при отриманні: перевізника не чекали', Date.now() - at < 4500, `${Date.now() - at} мс`);
+
+    /* --- знижку відхилено, а доставку ще рахуємо --- */
+    await page.login({ email: 'member@example.com' });
+    await putInCart(s);
+    await fillCheckout(s);
+    await slow(page, 3000, 140);
+    await refusedWhileCounting(s, t, 'знижку відхилено', { code: await buyCard(s, product.price * 2), due: 140 });
+    await page.shotBoth('знижку відхилено, доставку перераховано');
+    await page.eval('localStorage.clear()');
+    await putInCart(s);
+    await fillCheckout(s);
+    await refusedWhileCounting(s, t, 'знижку відхилено, тариф відомий', { code: await buyCard(s, product.price * 2), due: NP_PRICE, dearer: 0 });
   }
 };

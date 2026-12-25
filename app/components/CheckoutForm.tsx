@@ -1,7 +1,7 @@
 'use client';
 
 import { flushSync } from 'react-dom';
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLang } from './LangProvider';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -370,8 +370,10 @@ export default function CheckoutForm() {
   /* Умови промокоду перевіряємо заново на кожну зміну кошика:
      прибрали товар — і код із порогом суми більше не діє.
      Без цього знижка лишалась би намальованою, а база її
-     не визнала б уже при відправці. */
-  useEffect(() => {
+     не визнала б уже при відправці.
+     Саме до кадру: інакше «Сума змінилась…» показує — і зчитувач
+     читає — спершу стару суму, а за мить нову. */
+  useLayoutEffect(() => {
     if (!promo) return;
     const res = promoCheck(promo, cart.forPromo(c), null, user?.email ?? '', whoNow());
     if (res.ok) {
@@ -758,12 +760,14 @@ export default function CheckoutForm() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agreed, shipWait, giftBusy]);
 
+  /* Нову суму назвемо, коли й доставку перераховано: доти кнопка чекає */
+  const waiting = !!agreed || (!!bad?.sum && shipWait);
   /* Поки надсилали, кнопка була вимкнена й фокус загубила: після відмови
      він вертається, щоб «натисніть ще раз» спрацювало й з клавіатури. */
-  const working = sending || giftBusy || !!agreed;
+  const working = sending || giftBusy || waiting;
   const worked = useRef(false);
   useEffect(() => {
-    if (sending || agreed) worked.current = true;
+    if (sending || waiting) worked.current = true;
     if (working || !worked.current) return;
     worked.current = false;
     // хибне поле адреси забере фокус саме
@@ -771,7 +775,7 @@ export default function CheckoutForm() {
     if (document.activeElement === document.body) orderRef.current?.focus({ preventScroll: true });
     // bad — із того самого кадру, що й кінець надсилання
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [working, sending, agreed]);
+  }, [working, sending, waiting]);
 
   /* Ціни перечитали з бази, а з рахунком вони однаково не зійшлись:
      тоді погоджуємо числа воркера. */
@@ -1903,15 +1907,15 @@ export default function CheckoutForm() {
         <p className="only-heard" role="status">
           {heard ? t('giftpay.' + heard).replace('{sum}', uah(toPay, lang)) : ''}
         </p>
-        {bad ? (
+        {bad && !(bad.sum && shipWait) ? (
           <p className="promo__hint is-err" role="alert">
             {badText}
           </p>
         ) : null}
 
         <div className="checkout-go">
-          <button ref={orderRef} className="btn btn--primary btn--order" type="submit" disabled={!canSubmit || !!agreed}>
-            {agreed ? t('dlv.wait') : giftBusy ? t('giftpay.checking') : sending ? t('cart.sending') : t(covered ? 'giftpay.confirm' : 'cart.submit')}
+          <button ref={orderRef} className="btn btn--primary btn--order" type="submit" disabled={!canSubmit || waiting}>
+            {waiting ? t('dlv.wait') : giftBusy ? t('giftpay.checking') : sending ? t('cart.sending') : t(covered ? 'giftpay.confirm' : 'cart.submit')}
           </button>
           <p className="pinfo__order-note">
             <Hold on={sending}>

@@ -18,10 +18,16 @@ import { useEffect } from 'react';
    чверть секунди на очах у людини.
    ============================================================ */
 
-export default function PageTop({ ready = true }: { ready?: boolean }) {
+export default function PageTop({ ready = true, anchor = false }: {
+  ready?: boolean;
+  /** Сюди ведуть посилання з якорем: його місце важливіше за верх.
+   *  Не скрізь: «до вмісту» лишає #main-content на кожній сторінці. */
+  anchor?: boolean;
+}) {
   useEffect(() => {
+    if (anchor && window.location.hash) return;
     window.scrollTo({ top: 0, behavior: 'instant' });
-  }, [ready]);
+  }, [ready, anchor]);
 
   return null;
 }

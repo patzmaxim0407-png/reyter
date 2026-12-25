@@ -1,5 +1,5 @@
-import { BUYER } from './steps.mjs';
-import { press, sleep } from '../gift-steps.mjs';
+import { BUYER, buyCard } from './steps.mjs';
+import { press, refusedWhileCounting, sleep } from '../gift-steps.mjs';
 
 /* Довідник Nova Post — підставний; тариф відповідає через sessionStorage.ms. */
 const POST = `{
@@ -18,6 +18,7 @@ const POST = `{
 export default {
   title: 'доставка за кордон: калькулятор відповідає 6 с і 21 с',
   size: 'phone',
+  limit: 300_000,
   async run(s, t) {
     const { page, bank, product } = s;
     const sum = () => page.money('.checkout-summary .sum');
@@ -57,5 +58,11 @@ export default {
     t.eq('21 с: точна замість таблиці', await sum(), product.price + 860);
     t.ok('21 с: «орієнтовно» зникло', !(await page.has('орієнтовно')));
     await paid('21 с', product.price + 860);
+
+    /* --- знижку відхилено, а калькулятор ще думає --- */
+    await page.login({ email: 'member@example.com' });
+    await fill(6000);
+    await page.waitText('860 грн', 15_000);
+    await refusedWhileCounting(s, t, 'за кордон, знижку відхилено', { code: await buyCard(s, product.price * 2), due: 860 });
   }
 };

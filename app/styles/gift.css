@@ -170,6 +170,24 @@
   }
 }
 
+/* Chromium 94–104 не знає cqw — міряємо від екрана */
+@supports not (width: 1cqw) {
+  @media (max-width: 980px) {
+    .gift-art__sum {
+      padding-inline: 1.2vw;
+      font-size: calc(3.7vw * var(--fit));
+    }
+
+    .gift-art__name {
+      font-size: calc(4.2vw * var(--fit));
+    }
+
+    .gift-banner__pill {
+      font-size: 2.4vw;
+    }
+  }
+}
+
 /* ---------- Сторінка ---------- */
 
 .gift-page {

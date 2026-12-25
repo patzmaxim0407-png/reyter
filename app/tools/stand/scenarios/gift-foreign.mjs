@@ -70,7 +70,8 @@ export default {
     t.note(rows.join(' → '));
     await page.width(320);
     await sleep(300);
-    t.eq('320: номер замовлення в один рядок', await page.eval("Math.round(document.querySelector('.order-card__num').getClientRects()[0].height / parseFloat(getComputedStyle(document.querySelector('.order-card__num')).lineHeight || 24)) <= 1"), true);
+    t.eq('320: номер замовлення в один рядок', await page.eval("document.querySelector('.order-card__num > span').getClientRects().length"), 1);
+    t.ok('320: статус у межах картки', await page.eval("[...document.querySelectorAll('.order-card')].every((c) => c.querySelector('.order-card__status').getBoundingClientRect().right <= c.getBoundingClientRect().right - 8)"));
     await page.shot('свій код, 320');
     t.eq('гроші ніхто не чіпав', (await cert(s, code)).left, price * 2);
   }

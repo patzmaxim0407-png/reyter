@@ -291,6 +291,15 @@ const form = read('components/GiftForm.tsx');
 for (const what of ['name', 'tel', 'email'])
   ok(`автозаповнення: ${what} отримувача — окремо від покупця`, form.includes(`autoComplete="section-receiver ${what}"`));
 
+/* Chromium 94–104 не знає cqw: кожному розміру тексту — запасний. Коду на
+   картці його не треба: успадкований вміщається й на 320 px. */
+for (const css of ['styles/gift.css', 'styles/wallet.css']) {
+  const all = read(css);
+  const spare = all.split('@supports not (width: 1cqw)').slice(1).map((x) => x.split('\n}\n')[0]).join();
+  const names = [...all.matchAll(/([^{}]+)\{[^{}]*font-size:[^;]*cqw[^{}]*\}/g)].map((m) => m[1].replace(/\/\*[^]*?\*\//g, '').trim());
+  same(`${css}: без cqw текст теж має розмір`, names.filter((n) => n !== '.wallet-card__code span' && !spare.includes(n + ' {')), []);
+}
+
 if (failed) {
   console.log(`\n${failed} перевірок не пройшло`);
   process.exit(1);

@@ -247,6 +247,13 @@
   font-size: min(2.5rem, calc((100cqw - 2.5rem) / (var(--digits) * 0.85 + 0.3)));
 }
 
+/* Chromium 94–104 не знає cqw */
+@supports not (width: 1cqw) {
+  .wallet-card__field b {
+    font-size: 1.75rem;
+  }
+}
+
 /* Імʼя — над білою лінією, як на сертифікаті */
 .wallet-card__name {
   display: flex;
@@ -1149,7 +1156,7 @@
 @container wallet (min-width: 520px) {
   .gift-offer__cert {
     display: grid;
-    grid-template-columns: 190px minmax(0, 1fr) auto;
+    grid-template-columns: minmax(190px, max-content) minmax(0, 1fr) auto;
     row-gap: 0;
   }
 
