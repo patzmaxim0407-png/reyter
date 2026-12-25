@@ -1,0 +1,1220 @@
+/* ============================================================
+   REYTER — сертифікати в кабінеті й в оформленні
+   ------------------------------------------------------------
+   Папір той самий, що на банері: синє поле #1C4D9F і обличчя
+   (public/img/gift/wallet-faces.svg — з оригіналу власника, лінії
+   під написами домальовані). Стан видно з паперу:
+   синій — свій, ним платять; конверт — куплений у подарунок;
+   блідий — порожнє місце (код, підказка, збій); сірий — не діє.
+
+   Розміри тексту — в rem: хто збільшив шрифт у телефоні, збільшив
+   його й на папері.
+   ============================================================ */
+
+/* Чорнило: 0 — чистий бланк, поки список іде; 1 — вписано */
+@property --ink {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 1;
+}
+
+.wallet,
+.gift-offer {
+  --paper-blue: #1c4d9f;
+  --lap: 16px; /* на стільки папірці в стосі заходять один на одного */
+  container: wallet / inline-size;
+}
+
+.wallet__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---------- Папір ---------- */
+
+.wallet-paper {
+  position: relative;
+  isolation: isolate;
+  border-radius: var(--radius);
+  background: var(--paper-blue);
+  color: #fff;
+}
+
+.wallet-paper::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: url('/img/gift/wallet-faces.svg') var(--at, 0 100%) / auto max(296px, 100%) repeat-x;
+  opacity: var(--lines, 0.055);
+  pointer-events: none;
+}
+
+.wallet-sum {
+  white-space: nowrap;
+}
+
+.wallet-sum b {
+  font-family: var(--font-unbounded-thin), var(--font-display);
+  font-weight: 300;
+  letter-spacing: -0.03em;
+}
+
+/* «UAH» стоїть перед числом, і пробіл між ними завузький */
+:lang(en) .wallet-sum b {
+  margin-left: 0.12em;
+}
+
+.wallet-icon {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  transition: transform var(--t-fast);
+}
+
+.wallet-label {
+  display: grid;
+  place-items: center;
+}
+
+.wallet-label > span {
+  grid-area: 1 / 1;
+}
+
+.wallet-label.is-busy > :first-child,
+.wallet-label:not(.is-busy) > :last-child {
+  visibility: hidden;
+}
+
+.wallet-brand {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* Тісно (320 px, великий шрифт) — поступається логотип, а не слова */
+.wallet-brand img {
+  flex: 0 1 84px;
+  min-width: 0;
+  height: auto;
+}
+
+.wallet-brand span {
+  font-size: 0.75rem;
+  line-height: 1.1;
+  letter-spacing: 0.03em;
+  text-align: right;
+  text-transform: uppercase;
+}
+
+.wallet-brand b {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.875rem;
+  letter-spacing: 0.07em;
+}
+
+/* Посилання й тихі дії. Дотику вистачає всюди */
+.wallet-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-weight: 600;
+  color: var(--c-blue);
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+}
+
+.wallet-link:focus-visible,
+.wallet__tool:focus-visible {
+  position: relative;
+  z-index: 1; /* папірець поруч рамки не закриє */
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+/* Запас для пальця тут заходить на сусідній рядок, а рамка обводить лише написане */
+.wallet-off__code:focus-visible,
+.gift-offer--hint .wallet-link:focus-visible {
+  position: relative;
+  outline: none;
+}
+
+.wallet-off__code:focus-visible::after,
+.gift-offer--hint .wallet-link:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: var(--ring);
+  border: 2px solid currentColor;
+  border-radius: 8px;
+}
+
+/* ---------- Відкритий сертифікат ---------- */
+
+/* Сторінка догортається до картки, а згори липка шапка з гірляндою */
+.wallet-card {
+  scroll-margin: calc(var(--header-h) + env(safe-area-inset-top, 0px) + 28px) 0 20px;
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-hover);
+}
+
+.wallet-card:focus {
+  outline: none;
+}
+
+.wallet-card:focus-visible:not([data-quiet]) {
+  outline: 3px solid var(--c-blue);
+  outline-offset: 3px;
+}
+
+.wallet-card__body {
+  display: grid;
+  padding: 18px;
+}
+
+.wallet-card__money {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1px 10px;
+  margin-top: 16px;
+}
+
+.wallet-card__label {
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.wallet-card__spent {
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+/* Поле із сумою — те саме, що на сертифікаті. Коли частину витрачено, його нижній
+   край стає рівнем: увесь край — номінал, яскраве — залишок */
+.wallet-card__field {
+  container-type: inline-size;
+  position: relative;
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  height: 3.875rem;
+  margin-top: 5px;
+  padding-inline: 14px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.26);
+}
+
+.wallet-card__field.is-part::before,
+.wallet-card__field.is-part::after {
+  content: '';
+  position: absolute;
+  inset: auto auto 0 0;
+  width: 100%;
+  height: 4px;
+  background: rgba(6, 27, 60, 0.42);
+}
+
+.wallet-card__field.is-part::after {
+  width: max(10px, calc(var(--part) * 100%));
+  background: currentColor;
+  animation: wallet-drain 0.9s var(--ease-out) 0.15s backwards;
+}
+
+.wallet-card__field .wallet-sum {
+  position: relative;
+  font-size: 1.1875rem;
+}
+
+/* 899 999 грн і на 320 px лишаються в полі цілими */
+.wallet-card__field b {
+  font-size: min(2.5rem, calc((100cqw - 2.5rem) / (var(--digits) * 0.85 + 0.3)));
+}
+
+/* Імʼя — над білою лінією, як на сертифікаті */
+.wallet-card__name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 12px;
+  margin-top: 14px;
+  padding-bottom: 6px;
+  border-bottom: 1.5px solid currentColor;
+  font-size: 0.8125rem;
+  line-height: 1.3;
+}
+
+.wallet-card__name b {
+  font-size: 1.1875rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.wallet-card__name.is-mid b {
+  font-size: 1.0625rem;
+}
+
+.wallet-card__name.is-long b {
+  font-size: 0.9375rem;
+}
+
+.wallet-card__name small {
+  flex: 1 0 100%;
+  font-size: 0.875rem;
+}
+
+.wallet-card__code {
+  container-type: inline-size;
+}
+
+.wallet-card__code button {
+  width: calc(100% + 16px);
+  min-height: 50px;
+  margin-inline: -8px;
+  padding-inline: 8px;
+  border-radius: 12px;
+  text-align: left;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* Дільник — ширина найширшого коду, RG-WWWWW-MMMMM */
+.wallet-card__code span {
+  font-size: min(1.25rem, calc(100cqw / 12.8));
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+}
+
+.wallet-card__code button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -5px;
+}
+
+.wallet-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wallet-card .btn--sm,
+.wallet-blank .btn--sm {
+  min-height: 46px;
+}
+
+.wallet-paper .btn--light {
+  box-shadow: 0 4px 14px rgba(6, 27, 60, 0.28);
+}
+
+.wallet-card .btn--ghost {
+  border-color: rgba(255, 255, 255, 0.55);
+  color: #fff;
+}
+
+.wallet-paper .btn:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+/* ---------- Конверт: куплений у подарунок ---------- */
+
+.is-gift .wallet-card {
+  color: var(--c-blue-ink);
+  box-shadow: none;
+  filter: drop-shadow(0 1px 3px rgba(6, 43, 92, 0.1)) drop-shadow(0 14px 22px rgba(6, 43, 92, 0.12));
+}
+
+.wallet-envelope {
+  position: relative;
+  height: 78px;
+  padding: 8px 16px 0;
+  clip-path: inset(0 0 -2px);
+}
+
+/* Відгорнутий клапан */
+.wallet-envelope::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 20px;
+  background: #e2d7c0;
+  clip-path: polygon(0 100%, 7% 0, 93% 0, 100% 100%);
+}
+
+.wallet-envelope__card {
+  height: 100%;
+  padding: 13px 14px 0;
+  border-radius: 10px 10px 0 0;
+}
+
+.wallet-envelope > svg {
+  position: absolute;
+  inset: auto 0 -1px;
+  width: 100%;
+  height: 25px;
+  fill: var(--c-cream-dark);
+  filter: drop-shadow(0 -1px 2px rgba(6, 27, 60, 0.28));
+}
+
+.is-gift .wallet-card__body {
+  position: relative;
+  padding-top: 0;
+  border-radius: 0 0 var(--radius) var(--radius);
+  background: var(--c-cream-dark);
+}
+
+.is-gift .wallet-card__name {
+  margin-top: 6px;
+}
+
+.is-gift .wallet-card__money {
+  margin-top: 12px;
+}
+
+/* Не зовсім біле: біле на кремовому читається як поле, куди вписують */
+.is-gift .wallet-card__field {
+  background: rgba(255, 255, 255, 0.55);
+  box-shadow: inset 0 0 0 1px rgba(6, 43, 92, 0.18);
+}
+
+.is-gift .wallet-card__field.is-part::before {
+  background: rgba(6, 43, 92, 0.16);
+}
+
+.is-gift .wallet-card__actions > * {
+  flex: 1 0 100%;
+}
+
+.wallet-card__actions,
+.wallet-ask {
+  scroll-margin-block: calc(var(--header-h) + 28px) 24px;
+}
+
+.wallet-card__self {
+  justify-content: center;
+  margin-bottom: -8px;
+  font-size: 0.88rem;
+  color: inherit;
+}
+
+/* Запитання стає рівно на місце посилання */
+.wallet-ask {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1.5px solid rgba(6, 43, 92, 0.22);
+}
+
+.wallet-ask p {
+  flex: 1 0 100%;
+  margin-bottom: 4px;
+  font-size: 0.94rem;
+  font-weight: 600;
+  line-height: 1.4;
+  text-wrap: pretty;
+}
+
+/* Відступи вужчі за звичні: на 360 px обидві кнопки стоять поруч */
+.wallet-card__actions .btn,
+.wallet-ask .btn {
+  flex: 1 1 auto;
+  padding-inline: 10px;
+}
+
+.wallet-card .wallet-ask .btn {
+  border-color: rgba(6, 43, 92, 0.42);
+  color: var(--c-blue-ink);
+}
+
+/* ---------- Стос ---------- */
+
+.wallet-pile {
+  display: grid;
+}
+
+.wallet-pile > li {
+  position: relative;
+  animation: wallet-in 0.5s var(--ease-out) backwards;
+}
+
+.wallet-pile > .is-under + li {
+  margin-top: calc(var(--lap) * -1);
+}
+
+/* Відкритий вийнято зі стосу: навколо нього повітря */
+.wallet-pile > .is-open:not(:first-child),
+.wallet-pile > .is-open + li {
+  margin-top: 14px;
+}
+
+.wallet-pile h3 {
+  font: inherit;
+}
+
+.wallet-edge {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 20px;
+  align-items: baseline;
+  column-gap: 10px;
+  width: 100%;
+  padding: 9px 16px 11px 18px;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  text-align: left;
+  transition: transform var(--t-fast);
+}
+
+.is-under > h3 > .wallet-edge {
+  padding-bottom: calc(9px + var(--lap));
+}
+
+/* Світлий зріз і тінь: папірець лежить зверху, а не зливається */
+.is-under + li .wallet-edge {
+  box-shadow: 0 -1px 0 rgba(255, 255, 255, 0.4), 0 -8px 18px -6px rgba(6, 27, 60, 0.42);
+}
+
+/* …на кремовому та сама тінь брудна */
+.is-under.is-gift + li .wallet-edge {
+  box-shadow: 0 -1px 0 rgba(255, 255, 255, 0.7), 0 -5px 12px -5px rgba(84, 62, 20, 0.3);
+}
+
+/* Кожен край дивиться іншими очима */
+.wallet-edge { --at: 16px -126px; }
+.wallet-pile > :nth-child(4n + 2) .wallet-edge { --at: -30px -21px; }
+.wallet-pile > :nth-child(4n + 3) .wallet-edge { --at: -85px -216px; }
+.wallet-pile > :nth-child(4n) .wallet-edge { --at: -85px -100px; }
+
+.wallet-edge .wallet-sum {
+  grid-column: 1 / 3;
+  font-size: 0.875rem;
+  line-height: 1.35;
+}
+
+.wallet-edge .wallet-sum b {
+  font-size: 1.25rem;
+}
+
+.wallet-edge__name {
+  grid-row: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wallet-edge__note {
+  grid-row: 2;
+  white-space: nowrap;
+}
+
+.wallet-edge .wallet-icon {
+  grid-area: 1 / 3 / 3;
+  align-self: center;
+}
+
+/* Рамка — всередині видимої частини: сусідні папірці її не закриють */
+.wallet-edge:focus-visible {
+  outline: none;
+}
+
+.wallet-edge:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border: 2px solid currentColor;
+  border-radius: 12px;
+}
+
+.is-under .wallet-edge:focus-visible::after {
+  bottom: calc(var(--lap) + 3px);
+}
+
+/* Заклеєний конверт */
+.is-gift .wallet-edge {
+  position: relative;
+  border-radius: var(--radius);
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 316 26' preserveAspectRatio='none'%3E%3Cpath d='M5 0 146 19.6Q158 22.6 170 19.6L311 0' fill='%23EADFC9' stroke='%23D8C9AA' stroke-width='1.4'/%3E%3C/svg%3E") 0 0 / 100% 26px no-repeat var(--c-cream-dark);
+  color: var(--c-blue-ink);
+}
+
+/* Під останнім — ще кілька країв: стос не закінчився */
+:is(.wallet-pile, .gift-offer) .wallet-edge.wallet-edge--more {
+  --below: #163f86;
+  --deeper: #11336d;
+  grid-template-columns: minmax(0, 1fr) 20px;
+  align-items: center;
+  min-height: 48px;
+  margin-bottom: 10px;
+  font-weight: 600;
+  box-shadow: 0 -1px 0 rgba(255, 255, 255, 0.4), 0 -8px 18px -6px rgba(6, 27, 60, 0.42), 0 5px 0 -1px var(--below), 0 10px 0 -3px var(--deeper);
+}
+
+.is-gift .wallet-edge.wallet-edge--more {
+  --below: #e2d7c0;
+  --deeper: #d2c4a6;
+}
+
+.wallet-edge--more .wallet-icon {
+  grid-area: 1 / 2;
+}
+
+/* ---------- Блідий папірець ---------- */
+
+.wallet-blank,
+.gift-offer--hint {
+  --lines: 0.55;
+  background: #eaf0fa;
+  color: var(--c-blue-ink);
+}
+
+.wallet-blank {
+  padding: 18px;
+}
+
+.wallet-blank h3 {
+  font-size: 1.02rem;
+  line-height: 1.35;
+  text-wrap: balance;
+}
+
+.wallet-blank > p {
+  margin-top: 4px;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: #4f5463;
+  text-wrap: pretty;
+}
+
+.wallet-blank > .btn {
+  margin-top: 14px;
+}
+
+/* На папірці тінь кнопки коротша: довга брудить його край */
+.is-gift .btn--primary,
+.wallet-blank .btn--primary {
+  box-shadow: 0 4px 12px rgba(1, 74, 173, 0.22);
+}
+
+.wallet-blank .btn:focus-visible {
+  outline-color: var(--c-blue);
+}
+
+.wallet-form {
+  display: grid;
+  margin-bottom: 0;
+}
+
+.wallet-blank > p + .wallet-form {
+  margin-top: 14px;
+}
+
+/* Підпис і поле — як «Номінал» із сумою на сертифікаті */
+.wallet-form label {
+  margin-bottom: 6px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: inherit;
+}
+
+.wallet-form input {
+  min-width: 0;
+  min-height: 54px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.wallet-form input::placeholder {
+  font-weight: 400;
+  color: #6b7180;
+}
+
+.wallet-form .btn {
+  margin-top: 8px;
+}
+
+.wallet-form__answer {
+  font-size: 0.86rem;
+  line-height: 1.45;
+  color: #127038;
+  text-wrap: pretty;
+}
+
+.wallet-form__answer:not(:empty) {
+  margin-block: 7px 4px;
+}
+
+.wallet-form__answer.is-bad,
+.wallet-resend .is-bad {
+  color: var(--c-red);
+}
+
+/* Під формою — куди піти, коли код не той, немає його чи не треба */
+.wallet-blank > .wallet-link,
+.wallet-blank__foot {
+  font-size: 0.88rem;
+}
+
+.wallet-blank > .wallet-link,
+.wallet-blank > .wallet-blank__foot {
+  margin-block: 6px -10px;
+}
+
+.wallet-resend {
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+
+.wallet-resend p {
+  color: #127038;
+  text-wrap: pretty;
+}
+
+.wallet-resend p:not(:empty) {
+  margin-bottom: 6px;
+}
+
+.wallet-resend + .wallet-form {
+  margin-top: 8px;
+}
+
+/* ---------- Сірий папірець ---------- */
+
+.wallet-off {
+  --lines: 0.45;
+  padding: 11px 18px 12px;
+  background: #e8ebf0;
+  color: #4c5262;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.wallet-off .wallet-sum {
+  font-size: 0.875rem;
+}
+
+.wallet-off .wallet-sum b {
+  font-size: 1.25rem;
+}
+
+.wallet-off p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 12px;
+}
+
+.wallet-off p > :last-child {
+  white-space: nowrap;
+}
+
+/* Закритий: єдиний, про який треба щось сказати */
+.wallet-off.is-closed {
+  padding-bottom: 4px;
+}
+
+.is-closed .wallet-sum + span {
+  font-weight: 600;
+}
+
+.is-closed .wallet-link {
+  padding-block: 5px;
+  text-wrap: balance;
+}
+
+/* Дотик до коду копіює його — вставити в повідомлення. Запас для пальця
+   заходить угору, на рядок без дій, і папірець не розсуває */
+.wallet-off__code {
+  --ring: 14px -6px -4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 44px;
+  margin-top: -18px;
+  padding-top: 18px;
+  color: var(--c-blue-ink);
+}
+
+.wallet-off__code .wallet-icon {
+  width: 17px;
+  height: 17px;
+}
+
+.wallet__terms ~ .wallet-off,
+.wallet-off + .wallet-off {
+  margin-top: 14px;
+}
+
+/* ---------- Навколо паперу ---------- */
+
+.wallet__terms,
+.wallet__mail {
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--c-muted);
+  text-wrap: pretty;
+}
+
+.wallet__terms {
+  margin-top: 12px;
+}
+
+/* Кожне речення — окремим рядком, а де є місце — поруч */
+.wallet__terms span {
+  display: inline-block;
+  text-wrap: balance;
+}
+
+.wallet__terms ~ .wallet-blank,
+.wallet-off ~ .wallet-blank,
+.wallet-blank + .wallet-pile,
+.wallet-blank + .wallet-off {
+  margin-top: 16px;
+}
+
+.wallet__tools {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  column-gap: 8px;
+}
+
+.wallet__tool {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 48px;
+  margin-inline: -8px;
+  padding-inline: 4px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--c-blue);
+}
+
+/* Тут попереду слово, а не іконка: у власному рядку воно стоїть рівно */
+.wallet__tool--quiet {
+  margin-left: -4px;
+  color: var(--c-muted);
+}
+
+.wallet__tool.is-on .wallet-icon {
+  transform: rotate(135deg);
+}
+
+.wallet__tool--quiet.is-on .wallet-icon {
+  transform: rotate(180deg);
+}
+
+.wallet__used {
+  display: grid;
+  gap: 8px;
+}
+
+.wallet__used[hidden] {
+  display: none;
+}
+
+/* Під тим, що розгорнули, — повітря */
+.wallet__add ~ *,
+.wallet__used:not([hidden]) ~ * {
+  margin-top: 12px;
+}
+
+.wallet__wait {
+  min-height: 48px;
+  font-size: 0.9rem;
+  line-height: 48px;
+  color: var(--c-muted);
+  animation: wallet-in 0.3s var(--ease-out) 0.4s backwards;
+}
+
+.wallet__promos {
+  margin-top: 22px;
+}
+
+.wallet__promos > h2 {
+  margin-bottom: 14px;
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--c-blue-ink);
+}
+
+/* Промокодів немає: під сертифікатом вистачить двох рядків без іконки */
+.wallet__promos .empty-state {
+  padding: 0;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  text-align: left;
+  text-wrap: pretty;
+}
+
+.wallet__promos .empty-state svg {
+  display: none;
+}
+
+.wallet__promos .empty-state strong {
+  font-size: 0.94rem;
+}
+
+.wallet > :has(> .empty-state) + .wallet__tail :is(.wallet__tools, .wallet__mail) {
+  justify-content: center;
+  column-gap: 24px;
+  text-align: center;
+}
+
+@container wallet (max-width: 300px) {
+  .wallet__tool {
+    font-size: 0.8rem;
+  }
+}
+
+/* ---------- Поки список іде ----------
+   Минулого разу тут були папірці — вони лежать одразу, тої самої висоти,
+   тільки чисті. Приходить список, і написи проступають: ні промокоди
+   внизу, ні самі папірці з місця не рушають. */
+
+.wallet__certs {
+  transition: --ink 0.32s var(--ease-out);
+}
+
+.wallet__certs.is-ghost {
+  --ink: 0;
+}
+
+.wallet__certs :is(
+  .wallet-card__spent,
+  .wallet-card__field > .wallet-sum,
+  .wallet-card__name > *,
+  .wallet-card__code,
+  .wallet-card__actions,
+  .wallet-edge > *,
+  .wallet-off > *,
+  .wallet__terms,
+  .wallet__tools,
+  .wallet__mail
+) {
+  opacity: var(--ink);
+}
+
+.is-still .wallet-pile > li {
+  animation: none;
+}
+
+/* Тут уперше: чекаємо на список, але не довше за 0,6 с. Це не рух, тож
+   «Менше руху» його не скасовує */
+.wallet > .is-held {
+  animation: wallet-hold 0.6s step-end !important;
+}
+
+/* ---------- Ширше: сертифікат лежачи, як справжній ---------- */
+
+@container wallet (min-width: 520px) {
+  .wallet-card__body {
+    grid-template-columns: 1fr 1fr;
+    align-items: end;
+    column-gap: 24px;
+    padding: 22px 24px;
+  }
+
+  .wallet-card__body > .wallet-brand,
+  .wallet-ask {
+    grid-column: 1 / -1;
+  }
+
+  .wallet-ask .btn {
+    flex: none;
+    padding-inline: 20px;
+  }
+
+  .wallet-card__code {
+    align-self: start;
+    margin-top: 12px;
+  }
+
+  .wallet-card__actions {
+    margin-top: 14px;
+  }
+
+  .is-gift .wallet-card__body {
+    padding-top: 6px;
+  }
+
+  .wallet-blank {
+    padding: 22px 24px;
+  }
+
+  .wallet-form {
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 10px;
+  }
+
+  .wallet-form label,
+  .wallet-form__answer {
+    grid-column: 1 / -1;
+  }
+
+  .wallet-form__answer {
+    grid-row: 3;
+  }
+
+  .wallet-form .btn {
+    margin-top: 0;
+    padding-inline: 28px;
+  }
+
+  .wallet-off {
+    padding-inline: 24px;
+  }
+
+  /* Клапан пологіший: на широкому краї він різав би імʼя */
+  .is-gift .wallet-edge {
+    background-size: 100% 13px;
+  }
+
+  /* Край — в один рядок, імʼя під імʼям відкритого */
+  .wallet-edge {
+    grid-template-columns: 50% minmax(0, 1fr) auto 20px;
+    padding-inline: 24px 20px;
+  }
+
+  .wallet-edge .wallet-sum {
+    grid-area: 1 / 1;
+  }
+
+  .wallet-edge__name {
+    grid-area: 1 / 2;
+  }
+
+  .wallet-edge__note {
+    grid-area: 1 / 3;
+  }
+
+  .wallet-edge .wallet-icon {
+    grid-area: 1 / 4;
+    margin-top: 4px;
+  }
+}
+
+/* ---------- Оформлення ---------- */
+
+.gift-offer {
+  margin-top: 14px;
+}
+
+/* Чий — рядком на всю ширину, під ним сума й кнопка, нижче наслідок */
+.gift-offer__cert {
+  --at: 16px -126px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 12px 14px 12px 16px;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
+.gift-offer__cert:not(:last-child) {
+  padding-bottom: calc(12px + var(--lap));
+}
+
+.gift-offer__cert + li {
+  --at: -30px -21px;
+  margin-top: calc(var(--lap) * -1);
+}
+
+.gift-offer__cert + .gift-offer__cert {
+  box-shadow: 0 -1px 0 rgba(255, 255, 255, 0.4), 0 -8px 18px -6px rgba(6, 27, 60, 0.42);
+}
+
+.gift-offer__name,
+.gift-offer__effect {
+  flex: 1 0 100%;
+}
+
+.gift-offer__name {
+  overflow-wrap: anywhere;
+}
+
+/* Імʼя не ділиться між рядками, коли вміщається в один, а довге ділиться порівну */
+.gift-offer__name b {
+  display: inline-block;
+  text-wrap: balance;
+}
+
+/* На екрані наслідок під кнопкою, а зчитувач чує його перед нею */
+.gift-offer__effect {
+  order: 1;
+  text-wrap: balance;
+}
+
+/* Росте сума, а не кнопка: поруч кнопка лишається своєї ширини, а коли
+   899 999 грн скидає її в новий рядок — займає його весь */
+.gift-offer__cert > .wallet-sum {
+  flex: 999 0 auto;
+  font-size: 0.9375rem;
+  line-height: 1.3;
+}
+
+.gift-offer__cert > .wallet-sum b {
+  font-size: 1.5rem;
+}
+
+.gift-offer .btn {
+  flex: 1 0 auto;
+  min-height: 44px;
+  padding-inline: 14px;
+}
+
+.gift-offer .btn.is-busy {
+  opacity: 0.85;
+  box-shadow: none;
+}
+
+/* Напис — рівно під написами на папері вище */
+.gift-offer__more > .wallet-edge.wallet-edge--more {
+  padding-inline: 16px 14px;
+}
+
+.gift-offer__foot {
+  padding-block: 11px 3px;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--c-muted);
+}
+
+.gift-offer--hint {
+  padding: 13px 16px 14px;
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
+.gift-offer--hint b {
+  display: block;
+  text-wrap: balance;
+}
+
+/* Посеред речення: пальцю вистачає, а рядки не розсунуто */
+.gift-offer--hint .wallet-link {
+  --ring: 8px -5px;
+  min-height: 0;
+  margin-block: -13px;
+  padding-block: 13px;
+}
+
+/* 320 px */
+@container wallet (max-width: 290px) {
+  .gift-offer__cert {
+    column-gap: 8px;
+    padding-inline: 14px 12px;
+  }
+
+  .gift-offer__more > .wallet-edge.wallet-edge--more {
+    padding-inline: 14px 12px;
+  }
+
+  .gift-offer__cert > .wallet-sum b {
+    font-size: 1.3125rem;
+  }
+
+  .gift-offer .btn {
+    padding-inline: 10px;
+    font-size: 0.8125rem;
+  }
+}
+
+@container wallet (min-width: 520px) {
+  .gift-offer__cert {
+    display: grid;
+    grid-template-columns: 190px minmax(0, 1fr) auto;
+    row-gap: 0;
+  }
+
+  .gift-offer__cert > .wallet-sum {
+    grid-area: 1 / 1 / 3;
+  }
+
+  .gift-offer__name {
+    grid-area: 1 / 2;
+  }
+
+  .gift-offer__effect {
+    grid-area: 2 / 2;
+  }
+
+  .gift-offer .btn {
+    grid-area: 1 / 3 / 3;
+  }
+}
+
+/* ---------- Наведення й рух ---------- */
+
+@media (hover: hover) {
+  .wallet-edge:hover {
+    transform: translateY(-3px);
+  }
+
+  .wallet-card__code button:hover {
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .is-gift .wallet-card__code button:hover {
+    background: rgba(6, 43, 92, 0.05);
+  }
+
+  .wallet-card .btn--ghost:hover {
+    border-color: #fff;
+    color: #fff;
+    background: rgba(255, 255, 255, 0.1);
+  }
+}
+
+@keyframes wallet-hold {
+  from {
+    visibility: hidden;
+  }
+}
+
+@keyframes wallet-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+/* Рівень повний — і спадає до залишку: видно, що частину вже витрачено */
+@keyframes wallet-drain {
+  from {
+    width: 100%;
+  }
+}
+
+/* Загальне правило в base.css рух скорочує, але затримку лишає: рівень
+   спершу показав би повну суму, а тоді стрибнув */
+@media (prefers-reduced-motion: reduce) {
+  .wallet-card__field.is-part::after {
+    animation: none;
+  }
+}

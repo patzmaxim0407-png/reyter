@@ -1452,6 +1452,13 @@
   color: var(--c-muted);
 }
 
+/* Місце під повний код: поки список сертифікатів у дорозі, видно
+   лише кінець, і рядок потім не переламується. */
+.order-card__money .checkout-code {
+  display: inline-block;
+  min-width: 9.4em;
+}
+
 .order-card__money dd {
   margin: 0;
   white-space: nowrap;
@@ -1872,6 +1879,7 @@
 }
 
 .order-card__num {
+  white-space: nowrap;
   font-weight: 800;
   font-size: 0.95rem;
   color: var(--c-blue-ink);

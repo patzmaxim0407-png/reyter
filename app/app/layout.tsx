@@ -6,6 +6,7 @@ import '../styles/components.css';
 import '../styles/modal.css';
 import '../styles/app.css';
 import '../styles/gift.css';
+import '../styles/wallet.css';
 import Toasts from '@/components/Toasts';
 
 const inter = Inter({ subsets: ['latin', 'cyrillic'], variable: '--font-inter', display: 'swap' });
@@ -16,7 +17,7 @@ const unbounded = Unbounded({
   display: 'swap'
 });
 /* Тонкі цифри суми на подарунковому сертифікаті. Без preload: вони
-   є лише на головній і на /gift, решті сторінок їх не вантажимо. */
+   є лише біля сертифікатів, решті сторінок їх не вантажимо. */
 const unboundedThin = Unbounded({
   subsets: ['latin'],
   weight: '300',

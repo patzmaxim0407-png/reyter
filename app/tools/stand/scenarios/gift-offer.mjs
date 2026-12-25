@@ -1,4 +1,4 @@
-import { BUYER, buyCard, enterCode, goToBank, settled } from './steps.mjs';
+import { BUYER, buyCard, enterCode, flat, goToBank, settled } from './steps.mjs';
 import { press, ready, sleep, tally } from '../gift-steps.mjs';
 
 /* Відповіді gift-mine і gift-keep — підставні, за spec-5.md: тут
@@ -37,7 +37,7 @@ export default {
     const answer = (a) => page.eval(`sessionStorage.setItem('answer', ${JSON.stringify(JSON.stringify(a))}); sessionStorage.removeItem('asked')`);
     const asked = async (type) => JSON.parse(await page.eval("sessionStorage.getItem('asked') || '[]'")).filter((x, _, all) => x.type === type && x.page === all.at(-1).page);
     const cert = (code, left, more = {}) => ({ code, nominal: left, left, state: 'active', toName: 'Олена', kind: 'print', paid: 1, mine: true, ...more });
-    const offered = () => page.eval("document.querySelectorAll('.gift-offer button').length");
+    const offered = () => page.eval("document.querySelectorAll('.gift-offer__cert button').length");
     const clean = () => page.eval("localStorage.removeItem('reyter:cart'); localStorage.removeItem('reyter:gift'); localStorage.removeItem('reyter:orders')");
 
     /* --- гість: телефон отримувача --- */
@@ -45,7 +45,7 @@ export default {
     await page.open('/checkout');
     await answer({ phone: BUYER.phone.slice(-9) });
     await ready(s);
-    await page.waitText('На цей номер є подарунковий сертифікат');
+    await page.waitText('На номер із кроку 1 є подарунковий сертифікат');
     await page.shotBoth('підказка за телефоном');
     await sleep(1500);
     const first = await asked('gift-mine');
@@ -53,16 +53,16 @@ export default {
     t.eq('гість: про пошту питали раз', first.filter((x) => x.email).length, 1);
     t.ok('гість: токена не слали', first.every((x) => !x.idToken));
     await page.fill('#coPhone', '+38067111223');
-    t.ok('номер змінили: підказки одразу немає', !(await page.has('На цей номер є')));
+    t.ok('номер змінили: підказки одразу немає', !(await page.has('На номер із кроку 1 є')));
     await page.fill('#coPhone', '+380501112233');
     await sleep(1500);
-    t.ok('інший номер: підказки немає', !(await page.has('На цей номер є')));
+    t.ok('інший номер: підказки немає', !(await page.has('На номер із кроку 1 є')));
     await page.fill('#coPhone', BUYER.phone);
-    await page.waitText('На цей номер є подарунковий сертифікат');
+    await page.waitText('На номер із кроку 1 є подарунковий сертифікат');
     t.eq('недописаний номер запиту не дає', (await asked('gift-mine')).filter((x) => x.phone).length, 3);
     await enterCode(s, code);
     await page.waitText('До сплати');
-    t.ok('код застосовано: підказки немає', !(await page.has('На цей номер є')));
+    t.ok('код застосовано: підказки немає', !(await page.has('На номер із кроку 1 є')));
     t.eq('гість: у кабінет нічого не додаємо', (await asked('gift-keep')).length, 0);
     await press(page);
     await page.waitUrl('/thanks', 20_000);
@@ -80,6 +80,8 @@ export default {
     t.eq('пропонуємо два своїх', await offered(), 2);
     t.ok('подарунок для іншої не пропонуємо', !(await page.has('9 000')) && !(await page.has('RG-22222')));
     t.ok('сам не застосувався', !(await page.has('До сплати')));
+    const near = flat(await page.text('.gift-offer'));
+    t.ok('сказано, на скільки вистачить', near.includes('лишиться 500 грн') && near.includes('Зменшить суму на 600 грн'), near);
     await page.shotBoth('пропозиція');
     await page.clickOn('.gift-offer button');
     await page.waitText('До сплати');

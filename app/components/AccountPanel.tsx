@@ -157,18 +157,25 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
   const [promos, setPromos] = useState<Promo[] | null>(null);
   /* Телефон — лише для підказки «на ваш номер є сертифікат». Хмарний
      профіль певніший: у памʼяті браузера міг лишитись чужий. */
-  const [phone, setPhone] = useState('');
+  const [profile, setProfile] = useState<{ uid: string; phone: string } | null>(null);
   useEffect(() => {
-    setPhone('');
     if (!user) return;
+    const { uid } = user;
     let alive = true;
-    void fb.loadCloudProfile(user.uid).then((p) => {
-      if (alive) setPhone(String(p?.phone || ''));
+    const know = (phone: string) => alive && setProfile({ uid, phone });
+    /* База мовчить — сертифікати без телефону кращі за жодних. */
+    const timer = setTimeout(() => know(''), 4000);
+    void fb.loadCloudProfile(uid).then((p) => {
+      clearTimeout(timer);
+      know(String(p?.phone || ''));
     });
     return () => {
       alive = false;
+      clearTimeout(timer);
     };
   }, [user]);
+  // null — ще не знаємо: інакше підказка прийшла б другою відповіддю й зсунула промокоди
+  const phone = !user ? '' : profile?.uid === user.uid ? profile.phone : null;
   /* Непідтверджену пошту воркер із токена не бере — кажемо самі, і
      він відповідає лише «на неї є сертифікат». Щойно підтвердили —
      пошта звідси зникає, і це саме по собі перечитує картки. */
@@ -560,6 +567,7 @@ export default function AccountPanel({ c }: { c: Catalogue }) {
               online={online}
               rows={rows}
               mode={mode}
+              codes={wallet.certs}
               onPaid={(num, sum) => {
                 setPaid((v) => ({ ...v, [num]: sum }));
                 // щойно списали з сертифіката — залишок уже інший

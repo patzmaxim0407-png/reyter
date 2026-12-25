@@ -52,6 +52,12 @@ export function walletCover(c: Pick<WalletCert, 'left'>, goods: number): { off: 
 export const walletPut = (certs: readonly WalletCert[], one: WalletCert): WalletCert[] =>
   walletSort([one, ...certs.filter((c) => c.code !== one.code)]);
 
+/** Коди в тексті, яких ця людина не має серед своїх, — лише впізнати
+ *  за кінцем. Замовлення могли оплатити чужим сертифікатом, вписавши
+ *  її пошту, а повний код — це гроші. */
+export const walletHide = (text: string, certs: readonly WalletCert[] | null): string =>
+  text.replace(/RG-[0-9A-Z]{5}-[0-9A-Z]{5}/g, (code) => (certs?.some((c) => c.code === code) ? code : 'RG-…' + code.slice(-3)));
+
 /* ---------- Лист підтвердження ---------- */
 
 /** '' — лист пішов, 'often' — забагато спроб, 'off' — решта. */

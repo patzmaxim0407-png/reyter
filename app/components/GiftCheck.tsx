@@ -5,19 +5,12 @@ import { useRouter } from 'next/navigation';
 import { useLang } from './LangProvider';
 import { useToast } from './Toasts';
 import { keepQuietly } from './useWallet';
+import { say, WHY, type Why } from './WalletPaper';
 import * as fb from '@/lib/firebase';
 import { uah } from '@/lib/catalog';
-import { giftCheck, type GiftCheckReason, type GiftChecked } from '@/lib/gift-api';
-import { readCode } from '@/lib/gift-checkout';
+import { giftCheck, type GiftChecked } from '@/lib/gift-api';
+import { findCode, whyNot } from '@/lib/gift-checkout';
 import { giftSaveCode } from '@/lib/promo';
-
-const WHY: Readonly<Record<GiftCheckReason, string>> = {
-  shape: 'gift.codeShape',
-  missing: 'gift.codeMissing',
-  blocked: 'gift.codeBlocked',
-  empty: 'gift.codeEmpty',
-  '': 'gift.codeFail'
-};
 
 /* «Уже маєте сертифікат?» — код, залишок і одна кнопка, щоб піти
    за покупками. Самі гроші спише оформлення. */
@@ -28,33 +21,32 @@ export default function GiftCheck() {
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [found, setFound] = useState<GiftChecked | null>(null);
-  const [bad, setBad] = useState('');
+  const [bad, setBad] = useState<Why | ''>('');
   const input = useRef<HTMLInputElement>(null);
   // відповідь на попередній код не має зʼявитись під новим
   const seq = useRef(0);
 
-  function fail(key: string) {
-    setBad(key);
+  function fail(why: Why) {
+    setBad(why);
     input.current?.focus();
   }
 
   async function check() {
     if (busy) return;
     // вставляють і з підписом, і без «RG-» — як в оформленні
-    const read = readCode(code);
-    const clean = (read?.kind === 'gift' ? read.code : read?.maybe) || '';
+    const clean = findCode(code);
     setFound(null);
     setBad('');
     // недописаний код видно й без воркера
-    if (!clean) return fail('gift.codeShape');
+    if (!clean) return fail(whyNot(code));
     const my = ++seq.current;
     setBusy(true);
     const settings = (await fb.loadNotifySettings()) as { workerUrl?: string } | null;
     const res = await giftCheck(String(settings?.workerUrl || ''), clean);
     setBusy(false);
     if (my !== seq.current) return;
-    if (!res.valid) return fail(WHY[res.reason]);
-    if (!res.left) return fail('gift.codeEmpty');
+    if (!res.valid) return fail(res.reason || 'off');
+    if (!res.left) return fail('empty');
     setCode(clean);
     setFound(res);
   }
@@ -92,7 +84,6 @@ export default function GiftCheck() {
               autoComplete="off"
               autoCapitalize="characters"
               spellCheck={false}
-              maxLength={200}
               onChange={(e) => {
                 seq.current++;
                 setCode(e.target.value);
@@ -100,12 +91,12 @@ export default function GiftCheck() {
                 setBad('');
               }}
             />
-            <button className="btn btn--ghost" type="submit" disabled={busy || !code.trim()}>
+            <button className="btn btn--ghost" type="submit" disabled={busy}>
               {busy ? t('promo.checking') : t('gift.check')}
             </button>
           </div>
           {bad ? (
-            <p className="gift-err" id="giftCodeErr" role="alert">{t(bad)}</p>
+            <p className="gift-err" id="giftCodeErr" role="alert">{say(WHY[bad], lang)}</p>
           ) : null}
         </div>
       </form>

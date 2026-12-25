@@ -17,6 +17,7 @@ import { giftBuyOf } from '@/lib/gift';
 import { payAgainOrder, shipLaterLine, type PayAgainOrder } from '@/lib/gift-checkout';
 import type { Catalogue } from '@/lib/catalog';
 import type { Lang, OrderItem } from '@/lib/types';
+import { walletHide, type WalletCert } from '@/lib/wallet';
 
 /* ============================================================
    Історія замовлень
@@ -128,6 +129,7 @@ export default function OrdersTab({
   online,
   rows,
   mode,
+  codes,
   onPaid,
   onGone,
   onFate
@@ -140,6 +142,8 @@ export default function OrdersTab({
      та два різні числа на одному екрані. */
   rows: Row[] | null;
   mode: OrdersMode;
+  /** Сертифікати цієї людини: лише їхні коди показуємо повністю. */
+  codes: readonly WalletCert[] | null;
   onPaid: (num: string, sum: { off: number; due: number }) => void;
   onGone: (num: string) => void;
   onFate: (num: string, fate?: OrderFate) => void;
@@ -184,6 +188,12 @@ export default function OrdersTab({
   const note =
     mode === 'cloud' ? 'acc.ordersNote' : mode === 'down' ? 'acc.cloudDown' : 'acc.ordersLocalNote';
 
+  /* Оплата бере справжній код з o.pay — ховаємо лише те, що видно. */
+  const shown = (o: Row): Row => {
+    const gift = o.money?.gift;
+    return gift ? { ...o, money: { ...o.money!, gift: { ...gift, code: walletHide(gift.code, codes) } } } : o;
+  };
+
   return (
     <>
       {/* Примітку показуємо й на порожньому списку: «база не
@@ -195,7 +205,7 @@ export default function OrdersTab({
         rows.map((o, i) => (
           <OrderCard
             key={o.num + i}
-            o={['done', 'cancelled'].includes(o.status || '') ? o : { ...o, later: o.shipLater[lang] }}
+            o={['done', 'cancelled'].includes(o.status || '') ? shown(o) : { ...shown(o), later: o.shipLater[lang] }}
             showStatus={mode === 'cloud'}
             pay={
               /* Показуємо на всіх станах: у «Новому» це кнопка
@@ -221,7 +231,7 @@ export default function OrdersTab({
             }
             // сертифікат у кошик не покладеш — його купують на своїй сторінці
             onRepeat={o.pay.buy ? undefined : () => repeat(o)}
-            onCopy={o.message ? () => void copy(o.message ?? '', toast, t) : undefined}
+            onCopy={o.message ? () => void copy(walletHide(o.message ?? '', codes), toast, t) : undefined}
             onCopyTtn={() => void copy(o.ttn ?? '', toast, t)}
           />
         ))

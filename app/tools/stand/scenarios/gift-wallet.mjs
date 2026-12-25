@@ -11,12 +11,13 @@ export default {
     const olena = { email: 'olena@example.com', uid: 'uid-olena', name: 'Олена' };
     const buyer = { email: BUYER.email, uid: 'uid-buyer', name: BUYER.name };
     const promo = (code, email) => db.set('promos/' + code, { active: true, type: 'percent', value: 10, scope: 'all', usageLimit: 0, usedCount: 0, startsAt: '', endsAt: '', email });
-    const cards = () => page.eval("[...document.querySelectorAll('.wallet-cert')].map((e) => e.dataset.code).join()");
+    const cards = () => page.eval("[...document.querySelectorAll('.wallet-pile > li')].map((e) => e.dataset.code).join()");
     const card = async (code) => flat(await page.eval(`document.querySelector('[data-code="${code}"]')?.innerText || ''`));
     const stat = async () => flat(await page.eval("[...document.querySelectorAll('.account__stat--accent dd'), document.querySelector('#acctab-promos .account__tab-count')].map((e) => e?.innerText).join('|')"));
     const wallet = async () => {
       await page.open('/account?tab=promos');
-      await page.waitText('Додати сертифікат');
+      // список прийшов: доти кнопки або немає, або вона з бланками
+      await t.until('список завантажився', () => page.eval("!!document.querySelector('.wallet__tool') && !document.querySelector('.is-ghost')"));
     };
 
     /* --- купила собі, увійшовши --- */
@@ -44,13 +45,13 @@ export default {
     t.eq('і той самий, що в реєстрі', await left(s, code), 1000 - price);
 
     /* --- «Застосувати»: порожній кошик — у каталог, повний — в оформлення --- */
-    await page.click('Застосувати', { within: '.wallet-cert' });
+    await page.click('Застосувати', { within: '.wallet-card' });
     await page.waitUrl('/#catalog');
     t.eq('код чекає оформлення', await page.eval("localStorage.getItem('reyter:gift')"), code);
     await page.eval(`localStorage.setItem('reyter:cart', ${JSON.stringify(JSON.stringify([{ id: s.product.id, size: s.product.sizes[0], qty: 1 }]))})`);
     await wallet();
     await page.waitText(code);
-    await page.click('Застосувати', { within: '.wallet-cert' });
+    await page.click('Застосувати', { within: '.wallet-card' });
     await page.waitUrl('/checkout');
     await page.eval("localStorage.removeItem('reyter:gift')");
 
@@ -58,17 +59,17 @@ export default {
     const worker = new URL((await db.get('settings/public')).workerUrl).host;
     await page.mute(worker);
     await page.open('/account?tab=promos');
-    await page.waitText('гроші на них цілі', 20_000);
+    await page.waitText('гроші на ньому цілі', 20_000);
     await page.waitText('OLENA10');
     t.ok('промокоди на місці', true);
     await page.shotBoth('воркер мовчить');
     await page.mute(worker, false);
     await page.click('Спробувати ще раз');
     await page.waitText(code);
-    t.ok('скаргу прибрано', !(await page.has('гроші на них цілі')));
+    t.ok('скаргу прибрано', !(await page.has('гроші на ньому цілі')));
 
     /* --- «Застосувати» промокод: більше не каже «скопійовано» --- */
-    await page.clickOn('.mypromo:not(.wallet-cert) .btn--primary');
+    await page.clickOn('.mypromo .btn--primary');
     await page.waitText('Промокод застосується під час оформлення');
     t.ok('без «скопійовано»', !(await page.has('Код скопійовано')));
 
@@ -88,16 +89,23 @@ export default {
     // куплений на пошту цієї ж людини — є і без коду
     await wallet();
     await page.waitText(other);
-    await page.fill('.wallet-add input', 'RG-22222-22222');
-    await page.click('Додати', { within: '.wallet-add' });
+    await page.click('Додати сертифікат');
+    await page.fill('.wallet-form input', 'RG-22222-22222');
+    await page.clickOn('.wallet-form button');
     await page.waitText('Такого сертифіката немає');
-    await page.fill('.wallet-add input', code.toLowerCase());
-    await page.click('Додати', { within: '.wallet-add' });
-    await page.waitText('Сертифікат додано у ваш кабінет');
-    t.ok('додали: картка одразу', (await cards()).includes(code));
+    await page.fill('.wallet-form input', code.toLowerCase());
+    await page.clickOn('.wallet-form button');
+    await page.waitText('щойно додано');
+    t.ok('додали: лежить зверху, відкритий', (await cards()).startsWith(code) && (await card(code)).includes(code), await cards());
+    await t.until('фокус на ньому', () => page.eval("document.activeElement?.matches('.wallet-card')"));
     await page.shotBoth('додано кодом');
+    await page.click('Додати сертифікат');
+    await page.fill('.wallet-form input', code);
+    await page.clickOn('.wallet-form button');
+    await page.waitText('вже у вашому кабінеті');
+    t.eq('той самий код удруге: другого папірця немає', (await cards()).split(',').filter((x) => x === code).length, 1);
+    await page.shotBoth('вже є');
     await wallet();
-    await page.waitText(code);
     t.ok('додане лишилось після перезавантаження', (await cards()).includes(code));
 
     /* --- «Використати» на /gift, увійшовши --- */
@@ -119,8 +127,9 @@ export default {
     const sold = (await cert(s, third)).orderNum;
     await s.worker.admin({ type: 'gift-set', op: 'block', orderNum: sold, note: 'перевірка' });
     await wallet();
-    await page.waitText('Цей сертифікат заблоковано');
-    t.ok('закритий: кнопок немає', !(await page.eval(`!!document.querySelector('[data-code="${third}"] button')`)));
+    await page.waitText('Сертифікат не діє');
+    const closed = flat(await page.text('.wallet-off.is-closed'));
+    t.ok('закритий: код і куди писати, платити ним нема чим', closed.includes(third) && closed.includes('Напишіть нам') && !(await cards()).includes(third) && !(await page.eval("!!document.querySelector('.wallet-off .btn')")), closed);
 
     /* --- іншій людині: про кабінет ні слова --- */
     await page.open('/gift');

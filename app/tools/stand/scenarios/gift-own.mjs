@@ -9,13 +9,16 @@ export default {
     const price = s.product.price;
     const mail = 'member@example.com';
     const me = { name: 'Петро Учасник', phone: '+380631112233', email: mail };
-    const offered = () => page.eval("[...document.querySelectorAll('.gift-offer .promo')].map((e) => e.innerText.replace(/\\D/g, '')).join()");
+    const offered = () => page.eval("[...document.querySelectorAll('.gift-offer__cert .wallet-sum')].map((e) => e.innerText.replace(/\\D/g, '')).join()");
     const clean = () => page.eval("for (const k of ['cart', 'gift', 'orders', 'gift-try']) localStorage.removeItem('reyter:' + k)");
 
     /* --- гість: телефон із сертифіката, купленого «собі» --- */
     const guest = await buyCard(s, price * 2, buyNum(), { toName: 'Тест' });
     await ready(s);
-    await page.waitText('На цю пошту є подарунковий сертифікат');
+    await page.waitText('На email із кроку 1 є подарунковий сертифікат');
+    await page.shotBoth('підказка гостеві');
+    await page.click('увійдіть із цією поштою');
+    t.ok('гість: «увійдіть» веде до входу на цій самій сторінці', (await page.url()).includes('/checkout') && await page.eval("!!document.activeElement?.closest('.checkout-auth')"));
     t.ok('гість: ні коду, ні суми', !(await page.has(guest)) && !(await page.has('Ваш сертифікат')));
     await enterCode(s, guest);
     await page.waitText('До сплати');
@@ -31,6 +34,7 @@ export default {
     await page.login({ email: mail });
     await ready(s, { buyer: { ...BUYER, email: mail } });
     await page.waitText('Ваш сертифікат');
+    await page.shotBoth('два свої');
     t.eq('пропонуємо своє, подарунка Олені немає', await offered(), `${price + 500},600`);
     await page.clickOn('.gift-offer button');
     await page.waitText('До сплати');
