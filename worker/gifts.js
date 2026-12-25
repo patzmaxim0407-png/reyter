@@ -125,12 +125,14 @@ const grouped = (n) => String(n).replace(/\B(?=(\d{3})+$)/g, '\u00a0');
 const uah = (n) => grouped(n) + '\u00a0грн';
 /** Чому код закрито, коли повернуто гроші за купівлю. Повернути могли
  *  й частину: тоді решта в магазину, а подарунок уже не діє, і хтось
- *  має це вирішити. dead — номінал віддано весь: діяти далі нема чому. */
-const refundNote = (took, got, used, dead, part = got > 0 && got < took) => (part
-  ? 'Кошти за сертифікат повернуто частково: ' + grouped(took - got) + ' із ' + uah(took) + ', цього досить, щоб закрити сертифікат'
-  : 'Кошти за сертифікат повернуто') +
-  (used > 0 ? ', а ' + uah(used) + ' із нього вже використано' : '') +
-  (part && !dead ? '. Має діяти далі — розблокуйте; ні — поверніть решту' : '');
+ *  має це вирішити. dead — номінал віддано весь: діяти далі нема чому.
+ *  Скільки з нього взято, тут не пишемо: примітка лишається, а
+ *  відкладене звільнять або спишуть. Це додає noteOf, коли показує. */
+const RETURNED = 'Кошти за сертифікат повернуто';
+const DECIDE = '. Має діяти далі — розблокуйте; ні — поверніть решту';
+const refundNote = (took, got, dead, part = got > 0 && got < took) => RETURNED + (part
+  ? ' частково: ' + grouped(took - got) + ' із ' + uah(took) + ', цього досить, щоб закрити сертифікат' + (dead ? '' : DECIDE)
+  : '');
 /** Із грошей за номінал не лишилось нічого — хіба послуга й доставка.
  *  took = 0 буває в рядка, вписаного руками: про гроші там не знаємо. */
 const spentBack = (row, took, got) => took > 0 && got <= row.fee + row.shipping;
@@ -420,12 +422,30 @@ export class GiftLedger {
     this.sql.exec("DELETE FROM certs WHERE state = 'waiting' AND changed < ? AND took = 0", this.now() - IDLE_DAYS * DAY);
   }
 
-  certView(row, sums, kept) {
+  /** Примітка разом із тим, що з коду взято саме зараз. brief — для
+   *  Telegram: відкладене там перелічено поруч. */
+  noteOf(row, s, brief) {
+    if (!row.code || !row.note.startsWith(RETURNED) || this.byHand(row)) return row.note;
+    const spent = s.used - s.held;
+    const used = [];
+    if (spent > 0) used.push(uah(spent) + ' із нього вже використано');
+    if (s.held > 0 && !brief) {
+      const nums = this.rows("SELECT order_num FROM spends WHERE code = ? AND state = 'held' AND amount > returned ORDER BY made, order_num", row.code);
+      used.push((spent > 0 ? 'ще ' + uah(s.held) : uah(s.held) + ' із нього') + ' відкладено під ' + (nums.length > 3
+        ? nums.length + ' ще не оплачених замовлень'
+        : 'ще не оплачен' + (nums.length > 1 ? 'і' : 'е') + ' замовлення ' + nums.map((r) => '№' + r.order_num).join(', ')));
+    }
+    if (!used.length) return row.note;
+    const [head, tip] = row.note.split(DECIDE);
+    return head + ', а ' + used.join(', ') + (tip === undefined ? '' : DECIDE);
+  }
+
+  certView(row, sums, kept, brief) {
     const s = row.code ? sums || this.sums(row.code) : { used: row.nominal, held: 0 };
     return {
       orderNum: row.order_num, code: row.code || '', nominal: row.nominal, fee: row.fee,
       shipping: row.shipping, kind: row.kind, toName: row.to_name, state: row.state,
-      left: row.nominal - s.used, held: s.held, note: row.note,
+      left: row.nominal - s.used, held: s.held, note: this.noteOf(row, s, brief),
       took: row.took, got: row.got, made: row.made, paid: row.paid, info: JSON.parse(row.info),
       mail: row.mail, given: row.given, handed: row.handed,
       kept: kept ?? this.one('SELECT COUNT(*) AS n FROM keeps WHERE code = ?', row.code || '').n
@@ -516,9 +536,12 @@ export class GiftLedger {
       const spend = n.event === 'refunded' && this.spend(n.order_num);
       // код закрито, а ним уже платили — менеджер має знати, що спинити
       const paidFor = cert && cert.state === 'blocked' && cert.order_num === n.order_num ? this.paidFor(cert.code) : [];
+      const view = cert && this.certView(cert, undefined, undefined, true);
       return {
         id: n.id, event: n.event, orderNum: n.order_num, ...n.body, told: JSON.parse(n.told || '[]'),
-        ...(cert ? { cert: this.certView(cert) } : {}), ...(spend ? { spend: this.spendView(spend) } : {}),
+        // та сама примітка, що й у сертифіката, — отже, і числа в ній нинішні
+        ...(cert && n.body.note && n.body.note === cert.note ? { note: view.note } : {}),
+        ...(cert ? { cert: view } : {}), ...(spend ? { spend: this.spendView(spend) } : {}),
         ...(paidFor.length ? { paidFor } : {})
       };
     });
@@ -863,9 +886,8 @@ export class GiftLedger {
        наша. Повернули вдруге, уже вдало, — порада «розблокуйте» віддала б
        код без грошей. */
     if (state === 'blocked' && !human) {
-      const used = this.sums(code).used;
       if (now.got < row.nominal) {
-        note = refundNote(now.took, now.got, used, spentBack(row, now.took, now.got));
+        note = refundNote(now.took, now.got, spentBack(row, now.took, now.got));
         auto = 1;
       } else if (going) note = GOING;
     }
@@ -1003,7 +1025,7 @@ export class GiftLedger {
       let { note } = row;
       if (open) note = '';
       else if (note === GOING && !refunds) note = d.step === 'done' 
-        ? refundNote(row.took, row.got, this.sums(row.code).used, spentBack(row, row.took, row.got)) : REFUSED;
+        ? refundNote(row.took, row.got, spentBack(row, row.took, row.got)) : REFUSED;
       this.sql.exec(
         'UPDATE certs SET state = ?, note = ?, auto = ?, refunds = ?, changed = ? WHERE order_num = ?',
         open ? 'active' : row.state, note, open ? 0 : row.auto, refunds, this.stamp(row), num

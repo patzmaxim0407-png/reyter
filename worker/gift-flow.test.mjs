@@ -2417,6 +2417,23 @@ test('повернули частину грошей за купівлю: скі
   assert.equal(soft((await ledger('order', { orderNum: c.orderNum })).cert.note), note);
 });
 
+test('повернули, а гроші лише відкладено: «використано» не кажемо', async () => {
+  const c = await born();
+  const o = num('R');
+  const due = await order(o, [T(1000), T(700)], c.code);
+  await news();
+  const r = await admin('pay-refund', { invoiceId: c.invoiceId, orderNum: c.orderNum });
+  const held = 'Кошти за сертифікат повернуто, а 1 000 грн із нього відкладено під ще не оплачене замовлення №' + o;
+  assert.equal(soft(r.gift.note), held);
+  const m = soft((await news()).find((x) => x.includes('ПОВЕРНЕНО')));
+  assert.ok(m.endsWith(': заблоковано. Кошти за сертифікат повернуто\nНим платили: №' + o + ' — 1 000 грн (ще не списано). Перевірте, перш ніж відправляти'), m);
+  assert.equal(soft((await admin('pay-map')).gifts.certs[c.orderNum].note), held);
+  pay(due.invoiceId);
+  await hook(due.invoiceId);
+  await news();
+  assert.equal(soft((await admin('gift-list', { orderNum: c.orderNum })).cert.note), 'Кошти за сертифікат повернуто, а 1 000 грн із нього вже використано');
+});
+
 test('реєстр мовчить: лист без рисок і порожніх смуг, але зі словом про сертифікат', async () => {
   const g = num('G');
   await ask('gift-create', { ...BUY, orderNum: g });
