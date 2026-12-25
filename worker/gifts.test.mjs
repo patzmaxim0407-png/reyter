@@ -200,6 +200,108 @@ check('повернення за купівлю', () => {
   assert.deepEqual([r.cert.state, evs(r)], ['blocked', 'refunded']);
 });
 
+check('закритий сертифікат і замовлення, за яке ним платили', () => {
+  /** Що бачить адмінка: обхід, один номер і вкладка кажуть те саме. */
+  const shut = (t, num) => {
+    const a = t.run('sync', { orders: [] }).spends[num].shut ?? null;
+    const own = t.run('row', { orderNum: num }).spend.shut ?? null;
+    const tab = t.run('list').certs.flatMap((c) => c.spends).find((s) => s.orderNum === num).shut ?? null;
+    assert.deepEqual([own, tab], [a, a], 'обхід, картка й вкладка розійшлись');
+    return a;
+  };
+  /** Номінал 2000, сплачено 2180. want 820 — закрито повністю, 0 — доплати немає. */
+  const paidBy = (due = 0) => {
+    const t = ledger();
+    const { code, num } = born(t, 2000);
+    t.run('hold', { orderNum: 'R-1', code, want: 820, shipping: due });
+    if (!due) t.run('take', { orderNum: 'R-1', code });
+    return { t, code, num };
+  };
+
+  // чинний — ні слова, навіть коли доставку за купівлю повернули
+  let { t, code, num } = paidBy();
+  assert.equal(shut(t, 'R-1'), null);
+  bank(t, num, 2180, 80);
+  assert.equal(shut(t, 'R-1'), null);
+
+  // решту повернули: 820 грн за товар у магазині — тривоги немає
+  bank(t, num, 2180, 1230);
+  assert.equal(cert(t).state, 'blocked');
+  assert.equal(shut(t, 'R-1'), null, 'решту повернули чесно');
+  // а потім ще й заблокували руками — це вже про руку, а не про гроші
+  t.run('block', { orderNum: num, note: 'загубили' });
+  assert.deepEqual(shut(t, 'R-1'), { by: 'hand', note: 'загубили' });
+  // повернули все: грошей немає, хоч би хто закривав
+  bank(t, num, 2180, 2180);
+  assert.deepEqual(shut(t, 'R-1'), { by: 'money', left: 0, used: 820 });
+
+  // руками: гроші в магазині, питання — чиє замовлення
+  ({ t, num } = paidBy());
+  t.run('block', { orderNum: num, note: '' });
+  assert.deepEqual(shut(t, 'R-1'), { by: 'hand', note: '' });
+  t.run('unblock', { orderNum: num });
+  assert.equal(shut(t, 'R-1'), null, 'розблокували — тривоги немає');
+
+  // відкладене теж узяте: доплата прийде — і воно спишеться
+  ({ t, num } = paidBy(90));
+  bank(t, num, 2180, 2180);
+  assert.deepEqual(shut(t, 'R-1'), { by: 'money', left: 0, used: 820 });
+  bank(t, 'R-1', 90);
+  assert.equal(t.run('row', { orderNum: 'R-1' }).spend.state, 'spent', 'списання лишається, як є');
+  assert.deepEqual(shut(t, 'R-1'), { by: 'money', left: 0, used: 820 });
+  // повернули на сертифікат — із нього вже нічого не взято
+  t.run('back', { orderNum: 'R-1' });
+  assert.equal(shut(t, 'R-1'), null);
+
+  // повернення ще йде: у магазині гроші є, та вже не наші
+  ({ t, num } = paidBy());
+  bank(t, num, 2180, 0, 2180);
+  assert.deepEqual(shut(t, 'R-1'), { by: 'money', left: 0, used: 820, going: true });
+  // банк не відповів, скільки пішло, — рахуємо, як просили
+  ({ t, num } = paidBy());
+  const { newsId } = t.run('refund', { step: 'start', orderNum: num, invoice: 'I-' + num, amount: 200000 });
+  assert.deepEqual(shut(t, 'R-1'), { by: 'money', left: 180, used: 820, going: true });
+  t.run('refund', { step: 'lost', orderNum: num, invoice: 'I-' + num, newsId });
+  assert.deepEqual(shut(t, 'R-1'), { by: 'money', left: 180, used: 820, going: true });
+  // а виписка показала — двічі ті самі гроші не віднімаємо
+  bank(t, num, 2180, 1300);
+  assert.equal(shut(t, 'R-1'), null, '880 грн у магазині — досить');
+  // чесно платили, а повертають лише решту: і поки вона в дорозі, тривоги немає
+  ({ t, num } = paidBy());
+  t.run('refund', { step: 'start', orderNum: num, invoice: 'I-' + num, amount: 123000 });
+  assert.equal(cert(t).state, 'blocked');
+  assert.equal(shut(t, 'R-1'), null, 'решта ще йде: банк не відповів');
+  bank(t, num, 2180, 0, 1230);
+  assert.equal(shut(t, 'R-1'), null, 'решта ще йде: банк обробляє');
+  // банк відмовив: гроші на місці, рука ні до чого
+  ({ t, num } = paidBy());
+  bank(t, num, 2180, 0, 2180);
+  bank(t, num, 2180, 0, 0, 1);
+  assert.equal(cert(t).state, 'blocked');
+  assert.equal(shut(t, 'R-1'), null, 'відмова банку — не тривога');
+});
+
+check('новина про закриття називає замовлення, за які платили', () => {
+  const t = ledger();
+  const { code, num } = born(t, 2000);
+  for (const n of [1, 2, 3, 4]) {
+    clock += 1000;
+    t.run('hold', { orderNum: 'R-' + n, code, want: n * 100, shipping: 0 });
+    if (n < 4) t.run('take', { orderNum: 'R-' + n, code });
+  }
+  t.run('back', { orderNum: 'R-2' });
+  const r = bank(t, num, 2180, 2180);
+  assert.equal(evs(r), 'refunded');
+  assert.deepEqual(r.news[0].paidFor, [
+    { orderNum: 'R-4', sum: 400, held: true }, { orderNum: 'R-3', sum: 300 }, { orderNum: 'R-1', sum: 100 }
+  ]);
+  // сертифікат живий — спиняти нічого
+  const u = ledger();
+  const b = born(u);
+  u.run('hold', { orderNum: 'R-1', code: b.code, want: 100, shipping: 0 });
+  assert.equal(bank(u, b.num, 1180, 80).news[0].paidFor, undefined);
+});
+
 check('новину прийняв не кожен чат: памʼятаємо, кому сказано, і не вічно', () => {
   const t = ledger();
   t.run('create', BUY);

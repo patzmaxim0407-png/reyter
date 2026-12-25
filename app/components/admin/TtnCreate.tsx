@@ -6,7 +6,7 @@ import { useToast } from '../Toasts';
 import { npCities, npWarehouses } from '@/lib/address';
 import { createWaybill, placeByRef, placeMatches, type Cabinet } from '@/lib/admin/np';
 import { freeShipOf, paidForGoods, type AdminOrder } from '@/lib/admin/orders';
-import { receiverOf } from '@/lib/admin/gifts';
+import { parcelText, receiverOf } from '@/lib/admin/gifts';
 import { GIFT_DECLARED, isGiftBuy } from '@/lib/gift';
 import type { Catalogue } from '@/lib/catalog';
 
@@ -96,9 +96,7 @@ export default function TtnCreate({
   const [name, setName] = useState(to.name.trim());
   const [phone, setPhone] = useState(to.phone.trim());
   const [weightText, setWeight] = useState(String(weight || 0.5));
-  const [descr, setDesc] = useState(
-    isGift ? 'Подарунковий сертифікат' : description || 'Чоловіча білизна'
-  );
+  const [descr, setDesc] = useState(parcelText(order, description));
   /* Оголошена вартість — це ціна вкладення, а не сума до сплати.
      Доставка в неї не входить: за неї перевізник відповідає й
      так, а страхує він те, що всередині коробки. Коли покупець

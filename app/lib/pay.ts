@@ -494,6 +494,13 @@ export function certState(v: unknown): GiftCertState {
   return v === 'active' || v === 'blocked' ? v : 'waiting';
 }
 
+/** Невідоме слово чи старий воркер — поля немає, а не «все гаразд». */
+export function shutOf(v: unknown): { shut?: GiftShut } {
+  const s = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
+  if (s.by !== 'money' && s.by !== 'hand') return {};
+  return { shut: { by: s.by, left: giftMoney(s.left), used: giftMoney(s.used), going: s.going === true, note: String(s.note || '') } };
+}
+
 export function spendState(v: unknown): GiftSpendState {
   return v === 'spent' || v === 'back' ? v : 'held';
 }
@@ -534,6 +541,19 @@ export interface GiftOwner {
   receiver?: { name: string; phone: string };
 }
 
+/** Сертифікат, яким платили, закрито — і його гроші під питанням.
+ *  money — у магазині за нього лишилось менше, ніж ним узято; hand —
+ *  закрила людина. Решту просто повернули — поля немає. */
+export interface GiftShut {
+  by: 'money' | 'hand';
+  /** Скільки грошей за сертифікат у магазині й скільки ним узято. */
+  left: number;
+  used: number;
+  /** Повернення ще в дорозі. */
+  going: boolean;
+  note: string;
+}
+
 /** Списання за номером замовлення, яке ним оплатили. */
 export interface GiftMapSpend {
   code: string;
@@ -545,6 +565,7 @@ export interface GiftMapSpend {
   tail: string;
   /** Номер, на який покупець замінив це замовлення: почав спочатку. */
   gone?: string;
+  shut?: GiftShut;
 }
 
 export interface GiftMap {
@@ -617,7 +638,8 @@ function giftMap(v: unknown): GiftMap | null {
       due: giftMoney(s.due),
       state: spendState(s.state),
       tail: String(s.tail || '').replace(/\D/g, ''),
-      ...(s.gone ? { gone: String(s.gone) } : {})
+      ...(s.gone ? { gone: String(s.gone) } : {}),
+      ...shutOf(s.shut)
     }))
   };
 }

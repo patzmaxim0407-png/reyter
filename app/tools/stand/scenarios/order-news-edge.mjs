@@ -9,19 +9,30 @@ export default {
   size: 'phone',
   limit: 600_000,
   async run(s, t) {
-    const { page, db, bank, worker } = s;
+    const { db, bank, worker } = s;
     bank.knobs.pageDelay = 0;
+    /* Кожне замовлення — нова людина. В одній вкладці покинуті сторінки
+       лежать у кеші «назад-вперед» і тримають свої зʼєднання, а до
+       емулятора їх шість на браузер (HTTP/1.1; у справжньої бази HTTP/2):
+       десь на десятому замовленні запис у базу чекав би вічно. */
+    let c = null;
+    let people = 0;
+    const next = async () => {
+      await c?.page.close();
+      c = { ...s, page: await s.person('покупець-' + ++people, 'phone') };
+    };
     const news = (num) => s.telegram.filter((m) => m.text.includes('НОВЕ ЗАМОВЛЕННЯ №' + num));
     const letters = (num) => s.mails.filter((m) => m.to === BUYER.email && m.subject.includes(num));
     const timed = async () => {
       const pressed = Date.now();
-      const inv = await goToBank(s);
+      const inv = await goToBank(c);
       return { num: inv.reference, ms: bank.opened.find((x) => x.invoiceId === inv.invoiceId).at - pressed };
     };
     const send = async (prep = async () => {}, opts = {}) => {
       worker.out.slow.telegram = worker.out.slow.resend = 0;
-      await putInCart(s);
-      await fillCheckout(s, opts);
+      await next();
+      await putInCart(c);
+      await fillCheckout(c, opts);
       await prep();
       return timed();
     };
@@ -53,10 +64,7 @@ export default {
     /* --- покупець без пошти --- */
     const quiet = await send(async () => {}, { buyer: { ...BUYER, email: 'none' } }).catch((e) => ({ why: e.message }));
     if (quiet.num) t.ok('хибна пошта не пройшла', false);
-    t.ok('без справжньої пошти сайт у банк не веде', /електрон|email|пошт/i.test(await page.text()), quiet.why?.slice(0, 200));
-
-    // товар лишився в кошику, а putInCart чекає порожнього
-    await page.eval("localStorage.removeItem('reyter:cart')");
+    t.ok('без справжньої пошти сайт у банк не веде', /електрон|email|пошт/i.test(await c.page.text()), quiet.why?.slice(0, 200));
 
     /* --- те саме повз форму: воркер без отримувача --- */
     const mails = s.mails.length;
@@ -66,11 +74,12 @@ export default {
     /* --- банк не дав рахунку --- */
     bank.knobs.refuse = 'стенд: рахунку не буде';
     worker.out.slow.telegram = worker.out.slow.resend = 0;
-    await putInCart(s);
-    await fillCheckout(s);
-    await page.click('Онлайн оплата');
-    await page.waitUrl('/thanks?num=');
-    const lone = new URL(await page.url()).searchParams.get('num');
+    await next();
+    await putInCart(c);
+    await fillCheckout(c);
+    await c.page.click('Онлайн оплата');
+    await c.page.waitUrl('/thanks?num=');
+    const lone = new URL(await c.page.url()).searchParams.get('num');
     await t.until('без рахунку: Telegram', () => news(lone).length === 1);
     await t.until('без рахунку: лист', () => letters(lone).length === 1);
     await t.until('без рахунку: відстеження', async () => {
@@ -93,9 +102,10 @@ export default {
     /* --- довжелезне замовлення: понад 64 КБ keepalive браузер не шле --- */
     for (const [name, size] of [['55 КБ', 27_000], ['90 КБ', 45_000]]) {
       worker.out.slow.telegram = worker.out.slow.resend = 0;
-      await putInCart(s);
-      await fillCheckout(s);
-      await page.fill('#coComment', 'ж'.repeat(size));
+      await next();
+      await putInCart(c);
+      await fillCheckout(c);
+      await c.page.fill('#coComment', 'ж'.repeat(size));
       worker.out.slow.telegram = 300;
       worker.link.latency = 200;
       const x = await timed();

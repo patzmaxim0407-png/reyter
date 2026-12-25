@@ -811,7 +811,9 @@ export default function OrdersAdmin() {
             ? '\n\nІз сертифіката вже списано ' + fmt(m.confirmed) + ' грн — рахунок буде на ' + fmt(m.due) + ' грн.'
             : code
               ? '\n\nЧастину суми закриє сертифікат ' + code + ' — картка доплачує решту.'
-              : ''),
+              : '') +
+          // узяти доплату за товар, який, може, й не відправлять, — вирішує людина
+          giftAlarms(o, giftsRef.current).filter((a) => a.shut).map((a) => '\n\nУВАГА: ' + a.text).join(''),
         okText: 'Надіслати'
       });
       if (yes !== true) return;
@@ -1109,7 +1111,8 @@ export default function OrdersAdmin() {
     async (o: AdminOrder) => {
       const who = (trustedOrder(o, giftsRef.current).customer ?? {}) as Record<string, unknown>;
       const to = String(who.email || o.email || '');
-      if (giftAlarms(o, giftsRef.current, twins).length) {
+      // закритий сертифікат чека за картку не стосується
+      if (giftAlarms(o, giftsRef.current, twins).some((a) => !a.shut)) {
         return toast('Спершу зʼясуйте, чиє це замовлення: чек пішов би на пошту з нього');
       }
       const invoice = await paidInvoice(o);
@@ -1177,7 +1180,8 @@ export default function OrdersAdmin() {
       const row = await pickPay(o, rows, 'Яку оплату повертаємо?');
       if (!row) return;
       const left = row.left;
-      const alarms = giftAlarms(o, giftsRef.current, twins);
+      // «не відправляйте» тут ні до чого: гроші саме віддають
+      const alarms = giftAlarms(o, giftsRef.current, twins).filter((a) => !a.shut);
 
       const answer = await askDialog({
         title: 'Повернути кошти?',
@@ -1234,7 +1238,8 @@ export default function OrdersAdmin() {
                   due: x.due,
                   state: x.state,
                   tail: g.spends[num]?.tail ?? '',
-                  ...(x.gone ? { gone: x.gone } : {})
+                  ...(x.gone ? { gone: x.gone } : {}),
+                  ...(x.shut ? { shut: x.shut } : {})
                 }
               }
             }
@@ -1383,7 +1388,9 @@ export default function OrdersAdmin() {
         title: 'Звільнити ' + fmt(m.held) + ' грн на ' + m.code + '?',
         text:
           'Замовлення №' + (o.num || '') + ' не оплачене, а гроші сертифіката чекають на нього. ' +
-          'Після звільнення ними можна буде розрахуватись деінде, а рахунок на доплату погасне.',
+          (m.shut
+            ? 'Після звільнення рахунок на доплату погасне. Сертифікат закрито, тож розрахуватись ними однаково не вийде.'
+            : 'Після звільнення ними можна буде розрахуватись деінде, а рахунок на доплату погасне.'),
         okText: 'Звільнити ' + fmt(m.held) + ' грн',
         danger: true
       });
@@ -1469,7 +1476,8 @@ export default function OrdersAdmin() {
           (part
             ? 'Замовлення здешевшало: ' + fmt(part) + ' грн із ' + fmt(q.amount) + ' списано зайве.'
             : q.text) +
-          giftAlarms(o, giftsRef.current, twins).map((a) => '\n\nУВАГА: ' + a.text).join(''),
+          // про закритий сертифікат уже сказало саме питання
+          giftAlarms(o, giftsRef.current, twins).filter((a) => !a.shut).map((a) => '\n\nУВАГА: ' + a.text).join(''),
         okText: 'Повернути ' + fmt(part || q.amount) + ' грн',
         danger: true
       });
@@ -1649,7 +1657,7 @@ export default function OrdersAdmin() {
   async function afterCancel(o: AdminOrder, map: GiftMap | null) {
     /* Невідомо, чиї це гроші: повернувши їх звідси, забрали б у
        того, хто справді платив. */
-    const alarms = giftAlarms(o, map, twins).filter((a) => !a.gone);
+    const alarms = giftAlarms(o, map, twins).filter((a) => !a.gone && !a.shut);
     const touched = isGiftBuy(o)
       ? buyView(o, map)?.state === 'active' || netPaid(o) > 0
       : orderMoney(o, map).state !== 'none';
@@ -1991,7 +1999,7 @@ export default function OrdersAdmin() {
       const money = orderMoney(o, map, sumOf(o));
       const buy = buyView(o, map);
       const gone = goneOf(o, map);
-      const alarms = giftAlarms(o, map, twins).filter((a) => !a.gone);
+      const alarms = giftAlarms(o, map, twins).filter((a) => !a.gone && !a.shut);
       const yes = await askDialog({
         title: 'Видалити замовлення?',
         text:
@@ -2350,7 +2358,7 @@ export default function OrdersAdmin() {
       for (const o of live.filter((x) => usesGift(x, giftsRef.current))) {
         const map = await askGift(o);
         const paid = isGiftBuy(o) && netPaid(o) > 0;
-        rows.push({ o, map, row: cancelRow(o, map, giftAlarms(o, map, twins).some((a) => !a.gone), paid) });
+        rows.push({ o, map, row: cancelRow(o, map, giftAlarms(o, map, twins).some((a) => !a.gone && !a.shut), paid, netPaid(o)) });
       }
       const sum = cancelSummary(rows.map((x) => x.row));
       if (sum) {
