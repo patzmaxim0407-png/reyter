@@ -536,12 +536,9 @@ export class GiftLedger {
       const spend = n.event === 'refunded' && this.spend(n.order_num);
       // код закрито, а ним уже платили — менеджер має знати, що спинити
       const paidFor = cert && cert.state === 'blocked' && cert.order_num === n.order_num ? this.paidFor(cert.code) : [];
-      const view = cert && this.certView(cert, undefined, undefined, true);
       return {
         id: n.id, event: n.event, orderNum: n.order_num, ...n.body, told: JSON.parse(n.told || '[]'),
-        // та сама примітка, що й у сертифіката, — отже, і числа в ній нинішні
-        ...(cert && n.body.note && n.body.note === cert.note ? { note: view.note } : {}),
-        ...(cert ? { cert: view } : {}), ...(spend ? { spend: this.spendView(spend) } : {}),
+        ...(cert ? { cert: this.certView(cert, undefined, undefined, true) } : {}), ...(spend ? { spend: this.spendView(spend) } : {}),
         ...(paidFor.length ? { paidFor } : {})
       };
     });
