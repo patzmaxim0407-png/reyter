@@ -465,6 +465,14 @@ export function receiverOf(o: GiftOrder): { name: string; phone: string } {
   return { name: r?.name || own.name, phone: r?.phone || own.phone };
 }
 
+/** Що в посилці — рядок для накладної. Отримувач бачить його в
+ *  застосунку пошти ще дорогою, тому подарунка іншій людині він не
+ *  виказує. */
+export function parcelText(o: GiftOrder, usual: string): string {
+  if (forOther(o)) return 'Друкована продукція';
+  return isGiftBuy(o) ? 'Подарунковий сертифікат' : usual || 'Чоловіча білизна';
+}
+
 /** Чи знає реєстр, хто купив цей сертифікат. */
 export function buyVerified(o: GiftOrder, gifts: GiftMap | null | undefined): boolean {
   return isGiftBuy(o) && !!gifts?.certs[String(o.num || '')]?.owner;

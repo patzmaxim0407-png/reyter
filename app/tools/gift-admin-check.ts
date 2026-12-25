@@ -50,6 +50,7 @@ import {
   patchCerts,
   noParcel,
   orderMoney,
+  parcelText,
   readyToConfirm,
   receiverOf,
   refundGiftText,
@@ -307,7 +308,9 @@ part('Накладна');
   ok('не сплачено — платить отримувач, хоч би який поріг', payerOf(gift, true, { ...(cat as object), freeFrom: 0 } as never) === 'Recipient');
   const src = readFileSync(new URL('../components/admin/TtnCreate.tsx', import.meta.url), 'utf8');
   ok('оголошена вартість — папір, а не номінал', src.includes('isGift ? GIFT_DECLARED :'));
-  ok('в описі — сертифікат', src.includes("isGift ? 'Подарунковий сертифікат' :"));
+  ok('в описі — сертифікат', parcelText(buying('print'), 'Труси') === 'Подарунковий сертифікат');
+  ok('подарунка іншій людині опис не виказує', !/сертифікат|подарун/i.test(parcelText(gift, 'Труси')), parcelText(gift, 'Труси'));
+  ok('звичайна посилка — як була', parcelText(plain(), 'Труси') === 'Труси' && parcelText(plain(), '') === 'Чоловіча білизна');
 }
 
 part('Список, пошук, файл, друк');
