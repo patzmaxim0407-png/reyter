@@ -966,6 +966,34 @@ check('новий номер замість старого: за старим г
   assert.deepEqual(st('R-A'), ['spent', '']);
 });
 
+check('заміна міняє лише рядки з доведеним кодом', () => {
+  const t = ledger();
+  const mine = born(t).code;
+  const his = born(t, 1000, 'G-261224-00002').code;
+  const st = (o) => { const s = t.run('order', { orderNum: o }).spend; return [s.state, s.plain, s.gone]; };
+  const swap = (by, olds) => t.run('replace', { by, olds: olds.map(([orderNum, code]) => ({ orderNum, code })), seen: [], sure: true });
+  // чоловік: P замінено на V, а за V він передумав і платить карткою
+  t.run('hold', { orderNum: 'R-P', code: his, want: 500, shipping: 0 });
+  swap('R-V', [['R-P', his]]);
+  t.run('hold', { orderNum: 'R-V', code: his, want: 1500, shipping: 0 });
+  const free = t.run('release', { orderNum: 'R-V', plain: 1500 });
+  assert.equal(t.run('invoice', { orderNum: 'R-V', invoiceId: 'IV', rev: free.rev }).ok, true);
+  // стороння: своя A → V → B
+  t.run('hold', { orderNum: 'R-A', code: mine, want: 500, shipping: 0 });
+  assert.equal(swap('R-V', [['R-A', mine]]).ok, true);
+  assert.deepEqual(swap('R-B', [['R-A', mine], ['R-V', '']]), { ok: true, changed: true }, 'чужого рахунку гасити не просимо');
+  assert.deepEqual([st('R-V'), st('R-P')], [['back', 1500, ''], ['back', 0, 'R-V']], 'чуже ціле, і веде куди вело');
+  assert.equal(t.run('order', { orderNum: 'R-V' }).invoice, 'IV');
+  assert.deepEqual(st('R-A'), ['back', 0, 'R-B']);
+  // а за чужим номером уже заплачено — двічі не беремо
+  swap('R-V', [['R-A', mine]]);
+  t.run('hold', { orderNum: 'R-C', code: mine, want: 500, shipping: 0 });
+  swap('R-V', [['R-C', mine]]);
+  bank(t, 'R-V', 'IV', 1500);
+  const r = swap('R-D', [['R-C', mine], ['R-V', '']]);
+  assert.deepEqual([r.reason, r.orderNum], ['before', 'R-V']);
+});
+
 check('замінене з доплатою: рахунок, гроші в останню мить', () => {
   const t = ledger();
   const { code } = born(t);

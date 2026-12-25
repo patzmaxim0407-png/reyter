@@ -2830,6 +2830,11 @@ function giftNewsText(n) {
     return '🎁 СПЛАЧЕНО СЕРТИФІКАТОМ ' + uah(n.off) + '\nЗамовлення №' + num +
       '\nСертифікат ' + n.code + ' · на балансі лишилось ' + uah(n.left);
   }
+  if (n.event === 'plain' && n.less > 0) {
+    // рахунок був на менше, ніж коштувало замовлення: кошик міг прийти й чужий
+    return '⚠️ ' + paid + '\nЗаплатили карткою, із сертифіката ' + n.code + ' нічого не списано. Але з ним замовлення було на ' +
+      uah(n.less) + ': звірте суму, перш ніж відправляти' + over;
+  }
   if (n.event === 'plain') {
     // сума більша, ніж чекали, — і без пояснення її повернули б як зайву
     return paid + '\nℹ️ Заплатили повну ціну карткою, із сертифіката ' + n.code + ' нічого не списано' + over;
@@ -3351,7 +3356,12 @@ const routes = {
     /* Ці листи шле лише адмінка. Без ключа будь-хто надіслав би від
        імені магазину вигаданий промокод. */
     if ((type === 'ttn' || type === 'promo') && env.ADMIN_KEY && d.key !== env.ADMIN_KEY) {
-      return reply({ ok: false, error: 'Невірний ключ адміністратора (ADMIN_KEY)' }, 403, cors);
+      // адмінка, старша за цей воркер, ключа тут не слала — сам він вписаний правильно
+      return reply({
+        ok: false,
+        error: d.key === undefined ? 'Адмінку відкрито до оновлення сайту: перезавантажте сторінку й надішліть ще раз'
+          : 'Невірний ключ адміністратора (ADMIN_KEY)'
+      }, 403, cors);
     }
 
     if (type === 'ttn') {
@@ -4420,11 +4430,20 @@ const routes = {
          чи сам рахунок. Решті — відмова, а не другий рахунок: два
          живі посилання — це дві оплати. Та коли за першим уже
          платять, людина має почути саме це. */
-      if (book && !fromShop && book.state !== 'back' && (own.invoice || book.state === 'held') &&
+      let guest = again && !own.same; // знає лише телефон
+      if (book && !fromShop && (own.invoice || book.state === 'held') &&
           !own.same && !(own.invoice && older.includes(own.invoice)) && !again) {
         const state = own.invoice ? await invoiceState(env, own.invoice) : '';
         if (PAYING.includes(state)) return refuse(alreadyPaying(own.invoice, state));
-        return refuse({ reason: 'num', error: 'За цим номером уже оформлено інше замовлення. Оформіть нове.' });
+        /* Сертифікат відпустили, і платять карткою повну ціну. Живий
+           рахунок стороннім не гасити, а своїм з іншого пристрою досить
+           телефону. Мертвий нікого не стереже. */
+        const back = book.state === 'back';
+        if (back && state === '?') return refuse({ ...(careful ? { giftError: true } : {}), reason: 'off', error: BANK_SILENT });
+        if (!back || !['expired', 'reversed'].includes(state)) {
+          guest = back && !wantsGift && !!book.tail && phone9(d.phone) === book.tail;
+          if (!guest) return refuse({ reason: 'num', error: 'За цим номером уже оформлено інше замовлення. Оформіть нове.' });
+        }
       }
       /* Номер замовлення із сертифікатом довший за звичайний: за ним
          воркер і впізнає, що питати треба реєстр. Коротший — лише той,
@@ -4479,7 +4498,7 @@ const routes = {
       /* Телефон покупця можна й знати. Тож відпускаємо відкладене під
          схожу суму, а не під річ за гривню: оплачена гривня замкнула б
          чуже замовлення. Рівність не вимагаємо — товар міг подешевшати. */
-      if (again && !own.same && !fromShop && bill.total * 2 < book.amount + book.due) {
+      if (guest && !fromShop && bill.total * 2 < book.amount + book.due) {
         return refuse({ reason: 'num', error: 'Кошик змінився. Оформіть нове замовлення.' });
       }
       /* Чи код узагалі діє — до того, як гасити рахунок. Уже списаному

@@ -1817,6 +1817,89 @@ test('gift-take: чужий, без коду, з доплатою, скасов�
   assert.equal(last, 429);
 });
 
+test('передумав і платить карткою: рахунок гасить лише той, хто щось знає', async () => {
+  const cart = [T(1000), T(700)];
+  // бронь відпущено, живий рахунок на повну ціну
+  const back = async () => {
+    const c = await born();
+    const o = num('R');
+    const a = await order(o, cart, c.code);
+    const b = await order(o, cart, '', { previousInvoiceId: a.invoiceId });
+    assert.equal(b.amount, 1700);
+    return { c, o, id: b.invoiceId, status: () => bank.inv.get(b.invoiceId).status };
+  };
+  const thief = { phone: '+380509999999', to: 'x@example.com' };
+  const spy = await born();
+  const x = await back();
+  const n = bank.n;
+  for (const [items, gift, more] of [
+    [[T(50)], '', thief], [cart, '', thief], [cart, '', { ...thief, phone: '' }], [cart, spy.code, thief],
+    // телефон можна знати: під дрібницю чи інший сертифікат його замало
+    [[T(700)], '', {}], [cart, spy.code, {}], [cart, '', { ...thief, previousInvoiceId: 'inv-чужий' }]
+  ]) {
+    const r = await order(x.o, items, gift, more);
+    assert.deepEqual([r.ok, r.reason, x.status(), bank.n], [false, 'num', 'created', n], JSON.stringify([gift, more, r]));
+  }
+  // своя спроба, потім чужий номер у replaces
+  const [a, b] = [num('R'), num('R')];
+  await order(a, [T(50)], spy.code, thief);
+  assert.equal((await order(x.o, [T(50)], '', { ...thief, ...was(a, spy.code) })).reason, 'num');
+  assert.equal((await order(b, [T(50)], '', { ...thief, replaces: [{ orderNum: a, code: spy.code }, { orderNum: x.o }] })).ok, true);
+  assert.deepEqual([x.status(), (await spendOf(x.o)).gone], ['created', '']);
+
+  // свій: інший пристрій, та сама вкладка, код — і кошик може бути хоч який
+  for (const [items, gift, more, off] of [
+    [cart, '', {}, 0], [[T(1000)], '', {}, 0], [[T(50)], '', (y) => ({ ...thief, previousInvoiceId: y.id }), 0],
+    [cart, (y) => y.c.code, thief, 1000], [[T(1000), T(50)], (y) => y.c.code, thief, 1000]
+  ]) {
+    const y = await back();
+    const r = await order(y.o, items, gift && gift(y), typeof more === 'function' ? more(y) : more);
+    assert.deepEqual([r.ok, r.gift ? r.gift.off : 0, y.status()], [true, off, 'expired'], r.error);
+  }
+  // рахунок уже мертвий — гасити нічого, і питати теж
+  const y = await back();
+  bank.inv.get(y.id).status = 'expired';
+  assert.equal((await order(y.o, [T(50)], '')).ok, true);
+  const z = await back();
+  bank.inv.get(z.id).status = 'expired';
+  assert.equal((await order(z.o, cart, '', thief)).ok, true);
+  // а відкладене на сертифікаті мертвий рахунок стереже й далі
+  const h = num('R');
+  const held = await order(h, cart, (await born()).code);
+  bank.inv.get(held.invoiceId).status = 'expired';
+  assert.equal((await order(h, cart, '', thief)).reason, 'num');
+  assert.equal((await spendOf(h)).state, 'held');
+  // саме платять — чують про це; банк мовчить — не вгадуємо
+  bank.inv.get(x.id).status = 'processing';
+  assert.equal((await order(x.o, cart, '', thief)).status, 'processing');
+  bank.inv.get(x.id).status = 'created';
+  bank.down['/invoice/status'] = true;
+  assert.equal((await order(x.o, cart, '', thief)).reason, 'off');
+  bank.down = {};
+  await news();
+});
+
+test('передумав і платить карткою: менша сума «повною ціною» не зветься', async () => {
+  const c = await born();
+  const o = num('R');
+  const a = await order(o, [T(1000), T(700)], c.code);
+  const b = await order(o, [T(500)], '', { previousInvoiceId: a.invoiceId });
+  assert.equal(b.amount, 500);
+  pay(b.invoiceId);
+  await hook(b.invoiceId);
+  const [m] = await news();
+  assert.ok(m.startsWith('⚠️ 💳 ОПЛАЧЕНО 500 грн\n') && !m.includes('повну ціну'), m);
+  assert.ok(m.endsWith('Заплатили карткою, із сертифіката ' + c.code + ' нічого не списано. Але з ним замовлення було на 1 700 грн: звірте суму, перш ніж відправляти'), m);
+});
+
+test('листи адмінки: ключа немає зовсім — це стара вкладка', async () => {
+  for (const type of ['ttn', 'promo']) {
+    const old = await ask(type, {});
+    assert.deepEqual([old.http, old.error], [403, 'Адмінку відкрито до оновлення сайту: перезавантажте сторінку й надішліть ще раз']);
+    for (const key of ['', 'ні', null]) assert.deepEqual((await ask(type, { key })).error, 'Невірний ключ адміністратора (ADMIN_KEY)');
+  }
+});
+
 test('сертифікат закривав усе, а людина платить карткою', async () => {
   const c = await born();
   const o = num('R');

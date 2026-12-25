@@ -886,7 +886,7 @@ export class GiftLedger {
     if (event && !quiet) {
       this.tell(num, event, {
         came: now.came, invoice: now.invoice, code: row.code, off: row.amount - row.returned, due: row.due,
-        state, returned: row.returned, gone: row.gone,
+        less: event === 'plain' && got < full ? full : 0, state, returned: row.returned, gone: row.gone,
         left: this.mine(cert, num), over: Math.max(0, over), again
       });
     }
@@ -1109,7 +1109,9 @@ export class GiftLedger {
       const row = this.spend(num);
       if (row.state === 'spent' || row.got > 0) return before(num);
     }
-    const rows = [...nums].map((n) => this.spend(n)).filter(Boolean);
+    /* Міняємо лише те, чий код доведено. Номер у gone міг стояти й
+       чужий: досить оформити під ним свою спробу. */
+    const rows = mine.map((r) => this.spend(r.order_num));
     const dead = new Set(Array.isArray(d.dead) ? d.dead : []);
     const live = rows.find((r) => r.invoice && !dead.has(r.invoice));
     if (live) return no('busy', 'Є живий рахунок', { orderNum: live.order_num, invoice: live.invoice });
@@ -1126,7 +1128,7 @@ export class GiftLedger {
     }
     /* Хто вказував на щойно замінений номер, тепер вказує на чинний:
        адмінка веде туди менеджера, а того номера в базі може й не бути. */
-    for (const num of nums) this.sql.exec('UPDATE spends SET gone = ? WHERE gone = ?', by, num);
+    for (const { order_num: num } of rows) this.sql.exec('UPDATE spends SET gone = ? WHERE gone = ?', by, num);
     return { ok: true, changed };
   }
 
