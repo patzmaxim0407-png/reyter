@@ -5,6 +5,9 @@ import { sleep } from '../gift-steps.mjs';
 const WATCH = `{
   window.__stood = [];
   const look = () => {
+    // скільки чекали список від появи вкладки
+    if (document.querySelector('.wallet')) window.__from ??= performance.now();
+    if (document.querySelector('.wallet-card__code') && !document.querySelector('.is-ghost')) window.__wait ??= Math.round(performance.now() - window.__from);
     const e = [...document.querySelectorAll('.mypromo')].find((x) => x.innerText.includes('OLENA10'));
     if (e && e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
       const top = Math.round(e.getBoundingClientRect().top + scrollY - document.querySelector('.wallet').getBoundingClientRect().top - scrollY);
@@ -38,7 +41,7 @@ export default {
       const [stood, mine] = JSON.parse(await page.eval('JSON.stringify([window.__stood, window.__mine])'));
       t.eq(`${name}: промокоди стоять на місці`, stood.length, 1);
       t.eq(`${name}: реєстр питали раз`, mine, asked);
-      if (stood.length !== 1) t.note(`${name}: стояли на ${stood.join(', ')}`);
+      t.note(`${name}: список прийшов за ${await page.eval('window.__wait')} мс, промокоди на ${stood.join(', ')}`);
     };
 
     /* --- перша поява і другий захід --- */
