@@ -87,6 +87,8 @@ import {
   giftAlarms,
   giftBadge,
   goneLock,
+  forgetPlan,
+  forgetRefusal,
   goneOf,
   noParcel,
   orderMoney,
@@ -1372,6 +1374,17 @@ export default function OrdersAdmin() {
     [askPays, note, settings.workerUrl, showSpend, toast, withMoneyLock, workerKey]
   );
 
+  /** Прибрати неоплачену купівлю з реєстру. '' — прибрано, інакше чому ні. */
+  const doGiftForget = useCallback(
+    (num: string): Promise<string> => withMoneyLock(BUSY_MONEY, async () => {
+      const r = await giftSet(String(settings.workerUrl || ''), workerKey, { op: 'forget', orderNum: num });
+      if (r.ok) setGifts((g) => (g ? mergeRow(g, num, { cert: null, spend: null }) : g));
+      void lookMoney.current();
+      return r.ok ? '' : forgetRefusal(r);
+    }),
+    [settings.workerUrl, withMoneyLock, workerKey]
+  );
+
   /** Списати відкладене: замовлення є, а браузер покупця до цього
    *  кроку не дійшов. */
   const giftTake = useCallback(
@@ -2052,6 +2065,18 @@ export default function OrdersAdmin() {
       const buy = buyView(o, map);
       const gone = goneOf(o, map);
       const alarms = giftAlarms(o, map, twins).filter((a) => !a.gone && !a.shut);
+      const plan = forgetPlan(o, map, giftsRef.current, alarms.length > 0);
+      if (plan === 'wait') {
+        await askDialog({
+          title: 'Замовлення не видалено',
+          text:
+            'Реєстр сертифікатів не відповів, і невідомо, чи оплачено купівлю №' + o.num +
+            '. Спробуйте за хвилину. Не допоможе — перевірте в налаштуваннях адресу воркера й ключ.',
+          okText: 'Зрозуміло',
+          notice: true
+        });
+        return;
+      }
       const yes = await askDialog({
         title: 'Видалити замовлення?',
         text:
@@ -2064,6 +2089,9 @@ export default function OrdersAdmin() {
           (isGiftBuy(o) && !map
             ? '\n\nРеєстр сертифікатів не відповів: невідомо, чи оплачено цю купівлю й чи діє код.'
             : '') +
+          (plan === 'forget'
+            ? '\n\nСертифікат не оплачено: він зникне й зі списку сертифікатів, а рахунок у банку погасне.'
+            : '') +
           (money.held && !alarms.length
             ? '\n\nВідкладені ' + fmt(money.held) + ' грн повернуться на сертифікат, а рахунок погасне.'
             : '') +
@@ -2073,7 +2101,8 @@ export default function OrdersAdmin() {
             : '') +
           (alarms.length
             ? '\n\n' + alarms.map((a) => a.text).join('\n\n') +
-              '\n\nГрошей на сертифікат видалення не поверне.'
+              '\n\nГрошей на сертифікат видалення не поверне.' +
+              (buy?.state === 'waiting' ? ' Неоплачений сертифікат із цим номером лишиться в списку.' : '')
             : ''),
         okText: 'Видалити',
         danger: true
@@ -2104,6 +2133,16 @@ export default function OrdersAdmin() {
       }
       const d = db();
       if (!d) return;
+      /* Реєстр — ДО бази. Навпаки замовлення вже зникло б, а рахунок лишався
+         б живим, і заплатити за ним ще могли б. */
+      if (plan === 'forget') {
+        const why = await doGiftForget(String(o.num || ''));
+        if (why === BUSY_MONEY) return;
+        if (why) {
+          await askDialog({ title: 'Замовлення не видалено', text: '№' + o.num + ': ' + why, okText: 'Зрозуміло', notice: true });
+          return;
+        }
+      }
       let stockBlocked = false;
       try {
         /* Між діалогом і кліком інший адміністратор міг устигнути
@@ -2133,11 +2172,13 @@ export default function OrdersAdmin() {
         toast(
           stockBlocked
             ? 'Замовлення вже списує товар — спершу скасуйте його й поверніть залишки'
-            : 'Немає прав видаляти'
+            : plan === 'forget'
+              ? 'Сертифікат прибрано, а замовлення не видалилось. Натисніть «Видалити» ще раз'
+              : 'Немає прав видаляти'
         );
       }
     },
-    [askDialog, askGift, doGiftBack, sumOf, toast, twins]
+    [askDialog, askGift, doGiftBack, doGiftForget, sumOf, toast, twins]
   );
 
   /* Скільки справ у черзі — тим самим кодом, що й сама черга.

@@ -1293,5 +1293,44 @@ part('Вікна, плашки й зникле замовлення');
   await check('в історії — «надіслано вручну»', () => giftLogText({ op: 'handed' }) === 'Сертифікат надіслано вручну' || giftLogText({ op: 'handed' }));
 }
 
+part('Видалили неоплачену купівлю');
+{
+  const L = giftLib as unknown as Record<string, (...a: unknown[]) => unknown>;
+  const G = 'G-261224-48213';
+  const at = (state: string) => map({}, { [G]: cert({ state: state as never }) });
+  await check('реєстр чистимо лише за неоплаченою, яку він сам щойно підтвердив', () => {
+    const buy = buying('print');
+    const is = [
+      L.forgetPlan(buy, at('waiting'), at('waiting'), false),
+      // щойно заплатили, а екран іще старий
+      L.forgetPlan(buy, at('active'), at('waiting'), false),
+      L.forgetPlan(buy, at('blocked'), at('blocked'), false),
+      L.forgetPlan(buy, map(), at('waiting'), false),
+      // під питанням: справжня купівля може бути чужа
+      L.forgetPlan(buy, at('waiting'), at('waiting'), true),
+      // реєстр мовчить: оплачене видаляємо, як досі, решту — ні
+      L.forgetPlan(buy, null, at('active'), false), L.forgetPlan(buy, null, at('waiting'), false), L.forgetPlan(buy, null, null, false),
+      L.forgetPlan(withGift(700), null, null, false), L.forgetPlan({ num: 'R-261224-001' }, at('waiting'), null, false)
+    ];
+    return is.join('|') === 'forget|||||' + '|wait|wait||' || is;
+  });
+  await check('відмова: старий воркер, обрив, слова воркера', () => {
+    const say = (error: string, lost = false) => String(L.forgetRefusal({ error, reason: '', lost }));
+    const is = [say('Невідома дія'), say('x', true), say('Покупець саме оплачує')];
+    return (is[0].includes('npx wrangler deploy') && is[1].includes('повторити безпечно') && is[2] === 'Покупець саме оплачує') || is;
+  });
+  await check('без замовлення шукаємо й неоплачені, та не щойно оформлені', () => {
+    const c = (num: string, x: object) => ({ orderNum: num, state: 'waiting', made: '2026-12-24T10:00:00Z', paid: '', spends: [], ...x });
+    const is = L.idleToCheck([c('G-1', {}), c('G-2', { made: '2026-12-24T11:55:00Z' }), c('G-3', { state: 'active' }), c('G-4', { state: 'blocked' })], new Date('2026-12-24T12:00:00Z')) as string[];
+    return is.join() === 'G-1' || is;
+  });
+  await check('дія йде у воркер, і відмова лишається відмовою', async () => {
+    const r = await talkTo({ ok: false, reason: 'paid', error: 'Цей сертифікат уже оплачено' }, () => giftApi.giftSet('https://w.test', 'k', { op: 'forget', orderNum: G } as never));
+    return (r.sent.type === 'gift-set' && r.sent.op === 'forget' && r.sent.orderNum === G && r.got.ok === false && r.got.reason === 'paid') || r;
+  });
+  const src = adminSrc('OrdersAdmin');
+  ok('реєстр — ДО видалення документа', src.indexOf('await doGiftForget(') > 0 && src.indexOf('await doGiftForget(') < src.indexOf('transaction.delete(ref)'));
+}
+
 console.log(failed ? '\nРозбіжностей: ' + failed : '\nусе зійшлося');
 process.exit(failed ? 1 : 0);

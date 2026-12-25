@@ -295,7 +295,7 @@ const MIGRATIONS = [
 ];
 
 const OPS = new Set([
-  'create', 'drop', 'invoice', 'order', 'bank', 'refund', 'look', 'hold', 'release', 'take', 'price',
+  'create', 'drop', 'forget', 'invoice', 'order', 'bank', 'refund', 'look', 'hold', 'release', 'take', 'price',
   'back', 'apply', 'block', 'unblock', 'sync', 'sent', 'list', 'row', 'own', 'wallet', 'keep', 'mail', 'handed', 'replace', 'gone'
 ]);
 
@@ -419,7 +419,9 @@ export class GiftLedger {
   /** Прибрати купівлі, за які так і не заплатили. Дивимось на останній
    *  рух: за давньою купівлею могли щойно відкрити новий рахунок. */
   sweep() {
-    this.sql.exec("DELETE FROM certs WHERE state = 'waiting' AND changed < ? AND took = 0", this.now() - IDLE_DAYS * DAY);
+    const old = this.now() - IDLE_DAYS * DAY;
+    this.sql.exec("DELETE FROM certs WHERE state = 'waiting' AND changed < ? AND took = 0", old);
+    this.sql.exec("DELETE FROM news WHERE event = 'forgotten' AND at < ?", old);
   }
 
   /** Примітка разом із тим, що з коду взято саме зараз. brief — для
@@ -595,6 +597,55 @@ export class GiftLedger {
     if (!row || row.state !== 'waiting' || row.took > 0 || row.invoice || row.changed !== d.rev) return { ok: true, changed: false };
     this.sql.exec('DELETE FROM certs WHERE order_num = ?', d.orderNum);
     return { ok: true, changed: true };
+  }
+
+  /** Менеджер прибирає неоплачену купівлю. Де бодай раз були гроші чи
+   *  код — ніколи. dead — рахунок, який уже погашено; sure — виписка є,
+   *  seen — рахунки цієї купівлі в ній: оплату вебхук міг ще не донести.
+   *  Рахунок звіряємо тут-таки, у транзакції: поки питали банк, покупець
+   *  міг дістати новий. Повтор — те саме «готово».
+   *
+   *  Слід лишаємо новиною, яку ніхто не шле: прийдуть гроші пізніше —
+   *  скажемо, чиї вони (late). */
+  forget(d) {
+    const num = String(d.orderNum || '');
+    if (!BUY_RE.test(num)) return no('num', 'Прибрати можна лише купівлю сертифіката');
+    if (d.sure) this.money(num, d.seen, 'admin');
+    const row = this.cert(num);
+    if (!row) return { ok: true, changed: false };
+    if (row.state !== 'waiting' || row.code || row.took > 0 || this.one('SELECT 1 AS n FROM pays WHERE order_num = ? LIMIT 1', num)) {
+      const why = row.state !== 'waiting' ? 'Цей сертифікат уже оплачено'
+        : row.took > 0 && row.got <= 0 ? 'Гроші за цей сертифікат приходили й уже повернуті, тож запис лишається. Замовлення скасуйте'
+          : row.code ? 'За цим записом уже є код' : 'За цей сертифікат уже приходили гроші';
+      return no('paid', why, { cert: this.certView(row) });
+    }
+    if (row.invoice && row.invoice !== d.dead) return no('busy', 'Є живий рахунок', { invoice: row.invoice });
+    if (!d.sure) return no('look', 'Спершу виписка');
+    const { buyer } = JSON.parse(row.info);
+    const id = this.tell(num, 'forgotten', { nominal: row.nominal, toName: row.to_name, buyer: { name: buyer.name, phone: buyer.phone } }, false);
+    this.sql.exec('UPDATE news SET sent = ? WHERE id = ?', this.now(), id);
+    this.sql.exec('DELETE FROM certs WHERE order_num = ?', num);
+    return { ok: true, changed: true };
+  }
+
+  /** Що прибрали під цим номером, або null. */
+  forgotten(num) {
+    return BUY_RE.test(num)
+      ? this.one("SELECT body FROM news WHERE order_num = ? AND event = 'forgotten' ORDER BY id DESC LIMIT 1", num) : null;
+  }
+
+  /** Гроші за прибраною купівлею: коду вже не буде, але й мовчати не
+   *  можна. Раз на рахунок, хоч би скільки шляхів їх принесло. */
+  late(num, list) {
+    const was = this.forgotten(num);
+    if (!was) return;
+    for (const x of Array.isArray(list) ? list : []) {
+      const invoice = line(x && x.invoice, 60);
+      const kop = whole(x && x.paid) - Math.max(0, whole(x && x.back));
+      if (!invoice || kop <= 0) continue;
+      if (this.one("SELECT 1 AS n FROM news WHERE order_num = ? AND event = 'late' AND json_extract(body, '$.invoice') = ?", num, invoice)) continue;
+      this.tell(num, 'late', { ...JSON.parse(was.body), invoice, came: Math.floor(kop / 100) });
+    }
   }
 
   /* --- Кабінет покупця --- */
@@ -774,13 +825,18 @@ export class GiftLedger {
   bank(d) {
     const num = String(d.orderNum || '');
     const changed = this.money(num, d.list, d.who);
-    return { ...this.order({ orderNum: num }), changed };
+    const book = this.order({ orderNum: num });
+    // late — про ці гроші скаже сам реєстр
+    return { ...book, changed, ...(!book.kind && this.forgotten(num) ? { late: true } : {}) };
   }
 
   money(num, list, who, quiet) {
     const cert = BUY_RE.test(num) ? this.cert(num) : null;
     const row = cert || this.spend(num);
-    if (!row) return false;
+    if (!row) {
+      this.late(num, list);
+      return false;
+    }
 
     const pays = new Map(this.rows('SELECT * FROM pays WHERE order_num = ?', num).map((p) => [p.invoice, p]));
     const sum = () => {

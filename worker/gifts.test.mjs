@@ -145,6 +145,102 @@ check('номер, рахунок і повтор форми', () => {
   assert.equal(t.run('order', { orderNum: 'G-261224-00003' }).kind, '');
 });
 
+check('прибрати неоплачену купівлю: лише без грошей, коду й живого рахунку', () => {
+  const num = BUY.orderNum;
+  const forget = (t, x = {}) => t.run('forget', { orderNum: num, ...x });
+  const rows = (t) => t.all('SELECT order_num FROM certs').length;
+  const asked = () => {
+    const t = ledger();
+    const a = t.run('create', BUY);
+    t.run('invoice', { orderNum: num, invoiceId: 'I1', page: 'p', rev: a.rev });
+    return { t, a };
+  };
+  {
+    const { t } = asked();
+    assert.deepEqual([forget(t).reason, forget(t).invoice], ['busy', 'I1'], 'спершу погасити рахунок');
+    assert.equal(forget(t, { dead: 'I1' }).reason, 'look', 'і глянути у виписку');
+    assert.equal(forget(t, { dead: 'I0', sure: true, seen: [] }).reason, 'busy', 'погасили не той');
+    assert.equal(rows(t), 1);
+    const r = forget(t, { dead: 'I1', sure: true, seen: [] });
+    assert.deepEqual([r.ok, r.changed, evs(r), rows(t)], [true, true, '', 0]);
+    assert.deepEqual([forget(t).ok, forget(t).changed], [true, false], 'друге натискання — те саме «готово»');
+    assert.deepEqual([t.run('list').totals.waiting, num in t.run('sync').certs], [0, false]);
+    clock += 3 * 60_000;
+    assert.equal(evs(t.run('list')), '', 'слід — не новина');
+  }
+  {
+    // поки гасили перший, покупець відкрив новий
+    const { t } = asked();
+    const { rev } = t.run('order', { orderNum: num });
+    t.run('invoice', { orderNum: num, invoiceId: 'I2', rev });
+    assert.equal(forget(t, { dead: 'I1', sure: true, seen: [] }).invoice, 'I2');
+  }
+  {
+    // рахунок робили, поки рядок прибрали: запису вже немає куди, і його погасять
+    const t = ledger();
+    const a = t.run('create', BUY);
+    assert.equal(forget(t, { sure: true, seen: [] }).changed, true);
+    assert.equal(t.run('invoice', { orderNum: num, invoiceId: 'I1', rev: a.rev }).reason, 'stale');
+  }
+  // гроші: повна сума, частина, повернені до копійки, самі копійки, за рахунком, якого реєстр не знав
+  for (const [name, list, state] of [
+    ['повна', [bill('I1', 1180)], 'active'], ['частина', [bill('I1', 500)], 'waiting'], ['повернута', [bill('I1', 1180, 1180)], 'waiting'],
+    ['копійки', [{ invoice: 'I1', paid: 50, back: 0 }], 'waiting'], ['інший рахунок', [bill('I0', 1180)], 'active']
+  ]) {
+    for (const way of ['вебхук', 'виписка']) {
+      const { t } = asked();
+      if (way === 'вебхук') t.run('bank', { orderNum: num, list });
+      const r = forget(t, { dead: 'I1', sure: true, seen: list });
+      assert.deepEqual([r.ok, r.reason, r.cert.state, rows(t)], [false, 'paid', state, 1], name + ', ' + way);
+      assert.equal(evs(r).includes('active'), way === 'виписка' && state === 'active', name + ': про код скаже звідси лише виписка');
+    }
+  }
+  {
+    const t = ledger();
+    const { code } = born(t);
+    for (const step of [() => {}, () => t.run('hold', { orderNum: 'R-1', code, want: 300 }), () => t.run('block', { orderNum: num }), () => bank(t, num, 1180, 1180)]) {
+      step();
+      assert.deepEqual([forget(t, { sure: true, seen: [] }).reason, rows(t)], ['paid', 1]);
+    }
+    assert.equal(t.run('forget', { orderNum: 'R-1', sure: true }).reason, 'num', 'списання так не прибрати');
+    assert.equal(t.all('SELECT * FROM spends').length, 1);
+  }
+  {
+    // відновлений руками: код надруковано, а state ще waiting
+    const { t } = asked();
+    t.all("UPDATE certs SET code = 'RG-4K7PM-9QXTD'");
+    assert.equal(forget(t, { dead: 'I1', sure: true }).reason, 'paid');
+  }
+});
+
+check('гроші за прибраною купівлею: одна тривога на рахунок, із покупцем', () => {
+  const num = BUY.orderNum;
+  const t = ledger();
+  t.run('create', BUY);
+  t.run('forget', { orderNum: num, sure: true, seen: [] });
+  const r = bank(t, num, 1180);
+  assert.deepEqual([r.kind, r.late, evs(r)], ['', true, 'late']);
+  assert.deepEqual([r.news[0].came, r.news[0].nominal, r.news[0].buyer], [1180, 1000, { name: buyer.name, phone: buyer.phone }]);
+  assert.deepEqual([bank(t, num, 1180).late, evs(bank(t, num, 1180))], [true, '']);
+  assert.equal(evs(t.run('sync', { orders: [[num, [bill('I-' + num, 1180)]]] })), '');
+  assert.equal(evs(t.run('sync', { orders: [[num, [bill('I9', 1180), bill('I8', 1180, 1180)]]] })), 'late', 'вебхук загубився — скаже виписка; повернене вже не тривога');
+  // не сказали — повторимо
+  clock += 61_000;
+  assert.equal(evs(t.run('list')), 'late,late');
+  // невідомий номер, якого ніхто не прибирав, — як і раніше
+  assert.deepEqual([bank(t, 'G-261224-00009', 1180).late, evs(bank(t, 'G-261224-00009', 1180))], [undefined, '']);
+
+  // той самий номер купили знову: гроші йдуть новій купівлі
+  assert.equal(t.run('create', BUY).first, true);
+  const again = bank(t, num, 'I7', 1180);
+  assert.deepEqual([again.cert.state, again.late, evs(again)], ['active', undefined, 'active']);
+
+  // слід живе стільки ж, скільки сама неоплачена
+  clock += 61 * 86_400_000;
+  t.run('create', { ...BUY, orderNum: 'G-261224-00002' });
+  assert.equal(t.all("SELECT * FROM news WHERE event = 'forgotten'").length, 0);
+});
+
 check('активація: рівно один код', () => {
   const t = ledger();
   t.run('create', BUY);

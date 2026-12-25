@@ -15,6 +15,8 @@ import {
   certGroup,
   blockText,
   findCerts,
+  forgetRefusal,
+  idleToCheck,
   listTrouble,
   lostPhones,
   lostSpends,
@@ -88,7 +90,8 @@ export default function GiftsAdmin({ by }: { by: string }) {
   /* Списання без замовлення: людина закрила вкладку, перш ніж сайт
      його записав. Питаємо базу прямо про ці номери, а не шукаємо в
      завантаженому списку: там лише найновіші, і давнє замовлення
-     здалось би зниклим. База не відповіла — мовчимо. */
+     здалось би зниклим. База не відповіла — мовчимо. Про неоплачені
+     питаємо щоразу: їхнє замовлення могли щойно видалити. */
   const [missing, setMissing] = useState<ReadonlySet<string>>(() => new Set());
   const present = useRef(new Set<string>());
   const certs = load.kind === 'ok' ? load.certs : null;
@@ -98,17 +101,20 @@ export default function GiftsAdmin({ by }: { by: string }) {
     let alive = true;
     void (async () => {
       const now = new Date();
-      const nums = [...new Set([...spendsToCheck(certs, now), ...buysToCheck(certs, now)])].filter(
+      const idle = new Set(idleToCheck(certs, now));
+      const nums = [...new Set([...spendsToCheck(certs, now), ...buysToCheck(certs, now), ...idle])].filter(
         (x) => !present.current.has(x)
       );
+      const found = new Set<string>();
       try {
         for (let i = 0; i < nums.length; i += 30) {
           const snap = await getDocsFromServer(
             query(collection(d, ORDERS_COL), where('num', 'in', nums.slice(i, i + 30)))
           );
-          snap.docs.forEach((x) => present.current.add(String(x.data().num)));
+          snap.docs.forEach((x) => found.add(String(x.data().num)));
         }
-        if (alive) setMissing(new Set(nums.filter((x) => !present.current.has(x))));
+        found.forEach((x) => !idle.has(x) && present.current.add(x));
+        if (alive) setMissing(new Set(nums.filter((x) => !found.has(x))));
       } catch {
         /* немає звʼязку чи прав — це не «замовлення немає» */
       }
@@ -121,7 +127,27 @@ export default function GiftsAdmin({ by }: { by: string }) {
   const act = useCallback(
     async (op: GiftOp) => {
       if (!access) return { ok: false, error: 'Немає доступу до воркера', reason: '', lost: false };
+      if (op.op === 'forget') {
+        /* Замовлення таки є — без сертифіката воно лишилось би сиротою. */
+        const no = (error: string) => ({ ok: false, error, reason: '', lost: false });
+        const d = db();
+        if (!d) return no('Немає звʼязку з базою');
+        try {
+          const snap = await getDocsFromServer(query(collection(d, ORDERS_COL), where('num', '==', op.orderNum)));
+          if (!snap.empty) return no('Замовлення №' + op.orderNum + ' ще є в базі. Видаліть його — сертифікат зникне разом із ним');
+        } catch {
+          return no('База не відповіла, чи є ще замовлення №' + op.orderNum + '. Спробуйте за хвилину');
+        }
+      }
       const r = await giftSet(access.url, access.key, op);
+      if (r.ok && op.op === 'forget') {
+        setLoad((l) => {
+          const certs = l.kind === 'ok' ? l.certs.filter((c) => c.orderNum !== op.orderNum) : [];
+          return l.kind !== 'ok' || certs.length === l.certs.length
+            ? l
+            : { ...l, certs, totals: { ...l.totals, waiting: Math.max(0, l.totals.waiting - 1) } };
+        });
+      }
       /* Суми — з відповіді, одразу: список міг би й не дійти, а
          стара сума поруч із живою кнопкою просить натиснути ще. */
       if (r.ok) setLoad((l) => (l.kind === 'ok' ? { ...l, certs: patchCerts(l.certs, r.cert, r.spend) } : l));
@@ -203,6 +229,8 @@ export function GiftsView({
         toast(
           op.op === 'mail'
             ? mailRefusal(r)
+            : op.op === 'forget'
+              ? 'Не прибрано. ' + forgetRefusal(r)
             : r.lost && op.op === 'handed'
               ? 'Відповідь не дійшла. Якщо рядок лишився — натисніть «Уже надіслано» ще раз'
               : r.lost
@@ -210,13 +238,16 @@ export function GiftsView({
                 : 'Не вийшло. ' + r.error
         );
         // на екрані старі числа — показуємо свіжі, а не просимо оновити
-        if (r.lost || r.reason === 'stale') await onRefresh();
+        if (r.lost || r.reason === 'stale' || r.reason === 'paid') await onRefresh();
         return;
       }
       toast(done, 'success');
-      await log(op.orderNum, free ? 'free' : op.op, amount).catch(() =>
-        toast('Зроблено, але запис в історію замовлення не ліг')
-      );
+      // у прибраного замовлення немає — писати нема куди
+      if (op.op !== 'forget') {
+        await log(op.orderNum, free ? 'free' : op.op, amount).catch(() =>
+          toast('Зроблено, але запис в історію замовлення не ліг')
+        );
+      }
       await onRefresh();
     } finally {
       lock.current = false;
@@ -312,6 +343,19 @@ export function GiftsView({
     });
     if (yes !== true) return;
     await run({ op: 'handed', orderNum: c.orderNum }, 0, 'Позначено: сертифікат надіслано ✓');
+  }
+
+  async function onForget(c: GiftCert) {
+    const yes = await ask({
+      title: 'Прибрати неоплачений сертифікат?',
+      text:
+        '№' + c.orderNum + ' на ' + fmt(c.nominal) + ' грн' + (c.info.buyer.name ? ', ' + c.info.buyer.name : '') +
+        '. Замовлення в базі вже немає. Спершу спитаємо банк, чи не заплатили, — тоді рахунок погасне, а рядок зникне.',
+      okText: 'Прибрати',
+      danger: true
+    });
+    if (yes !== true) return;
+    await run({ op: 'forget', orderNum: c.orderNum }, 0, '№' + c.orderNum + ' прибрано ✓');
   }
 
   async function onUnblock(c: GiftCert) {
@@ -492,6 +536,7 @@ export function GiftsView({
                 onMail={() => void onMail(c)}
                 onBlock={() => void onBlock(c)}
                 onUnblock={() => void onUnblock(c)}
+                onForget={() => void onForget(c)}
               />
             ))}
             {!shown.length ? (
@@ -539,7 +584,8 @@ function CertCard({
   onFree,
   onMail,
   onBlock,
-  onUnblock
+  onUnblock,
+  onForget
 }: {
   c: GiftCert;
   missing: ReadonlySet<string>;
@@ -549,11 +595,13 @@ function CertCard({
   onMail(): void;
   onBlock(): void;
   onUnblock(): void;
+  onForget(): void;
 }) {
   const group = CERT_GROUPS[certGroup(c)];
   const online = c.kind === 'online';
   const { info } = c;
   const ready = c.state === 'active';
+  const orphan = c.state === 'waiting' && missing.has(c.orderNum);
 
   return (
     <article id={'cert-' + c.orderNum} tabIndex={-1} className={'ao-card a-promo gf-card ' + group.cls}>
@@ -612,8 +660,9 @@ function CertCard({
         </dd>
         <dt>Замовлення</dt>
         <dd>
-          <a href={orderHref(c.orderNum)}>№{c.orderNum}</a>
+          {orphan ? <b>№{c.orderNum}</b> : <a href={orderHref(c.orderNum)}>№{c.orderNum}</a>}
           {dayOf(c.paid || c.made) ? ' · ' + (c.paid ? 'оплачено ' : 'оформлено ') + dayOf(c.paid || c.made) : ''}
+          {orphan ? ' · у базі вже немає' : ''}
         </dd>
       </dl>
 
@@ -663,6 +712,13 @@ function CertCard({
         </ul>
       ) : null}
 
+      {orphan ? (
+        <div className="ao-card__actions">
+          <button className="btn btn--ghost btn--sm ao-danger" type="button" disabled={busy} onClick={onForget}>
+            Прибрати
+          </button>
+        </div>
+      ) : null}
       {c.state !== 'waiting' ? (
         <div className="ao-card__actions">
           {ready ? (

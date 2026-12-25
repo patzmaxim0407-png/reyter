@@ -308,6 +308,15 @@ const T = (price, qty = 1) => ({ id: 'T-' + price, qty });
 const order = (o, items, gift, over = {}) =>
   ask('pay-create', { orderNum: o, items, shipping: 0, to: BUYER.email, phone: BUYER.phone, ...(gift ? { gift } : {}), ...over });
 const codes = [];
+/** Дочекатись повідомлення про цей номер. */
+async function until(orderNum) {
+  for (let i = 0; i < 200; i++) {
+    const at = tg.sent.findIndex((m) => m.text.includes(orderNum));
+    if (at >= 0) return soft(tg.sent.splice(at, 1)[0].text);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  return '';
+}
 /** Замовлення записане — списати. */
 const take = (o, code) => ask('gift-take', { orderNum: o, code });
 /** Сертифікат закриває все: оформили, записали, списали. */
@@ -1163,6 +1172,126 @@ test('повернення й списання руками', async () => {
   assert.equal((await ask('pay-paid', { orderNum: 'M-1' })).paid, true);
   assert.equal((await admin('gift-set', { op: 'drop', orderNum: o })).ok, false);
   assert.equal((await admin('gift-set', { op: 'block', orderNum: c.orderNum, note: 'x' })).cert.state, 'blocked');
+  await news();
+});
+
+/** Купівля, за яку не заплатили. */
+async function unpaid(over = {}) {
+  const orderNum = num('G');
+  const r = await ask('gift-create', { ...BUY, orderNum, ...over });
+  assert.equal(r.ok, true, r.error);
+  return { orderNum, id: r.invoiceId };
+}
+const forget = (orderNum, on) => admin('gift-set', { op: 'forget', orderNum }, on);
+const listed = async (orderNum) => (await admin('gift-list')).certs.find((c) => c.orderNum === orderNum);
+
+test('прибрати неоплачену: рахунок гасне, рядок зникає, повтор спокійний', async () => {
+  await news();
+  const { orderNum, id } = await unpaid();
+  for (const key of ['', 'не той']) assert.equal((await ask('gift-set', { op: 'forget', orderNum, key })).http, 403);
+  assert.deepEqual([bank.inv.get(id).status, !!(await listed(orderNum))], ['created', true]);
+  const was = (await admin('gift-list')).totals.waiting;
+  const twice = await Promise.all([forget(orderNum), forget(orderNum)]);
+  assert.deepEqual(twice.map((r) => r.ok), [true, true]);
+  assert.deepEqual([bank.inv.get(id).status, await listed(orderNum), (await admin('gift-list')).totals.waiting], ['expired', undefined, was - 1]);
+  assert.equal(orderNum in (await admin('pay-map')).gifts.certs, false);
+  assert.equal((await forget(orderNum)).ok, true);
+  assert.equal((await ask('pay-create', { orderNum })).reason, 'missing', 'покупець, що вернувся платити, чує «оформіть ще раз»');
+  // той самий номер можна купити знову
+  assert.equal((await ask('gift-create', { ...BUY, orderNum })).ok, true);
+  assert.equal((await forget(orderNum)).ok, true);
+  assert.deepEqual(await news(), []);
+});
+
+test('прибрати не можна: платять, заплатили, банк чи реєстр мовчить', async () => {
+  const { orderNum, id } = await unpaid();
+  const stays = async (reason, name) => {
+    const r = await forget(orderNum);
+    assert.deepEqual([r.ok, r.reason, !!r.error, !!(await listed(orderNum))], [false, reason, true, true], name);
+    return r;
+  };
+  for (const status of ['processing', 'hold']) {
+    bank.inv.get(id).status = status;
+    await stays('paying', status);
+  }
+  bank.inv.get(id).status = 'created';
+  for (const how of [true, 'throw']) {
+    for (const path of ['/invoice/status', '/invoice/remove', '/statement']) {
+      bank.inv.get(id).status = 'created';
+      bank.down = { [path]: how };
+      await stays('bank', path);
+    }
+  }
+  bank.down = {};
+  await ledger('__fail', { n: 9 });
+  assert.equal((await forget(orderNum)).reason, 'off');
+  await ledger('__fail', { n: 0 });
+  // рахунок уже погас, а рядок лишився — друга спроба доводить до кінця, хоч відповідь і загубиться
+  await ledger('__fail', { n: 1, late: true, only: 'forget' });
+  assert.equal((await forget(orderNum)).ok, true);
+  assert.equal(await listed(orderNum), undefined);
+  await news();
+});
+
+test('прибирають, а вже заплачено без вебхука: код народжується, рядок лишається', async () => {
+  await news();
+  // просто оплачено; заплатили в мить, коли гасили; рахунком, про який реєстр не знає
+  const plain = await unpaid();
+  pay(plain.id);
+  const race = await unpaid();
+  bank.onRemove = (x) => { x.status = 'success'; };
+  const raced = await forget(race.orderNum);
+  const other = await unpaid();
+  const lost = 'inv' + ++bank.n;
+  bank.inv.set(lost, { ...bank.inv.get(other.id), invoiceId: lost, status: 'success', cancelList: [] });
+  for (const [x, r] of [[plain, await forget(plain.orderNum)], [race, raced], [other, await forget(other.orderNum)]]) {
+    assert.deepEqual([r.ok, r.reason, r.cert.state], [false, 'paid', 'active'], JSON.stringify(r));
+    const said = await until(x.orderNum);
+    assert.ok(said.includes('СЕРТИФІКАТ №' + x.orderNum), said);
+  }
+  const { code } = await listed(plain.orderNum);
+  assert.equal((await forget(plain.orderNum)).ok, false);
+  assert.equal((await listed(plain.orderNum)).code, code);
+  // повернене — теж гроші
+  refund(plain.id, 1180);
+  assert.equal(await hook(plain.id), 200);
+  assert.equal((await forget(plain.orderNum)).reason, 'paid');
+  assert.equal((await forget(num('R'))).reason, 'num');
+  await news();
+});
+
+test('прибрали, поки робився рахунок: новий гасне, рядка немає', async () => {
+  const orderNum = num('G');
+  let gone;
+  bank.onCreate = async () => { gone = await forget(orderNum); };
+  const r = await ask('gift-create', { ...BUY, orderNum });
+  assert.deepEqual([gone.ok, gone.changed, r.ok], [true, true, false]);
+  assert.ok([...bank.inv.values()].filter((x) => x.reference === orderNum).every((x) => x.status === 'expired'));
+  assert.equal(await listed(orderNum), undefined);
+});
+
+test('пізні гроші за прибраною купівлею: одна 🚨 з покупцем, повторюється до Telegram', async () => {
+  await news();
+  const { orderNum, id } = await unpaid();
+  assert.equal((await forget(orderNum)).ok, true);
+  bank.inv.get(id).status = 'success';
+  tg.down = true;
+  assert.equal(await hook(id), 200);
+  await news();
+  tg.down = false;
+  await new Promise((r) => setTimeout(r, 1200));
+  await admin('pay-map');
+  const said = [await until(orderNum), ...(await news())];
+  assert.equal(await hook(id), 200);
+  await admin('pay-map');
+  said.push(...(await news()));
+  assert.equal(said.length, 1, said.join('\n---\n'));
+  for (const part of ['🚨', 'ОПЛАЧЕНО 1 180 грн', '№' + orderNum, id, 'Коду немає', BUYER.name, BUYER.phone]) assert.ok(said[0].includes(part), said[0]);
+  assert.equal(await listed(orderNum), undefined);
+  // повернули в кабінеті банку — теж чути
+  refund(id, 1180);
+  assert.equal(await hook(id), 200);
+  assert.ok((await until(orderNum)).includes('ПОВЕРНЕНО'));
   await news();
 });
 

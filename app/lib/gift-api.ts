@@ -524,6 +524,9 @@ export async function giftRow(workerUrl: string, key: string, orderNum: string):
 }
 
 export type GiftOp =
+  /** Прибрати неоплачену купівлю (G-…): воркер гасить рахунок і звіряє,
+   *  що грошей не було. Повтор безпечний. */
+  | { op: 'forget'; orderNum: string }
   /** Власник надіслав код сам: замовлення цієї купівлі в базі немає. */
   | { op: 'handed'; orderNum: string }
   /** Повернути на сертифікат; без суми — усе, що списали. */

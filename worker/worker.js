@@ -1753,7 +1753,7 @@ async function moneyNews(env, ctx, w, credit) {
   const jobs = [];
   /* Про гроші, які реєстр записав, каже він сам (giftSay): новина
      лежить там, доки не дійде. Тут — лише те, чого він не знає. */
-  const settled = !!gift.kind && !gift.down && !gift.unsure &&
+  const settled = (!!gift.kind || (!!gift.late && w.status === 'success')) && !gift.down && !gift.unsure &&
     (w.status !== 'reversed' || (!!bank && refundedKop(bank) >= saidKop(w)));
 
   /* Лист про оплату міг запізнитись, і гроші вже повернули. Про
@@ -2851,6 +2851,11 @@ function giftNewsText(n) {
     return '🚨 ПОВЕРНЕННЯ ' + uah(n.amount) + ': банк не відповів, чи воно пройшло\nЗамовлення №' + num +
       '\nСертифікат ' + c.code + (shut ? ' закрито' : '') + '. Перевірте гроші в кабінеті банку й вирішіть, що з ним робити' + giftPaidFor(n);
   }
+  if (n.event === 'late') {
+    return '🚨 ' + paid + '\nЦей сертифікат на ' + uah(n.nominal) + ' прибрали як неоплачений, а гроші прийшли. Коду немає.' +
+      '\nПокупець: ' + [n.buyer.name, n.buyer.phone].filter(Boolean).join(', ') +
+      '\nПоверніть гроші в кабінеті банку або домовтесь із покупцем';
+  }
   if (isGiftNum(num)) {
     if (n.event === 'active') return giftBornText(c);
     if (n.event === 'short') {
@@ -3063,9 +3068,10 @@ async function giftSync(env, ctx, d, list) {
 
 async function giftSetNow(env, ctx, d) {
   const op = String(d.op || '');
-  if (!['back', 'apply', 'take', 'block', 'unblock', 'price', 'mail', 'handed'].includes(op)) return { ok: false, error: 'Невідома дія' };
+  if (!['back', 'apply', 'take', 'block', 'unblock', 'price', 'mail', 'handed', 'forget'].includes(op)) return { ok: false, error: 'Невідома дія' };
   const num = clip(d.orderNum, 40).trim();
   if (op === 'price') return giftPrice(env, ctx, { orderNum: num, total: d.total, shipping: d.shipping });
+  if (op === 'forget') return giftForget(env, ctx, num);
   if (op === 'mail' || op === 'handed') {
     const r = await giftLedger(env, ctx, op, { orderNum: num, mail: clip(d.mail, 300) }, { tries: 2 });
     return r.down ? { ok: false, reason: 'off', error: GIFT_OFF } : r;
@@ -3144,6 +3150,43 @@ async function giftPrice(env, ctx, ask) {
     ask.dead = r.invoice;
   }
   return fail('paying', 'Покупець саме платить за старою сумою. Зачекайте хвилину й збережіть ще раз');
+}
+
+/** Прибрати неоплачену купівлю. Спершу гасимо рахунок, тоді дивимось у
+ *  виписку — за номером могли заплатити й рахунком, про який реєстр не
+ *  знає, — і лише тоді видаляємо. Банк мовчить — не видаляємо нічого.
+ *  Вдалось — отже, рядка вже немає; повторювати безпечно. */
+async function giftForget(env, ctx, num) {
+  const fail = (reason, error, cert) => ({ ok: false, reason, error, ...(cert ? { cert } : {}) });
+  const ask = { orderNum: num };
+  for (let i = 0; i < 6; i++) {
+    const r = await giftLedger(env, ctx, 'forget', ask, { tries: 2 });
+    if (r.down) return fail('off', GIFT_OFF);
+    if (r.ok) return { ok: true, changed: r.changed };
+    if (r.reason === 'look') {
+      // стільки ж неоплачене й лежить (IDLE_DAYS у gifts.js)
+      const seen = await monoStatement(env, 60);
+      if (!seen.ok) return fail('bank', 'Банк не відповів, чи платили за цей сертифікат. Спробуйте за хвилину');
+      ask.sure = true;
+      ask.seen = paysByNum(seen.list).get(num) || [];
+      continue;
+    }
+    if (r.reason !== 'busy') return fail(r.reason, r.error, r.cert);
+    const state = await killInvoice(env, r.invoice);
+    if (state === 'success') {
+      /* Заплатили, а вебхук не дійшов: код має народитись, а не чекати
+         на наступну звірку. */
+      const inv = await ownInvoice(env, r.invoice, { pauses: [0, 500] });
+      const pay = inv && inv !== 'foreign' ? payOf({ ...inv, invoiceId: r.invoice }) : null;
+      if (!pay || !pay.paid || String(inv.reference || '') !== num) return fail('bank', BANK_SILENT);
+      await giftSettle(env, ctx, num, [{ ...pay, sure: true }], 'admin');
+      continue;
+    }
+    if (PAYING.includes(state)) return fail('paying', 'Покупець саме оплачує цей сертифікат. Зачекайте хвилину');
+    if (state) return fail('bank', 'Банк не відповів, що з рахунком за цей сертифікат. Спробуйте за хвилину');
+    ask.dead = r.invoice;
+  }
+  return fail('stale', TRY_AGAIN);
 }
 
 /** Списати руками. Решту грошей можуть тримати покинуті замовлення —

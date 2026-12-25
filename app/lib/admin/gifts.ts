@@ -1347,6 +1347,32 @@ export function mailRefusal(r: { error: string; reason: string; lost: boolean })
   return 'Пошту не змінено. ' + (r.reason === 'mail' ? 'Перевірте пошту: реєстр її не прийняв' : workerSaid(r.error));
 }
 
+/* ---------- Видалити неоплачену купівлю ---------- */
+
+/** Що робити з реєстром, коли видаляють замовлення.
+ *    forget — купівлю не оплачено: спершу прибираємо її з реєстру;
+ *    wait   — невідомо, чи оплачено: не видаляємо нічого;
+ *    ''     — реєстру це не стосується, або гроші в ньому вже є.
+ *  fresh — щойна відповідь реєстру (null — мовчить), known — те, що було на
+ *  екрані: оплачене неоплаченим уже не стане. doubt — замовлення під
+ *  питанням: справжня купівля з цим номером може бути чужа. */
+export function forgetPlan(
+  o: GiftOrder,
+  fresh: GiftMap | null | undefined,
+  known: GiftMap | null | undefined,
+  doubt: boolean
+): '' | 'forget' | 'wait' {
+  if (!isGiftBuy(o)) return '';
+  const num = String(o.num || '');
+  if (!fresh) return ['active', 'blocked'].includes(known?.certs[num]?.state ?? '') ? '' : 'wait';
+  return fresh.certs[num]?.state === 'waiting' && !doubt ? 'forget' : '';
+}
+
+export function forgetRefusal(r: { error: string; reason: string; lost: boolean }): string {
+  if (r.lost) return 'Відповідь не дійшла. Спробуйте ще раз — повторити безпечно';
+  return workerSaid(r.error);
+}
+
 export const LOST_GIFT =
   'Відповідь не дійшла. Перевірте у «Промокоди → Сертифікати», чи гроші вже зрушили, перш ніж повторювати.';
 
@@ -1490,6 +1516,14 @@ export function lostSpends(
 export function buysToCheck(list: GiftCert[], now: Date): string[] {
   return list
     .filter((c) => c.state === 'active' && !c.handed && !c.spends.length && now.getTime() - Date.parse(c.paid) >= LOST_AFTER)
+    .map((c) => c.orderNum);
+}
+
+/** Неоплачені купівлі, за якими замовлення вже мало б бути в базі: без
+ *  нього прибрати їх можна лише звідси. */
+export function idleToCheck(list: GiftCert[], now: Date): string[] {
+  return list
+    .filter((c) => c.state === 'waiting' && now.getTime() - Date.parse(c.made) >= LOST_AFTER)
     .map((c) => c.orderNum);
 }
 
