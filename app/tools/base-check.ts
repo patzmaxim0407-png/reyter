@@ -12,7 +12,7 @@
 import { initializeApp } from 'firebase/app';
 // саме браузерна збірка: node бере іншу
 import * as sdk from '../node_modules/@firebase/firestore/dist/index.esm.js';
-import { stopped } from '../lib/firebase.ts';
+import { db, stopped } from '../lib/firebase.ts';
 
 let failed = 0;
 function ok(name: string, cond: boolean) {
@@ -36,6 +36,20 @@ ok('після зупинки можна створити нову', b !== a && 
 ok('зупинена самим SDK — теж видно', stopped(b));
 await sdk.terminate(b);
 ok('і мертву можна відпустити, а на її місці завести живу', !stopped(make()));
+
+/* Покинута сторінка до заморозки ще живе якусь мить, і таймери питають
+   базу. Нова база тут забрала б у наступної сторінки чергу до мережі. */
+const page = Object.assign(new EventTarget(), { hidden: false });
+Object.assign(globalThis, { window: page, document: page });
+const c = db()!;
+page.dispatchEvent(new Event('pagehide'));
+page.hidden = true;
+ok('сторінку покидають: нової бази не заводимо', !stopped(c) && db() === c);
+page.hidden = false;
+let back = false;
+page.addEventListener('pageshow', () => (back = stopped(c) && db() !== c));
+page.dispatchEvent(new Event('pageshow'));
+ok('повернулась кнопкою «назад»: база нова вже на самому pageshow', back && !stopped(db()!));
 
 console.log(failed ? `✗ не пройшло: ${failed}` : 'усе гаразд');
 process.exit(failed ? 1 : 0);

@@ -111,8 +111,14 @@ let watching = false;
    так і не записується. Знає про це лише черга SDK (_queue); чи це
    поле на місці після оновлення SDK, перевіряє tools/base-check.ts. */
 export function stopped(d: Firestore): boolean {
-  return left.has(d) || dead(d);
+  return !leaving() && (left.has(d) || dead(d));
 }
+
+/** Сторінку покинули, але ще не заморозили: її таймери йдуть до пів
+ *  секунди. Нова база тут забрала б у наступної сторінки чергу до
+ *  мережі й замерзла б із нею, а та чекала б на свої дані 8–10 с. */
+let away = false;
+const leaving = () => away && document.hidden;
 
 function dead(d: Firestore): boolean {
   const x = d as unknown as { _terminated?: boolean; _queue?: { isShuttingDown?: boolean } };
@@ -141,7 +147,11 @@ function onLeave() {
   if (watching) return;
   watching = true;
   window.addEventListener('pagehide', () => {
+    away = true;
     if (store && !spare) left.add(store);
+  });
+  window.addEventListener('pageshow', () => {
+    away = false;
   });
 }
 
