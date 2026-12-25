@@ -33,10 +33,15 @@ export default {
      *  сторінку в памʼяті — тоді все спочатку. */
     const away = async (tab, name, prepare, meanwhile) => {
       let same = false;
+      const why = [];
       for (let i = 0; i < 8 && !same; i++) {
         await prepare();
+        // сусідка пише у спільну базу за годинником — не влучаймо щоразу в ту саму мить
+        await sleep(i * 700);
         same = await once(tab, meanwhile);
+        if (!same) why.push(await tab.eval("JSON.stringify(performance.getEntriesByType('navigation')[0]?.notRestoredReasons?.reasons?.map((x) => x.reason) ?? '')"));
       }
+      if (why.length) t.note(`${name}: не з памʼяті ${why.length}: ${why.join(' ')}`);
       t.ok(`${name}: сторінка вернулась із памʼяті`, same || !!process.env.STAND_NO_BFCACHE);
     };
     const once = async (tab, meanwhile) => {

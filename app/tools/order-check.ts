@@ -363,7 +363,7 @@ ok('порожніх полів у документі немає',
   ok('і в консолі про це сказано', heard.length === 2 && heard[0].includes(order.num));
 
   const src = readFileSync(new URL('../lib/firebase.ts', import.meta.url), 'utf8');
-  ok('createOrder повертає саме цю відповідь', /return await writeOrderDoc\(/.test(src));
+  ok('createOrder повертає саме цю відповідь', /unlessDied\(\s*d,\s*writeOrderDoc\(/.test(src) && src.includes('return got === DIED ? undefined : got;'));
 }
 
 /* База відхилила знижку: замовлення лягає без неї, а нотатка каже

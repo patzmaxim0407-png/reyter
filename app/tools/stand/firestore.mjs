@@ -93,7 +93,8 @@ export async function openFirestore({ java, jar, port, dir, root, name = 'firest
     /** Уся колекція: [{ id, … }]. */
     list: async (col) => {
       const r = await call('GET', `${base}/${col}?pageSize=300`);
-      return (r?.documents || []).map((d) => ({ id: d.name.split('/').pop(), ...unwrapFields(d.fields) }));
+      // назва документа — останньою: поле id усередині її не підмінить
+      return (r?.documents || []).map((d) => ({ ...unwrapFields(d.fields), id: d.name.split('/').pop() }));
     },
     find: async (col, field, value) => (await db.list(col)).filter((x) => x[field] === value),
     /** Прибрати все, крім каталогу й налаштувань: першу базу читає
