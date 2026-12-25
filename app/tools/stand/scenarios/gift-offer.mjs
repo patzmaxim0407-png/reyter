@@ -34,7 +34,7 @@ export default {
     const { page, db } = s;
     const price = s.product.price;
     await page.always(FAKE);
-    const answer = (a) => page.eval(`sessionStorage.setItem('answer', ${JSON.stringify(JSON.stringify(a))}); sessionStorage.removeItem('asked')`);
+    const answer = (a, on = page) => on.eval(`sessionStorage.setItem('answer', ${JSON.stringify(JSON.stringify(a))}); sessionStorage.removeItem('asked')`);
     const asked = async (type) => JSON.parse(await page.eval("sessionStorage.getItem('asked') || '[]'")).filter((x, _, all) => x.type === type && x.page === all.at(-1).page);
     const cert = (code, left, more = {}) => ({ code, nominal: left, left, state: 'active', toName: 'Олена', kind: 'print', paid: 1, mine: true, ...more });
     const offered = () => page.eval("document.querySelectorAll('.gift-offer__cert button').length");
@@ -111,19 +111,22 @@ export default {
     t.ok('прибрали введений: його й пропонуємо', true);
     await clean();
 
-    /* --- воркер мовчить, зламався, старий --- */
+    /* --- воркер мовчить, зламався, старий: щоразу нова людина, бо зʼєднань
+       до бази в одного браузера лише шість, і їх тримають покинуті сторінки --- */
     for (const how of ['silent', 'broken', 'old']) {
-      await page.open('/checkout');
-      await answer({ how });
+      const own = await s.person(how, 'phone');
+      await own.always(FAKE);
+      await own.login();
+      await own.open('/checkout');
+      await answer({ how }, own);
       const at = Date.now();
-      await ready(s);
+      await ready({ ...s, page: own });
       const had = new Set((await db.list('orders')).map((o) => o.num));
-      const inv = await goToBank(s);
+      const inv = await goToBank({ ...s, page: own });
       t.eq(`${how}: рахунок звичайний`, inv.amount, price * 100);
       t.eq(`${how}: замовлень додалось`, (await db.list('orders')).filter((o) => !had.has(o.num)).length, 1);
       t.note(`${how}: від відкриття до банку ${Date.now() - at} мс`);
-      await page.open('/checkout');
-      await clean();
+      await own.kill();
     }
   }
 };
